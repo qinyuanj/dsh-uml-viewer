@@ -5,6 +5,11 @@ import type { SessionState } from '@dsh-uml-viewer/contracts'
 import { validateSessionState } from '@dsh-uml-viewer/contracts'
 
 const SAFE_ID = /[^A-Za-z0-9._-]/g
+const PLAIN_SESSION_ID = /^(?!\.\.?$)(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$)[a-z0-9._-]{1,120}$/
+
+function isPlainSessionId(sessionId: string): boolean {
+  return PLAIN_SESSION_ID.test(sessionId) && !/-[0-9a-f]{16}$/.test(sessionId)
+}
 
 export function pluginHome(configHome: string | undefined, configured: (() => string | undefined) | undefined): string | undefined {
   if (configHome) return path.resolve(configHome)
@@ -25,6 +30,14 @@ export class SessionStates {
 
   private file(sessionId: string): string | undefined {
     if (!this.directory) return undefined
+    if (isPlainSessionId(sessionId)) return path.join(this.directory, `${sessionId}.json`)
+    const stem = sessionId.toLowerCase().replace(/[^a-z0-9._-]/g, '_').replace(/^\.+/, '_').slice(0, 48) || 'session'
+    const digest = createHash('sha256').update(sessionId).digest('hex').slice(0, 16)
+    return path.join(this.directory, `_${stem}-${digest}.json`)
+  }
+
+  private legacyFile(sessionId: string): string | undefined {
+    if (!this.directory || isPlainSessionId(sessionId)) return undefined
     return path.join(this.directory, `${sessionId.replace(SAFE_ID, '_')}.json`)
   }
 
@@ -32,7 +45,15 @@ export class SessionStates {
     const file = this.file(sessionId)
     if (!file) return null
     try {
-      const record = JSON.parse(await readFile(file, 'utf8')) as Record<string, unknown>
+      let raw: string
+      try {
+        raw = await readFile(file, 'utf8')
+      } catch (primaryError) {
+        const legacy = this.legacyFile(sessionId)
+        if (!legacy) throw primaryError
+        raw = await readFile(legacy, 'utf8')
+      }
+      const record = JSON.parse(raw) as Record<string, unknown>
       const state = validateSessionState(record)
       if (state.diagram && (!state.loadedDiagram
         || await diagramDigest(state.diagram) !== state.loadedDiagram.sha256)) {

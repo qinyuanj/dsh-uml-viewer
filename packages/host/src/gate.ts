@@ -77,7 +77,7 @@ export class IrGate {
 export type GrantKind = 'omit' | 'new-proposal'
 
 export class RequestGrants {
-  static readonly LIMIT = 32
+  static readonly LIMIT = 64
   private readonly sessions = new Map<string, Map<string, GrantKind>>()
 
   issue(sessionId: string, kind: GrantKind): string {

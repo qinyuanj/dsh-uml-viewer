@@ -791,6 +791,8 @@ function style(value: unknown, label: string): FrameStyle {
   }
 }
 
+const VALIDATED_FRAMES = new WeakSet<SceneFrame>()
+
 /**
  * Validate one scene frame.
  * @param value the wire value the producer wrote.
@@ -799,6 +801,9 @@ function style(value: unknown, label: string): FrameStyle {
  * @throws {Error} when a documented field is absent or mistyped.
  */
 export function validateSceneFrame(value: unknown, label = 'scene frame'): SceneFrame {
+  if (typeof value === 'object' && value !== null && VALIDATED_FRAMES.has(value as SceneFrame)) {
+    return value as SceneFrame
+  }
   try {
     const source = record(value, label)
     if (source.schema !== SCENE_FRAME_SCHEMA) {
@@ -809,7 +814,7 @@ export function validateSceneFrame(value: unknown, label = 'scene frame'): Scene
     }
     const viewport = record(source.viewport, `${label}.viewport`)
     const camera = record(source.camera, `${label}.camera`)
-    return {
+    const parsed: SceneFrame = {
       schema: SCENE_FRAME_SCHEMA,
       version: SCENE_FRAME_VERSION,
       viewport: { width: num(viewport.width, `${label}.viewport.width`), height: num(viewport.height, `${label}.viewport.height`) },
@@ -826,6 +831,8 @@ export function validateSceneFrame(value: unknown, label = 'scene frame'): Scene
         ? {}
         : { hover: hover(source.hover, `${label}.hover`) }),
     }
+    VALIDATED_FRAMES.add(parsed)
+    return parsed
   } catch (error) {
     if (error instanceof Invalid) throw new Error(error.message)
     throw error

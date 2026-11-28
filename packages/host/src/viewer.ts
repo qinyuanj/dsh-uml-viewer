@@ -134,26 +134,19 @@ export class ViewerService {
    */
   async action(agent: Agent, action: PanelAction, signal?: AbortSignal): Promise<PanelAck> {
     try {
-      if (action.action === 'quality-request') {
-        const request = parsePanelAction(action)
-        if (request.action !== 'quality-request') throw new Error('quality-request expected')
+      const request = parsePanelAction(action)
+      if (request.action === 'quality-request') {
         return await this.requests.deliver(agent, request.request, request.id)
       }
-      if (action.action === 'omit' || action.action === 'new-proposal' || action.action === 'context') {
-        const request = parsePanelAction(action)
-        if (request.action === 'omit') return await this.requests.omit(agent, request.id)
-        if (request.action === 'new-proposal') return await this.requests.newProposal(agent, request.name)
-        if (request.action === 'context') return await this.requests.context(agent, request.proposalId)
-        throw new Error('view request expected')
-      }
-      if (action.action === 'dismiss-request') {
-        const request = parsePanelAction(action)
-        if (request.action !== 'dismiss-request') throw new Error('dismiss-request expected')
+      if (request.action === 'omit') return await this.requests.omit(agent, request.id)
+      if (request.action === 'new-proposal') return await this.requests.newProposal(agent, request.name)
+      if (request.action === 'context') return await this.requests.context(agent, request.proposalId)
+      if (request.action === 'dismiss-request') {
         return this.statuses.dismiss(agent.session.id, request.id)
           ? { accepted: true, reason: null }
           : { accepted: false, reason: `no finished request ${request.id} in this session` }
       }
-      const { event } = await this.sessions.refresh(agent, signal ?? new AbortController().signal, action as unknown as { action: string })
+      const { event } = await this.sessions.refresh(agent, signal ?? new AbortController().signal, request as unknown as { action: string })
       if (event.event === 'error') return { accepted: false, reason: event.message }
       const ack: PanelAck = { accepted: true, reason: null }
       if (event.event === 'card') ack.card = event.card

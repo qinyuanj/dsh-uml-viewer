@@ -169,4 +169,10 @@ describe('scene frame validation', () => {
     })
     expect(parsed.waiting).toBe(true)
   })
+
+  it('returns an already-validated SceneFrame by reference without cloning a second time', () => {
+    const first = validateSceneFrame(golden('root.frame.json'))
+    const second = validateSceneFrame(first)
+    expect(second).toBe(first)
+  })
 })
