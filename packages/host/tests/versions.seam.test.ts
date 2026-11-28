@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { PanelEvent, PanelOwner } from '@dsh-uml-viewer/contracts'
+import type { PanelAction, PanelEvent, PanelOwner } from '@dsh-uml-viewer/contracts'
 const CLIENT_ENTRY: string = new URL('../../client/src/index.ts', import.meta.url).href
 type ClientContext = { get(name: string): unknown }
 import { Element, makeDocument } from '../../client/tests/dom.js'
@@ -123,19 +123,13 @@ async function host(dshHome: string, packageRoot: string, wrappers = new Map<str
     const { project } = await preparePanel(session)
     const controller = new AbortController()
     controllers.push(controller)
-    const viewer = ctx.get('umlViewer') as unknown as {
-      watch(agent: Agent, signal: AbortSignal): AsyncIterable<PanelEvent>
-      action(agent: Agent, action: unknown): Promise<{ accepted: boolean; reason: string | null }>
-      close(agent: Agent): Promise<{ closed: boolean }>
-      watchOwned(agent: Agent, owner: PanelOwner, language: string | null, signal: AbortSignal): AsyncIterable<PanelEvent>
-      closeOwned(agent: Agent, owner: PanelOwner): Promise<{ closed: boolean }>
-    }
+    const viewer = ctx.get('umlViewer') as unknown as ViewerService
     const iterator = (owner ? viewer.watchOwned(agents[session]!, owner, null, controller.signal) : viewer.watch(agents[session]!, controller.signal))[Symbol.asyncIterator]()
     const ready = (await iterator.next()).value as PanelEvent
     expect(ready).toMatchObject({ kind: 'ready' })
     return {
       project,
-      action: (value: unknown) => viewer.action(agents[session]!, value),
+      action: (value: PanelAction) => viewer.action(agents[session]!, value),
       runs: async () => (await readFile(path.join(project, 'resident-versions.log'), 'utf8'))
         .trim().split('\n').map(line => JSON.parse(line) as { version: string; binary: string }),
       withdraw: async () => {
@@ -171,7 +165,7 @@ async function clientPlugin(h: Awaited<ReturnType<typeof host>>, session: string
       return { [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](), end() { abort.abort() }, dispose() { abort.abort() } }
     },
     closeOwned: (_sessionId: string, owner: PanelOwner) => viewer.closeOwned(agent, owner),
-    action: (_sessionId: string, action: any) => viewer.action(agent, action),
+    action: (_sessionId: string, action: PanelAction) => viewer.action(agent, action),
   }
   const closeHandlers = new Map<string, CloseHandler>()
   const ctx: Record<string, unknown> = {
@@ -208,7 +202,7 @@ async function mountedPanel(h: Awaited<ReturnType<typeof host>>, session: string
       return { [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](), end() { abort.abort() }, dispose() { abort.abort() } }
     },
     closeOwned: (_sessionId: string, owner: PanelOwner) => viewer.closeOwned(agent, owner),
-    action: (_sessionId: string, action: any) => viewer.action(agent, action),
+    action: (_sessionId: string, action: PanelAction) => viewer.action(agent, action),
   }
   const ctx = tab?.ctx ?? { get: (name: string) => name === 'remote' ? { $mount: async () => {} } : api } as unknown as ClientContext
   vi.stubGlobal('document', doc)
@@ -393,7 +387,7 @@ it('keeps an old panel on vN after updating, while a fresh open runs vN+1', asyn
   const updated = await host(dshHome, await install('1.1.0'))
   const fresh = await updated.panel('session-new')
 
-  expect(await before.action({ action: 'viewport', width: 640, height: 480 })).toMatchObject({ accepted: true })
+  expect(await before.action({ action: 'viewport', viewport: { width: 640, height: 480 } })).toMatchObject({ accepted: true })
   expect(await before.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
   expect(await fresh.runs()).toEqual([{ version: '1.1.0', binary: path.join(home, '1.1.0', exe) }])
   expect(existsSync(path.join(home, '1.0.0', exe))).toBe(true)
@@ -409,9 +403,9 @@ it('survives unloading vN and loading vN+1 in the same Cordis root until the old
   expect(existsSync(path.join(before.project, 'resident-exit.json'))).toBe(false)
   const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
   const fresh = await updated.panel('fresh-session')
-  const currentViewer = updated.ctx.get('umlViewer') as { action(agent: Agent, action: unknown): Promise<unknown> }
+  const currentViewer = updated.ctx.get('umlViewer') as unknown as ViewerService
   expect(await currentViewer.action({ id: 'old-session', session: { id: 'old-session' } },
-    { action: 'viewport', width: 640, height: 480 })).toMatchObject({ accepted: true })
+    { action: 'viewport', viewport: { width: 640, height: 480 } })).toMatchObject({ accepted: true })
   expect(await before.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
   expect(await fresh.runs()).toEqual([{ version: '1.1.0', binary: path.join(home, '1.1.0', exe) }])
   expect(existsSync(path.join(home, '1.0.0', exe))).toBe(true)
@@ -459,7 +453,7 @@ it('keeps vN when a withdrawn stream is followed by the same session’s remount
   const remount = await updated.panel('one-session')
   expect(await remount.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
   expect(updated.children.filter(child => child.alive())).toHaveLength(1)
-  expect(await remount.action({ action: 'viewport', width: 640, height: 480 })).toMatchObject({ accepted: true })
+  expect(await remount.action({ action: 'viewport', viewport: { width: 640, height: 480 } })).toMatchObject({ accepted: true })
   expect(await before.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
 
   await remount.close()
@@ -606,7 +600,7 @@ it.runIf(process.platform === 'win32')('updates while an exe in the old version 
   const fresh = await updated.panel('session-new')
   expect(await fresh.runs()).toEqual([{ version: '1.1.0', binary: path.join(home, '1.1.0', exe) }])
   expect(existsSync(nativeExe)).toBe(true)
-  expect(await before.action({ action: 'viewport', width: 320, height: 200 })).toMatchObject({ accepted: true })
+  expect(await before.action({ action: 'viewport', viewport: { width: 320, height: 200 } })).toMatchObject({ accepted: true })
   expect((await readdir(home)).filter(name => name.startsWith('.'))).toEqual([])
 
   await before.close()
