@@ -327,14 +327,14 @@ impl Resident {
                 let resolved = resolve(&self.project, path);
                 let text = std::fs::read_to_string(&resolved)
                     .map_err(|e| format!("cannot display {}: {e}", resolved.display()))?;
-                scene::ir::read_document(&text)
+                let doc = scene::ir::read_document(&text)
                     .map_err(|e| format!("cannot display {}: {e}", resolved.display()))?;
                 let mut command = Value::Map(vec![]);
                 command.assoc(Value::keyword("op"), Value::keyword("display"));
                 command.assoc(Value::keyword("path"), Value::String(path.to_owned()));
                 let pending = self.pending.take();
                 let session = self.session()?;
-                session.apply_command(&command);
+                session.apply_preloaded_display(&command, &resolved, text, doc);
                 if let Some(pending) = pending
                     && frame::project_files::canonical(session.diagram()) == pending.diagram
                     && same_loaded_diagram(&pending.state, session)
@@ -391,12 +391,11 @@ impl Resident {
             }
             "search" => {
                 let query = text(action, "query")?;
-                let results = self
-                    .session()?
-                    .state()
+                let state = self.session()?.state();
+                let results = state
                     .document
                     .as_ref()
-                    .map(|doc| scene::search::search(doc, query))
+                    .map(|doc| scene::search::search_in(doc, &state.extra, query))
                     .unwrap_or_default();
                 let results: Vec<Json> = results
                     .iter()

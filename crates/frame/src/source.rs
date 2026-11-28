@@ -259,7 +259,7 @@ pub struct FileSource {
 }
 
 fn absolute(path: &str) -> bool {
-    path.starts_with('/')
+    path.starts_with('/') || std::path::Path::new(path).is_absolute()
 }
 
 impl FileSource {
@@ -269,7 +269,7 @@ impl FileSource {
         if let Some(root) = &files.root
             && !absolute(&path)
         {
-            path = format!("{}/{path}", root.trim_end_matches('/'));
+            path = format!("{}/{path}", root.trim_end_matches(['/', '\\']));
         }
         (files.is_file)(&path).then_some(path)
     }
@@ -396,11 +396,8 @@ pub fn member_source(ident: &Ident, files: &Files) -> Option<Opened> {
     let path = language.locate(ident, files)?;
     let body = (files.read)(&path)?;
     let named = ident.name.as_deref().is_some_and(|n| !n.is_empty());
-    if named && language.extract(&body, ident).is_none() {
-        return None;
-    }
     let line = if named {
-        language.start_line(&body, ident)
+        Some(language.start_line(&body, ident)?)
     } else {
         None
     };
@@ -598,6 +595,41 @@ mod bounded_token_tests {
         );
         assert!(tokens_bounded("x", "rust", 0).is_none());
         assert_eq!(tokens_bounded("", "rust", 0), Some(vec![]));
+    }
+
+    #[test]
+    fn locates_windows_drive_or_rooted_paths_and_opens_member_once() {
+        let reads = std::cell::Cell::new(0usize);
+        let win_abs = if cfg!(windows) {
+            r"C:\repo\src\lib.rs"
+        } else {
+            "/repo/src/lib.rs"
+        };
+        let files = Files {
+            root: Some(if cfg!(windows) { r"C:\repo\" } else { "/repo/" }.into()),
+            read: &|_| {
+                reads.set(reads.get() + 1);
+                Some("pub fn target_fn() {}\n".into())
+            },
+            is_file: &|p| p == win_abs || p == "C:\\repo/src/rel.rs" || p == "/repo/src/rel.rs",
+        };
+        let abs_ident = Ident {
+            lang: Some("rust".into()),
+            file: Some(win_abs.into()),
+            ns: None,
+            name: Some("target_fn".into()),
+        };
+        let opened = member_source(&abs_ident, &files).unwrap();
+        assert_eq!(opened.file, win_abs);
+        assert_eq!(opened.line, Some(1));
+        assert_eq!(reads.get(), 1);
+
+        let rel_ident = Ident {
+            file: Some("src/rel.rs".into()),
+            ..abs_ident
+        };
+        let rel_opened = member_source(&rel_ident, &files).unwrap();
+        assert_eq!(rel_opened.line, Some(1));
     }
 }
 

@@ -10,7 +10,7 @@ use crate::hierarchy as H;
 use crate::ir;
 use crate::overlay::{self, Snapshot};
 use edn::Value;
-use edn::record::{drop_keys, get, local_name, name, numval};
+use edn::record::{drop_keys, get, local_name, name, numval, seq};
 use std::collections::HashMap;
 
 /// Filesystem capability for proposal write-back, supplied by the caller.
@@ -248,17 +248,20 @@ fn card_target(s: &ViewState, id: &Value) -> bool {
         return false;
     };
     let in_doc = |c: &Value| get(c, "id") == Some(id);
-    match get(doc, "classes") {
-        Some(Value::Vector(cs)) if cs.iter().any(&in_doc) => return true,
-        _ => {}
+    if seq(get(doc, "classes")).iter().any(&in_doc) {
+        return true;
     }
-    match get(doc, "packages") {
-        Some(Value::Vector(ps)) => ps.iter().any(|p| match get(p, "classes") {
-            Some(Value::Vector(cs)) => cs.iter().any(&in_doc),
-            _ => false,
-        }),
-        _ => false,
+    if seq(get(doc, "packages"))
+        .iter()
+        .any(|p| seq(get(p, "classes")).iter().any(&in_doc))
+    {
+        return true;
     }
+    seq(get(doc, "diagrams")).iter().any(|d| {
+        seq(get(d, "packages"))
+            .iter()
+            .any(|p| seq(get(p, "classes")).iter().any(&in_doc))
+    })
 }
 
 fn selected_target(s: &ViewState, sel: &Value) -> bool {
