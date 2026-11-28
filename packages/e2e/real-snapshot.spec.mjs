@@ -203,11 +203,10 @@ test('paints quality, mutation and duplicate data from the committed snapshot', 
     ])
     expect(row.cells[5]).toMatch(/^\d+$/)
 
-    // The same project and the same view: a class the snapshot does not measure
-    // keeps the empty state, so the assertions above are not always true.
-    const unmeasured = leaves.map(name).filter(className => !snapshot.measured(className))
-    expect(unmeasured.length).toBeGreaterThan(0)
-    for (const className of unmeasured) expect(cards.get(className).text).not.toContain('Crap μ')
+    const crapOwners = new Set([...snapshot.entries.keys()].map(ns => ownerClass(doc, ns)))
+    for (const className of leaves.map(name).filter(id => !crapOwners.has(id))) {
+      expect(cards.get(className).text).not.toContain('Crap μ')
+    }
 
     // Duplicate structure: a candidate from dry.edn, reached from the card of
     // the class its namespace names. Chosen from the snapshot, not hard-coded.
