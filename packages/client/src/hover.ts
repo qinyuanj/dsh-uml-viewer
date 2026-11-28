@@ -144,11 +144,24 @@ function hoverPopup(frame: SceneFrame, hit: HoverHit, pointer: Point): ChromeIte
 
 function popup(frame: SceneFrame, rows: readonly FrameHoverRow[], [mx, my]: Point): ChromeItem {
   const { width, height } = frame.viewport
-  const textW = Math.max(40, ...rows.map(row => estimateW(row.text, POPUP_BODY)))
+  const rowStep = POPUP_BODY + 2
+  const maxRows = height >= 16 + 2 * rowStep ? Math.max(2, Math.floor((height - 32) / rowStep)) : rows.length
+  const visibleRows: readonly FrameHoverRow[] = rows.length > maxRows
+    ? [
+        ...rows.slice(0, maxRows - 1),
+        {
+          text: `… +${rows.length - (maxRows - 1)} more`,
+          violating: rows.slice(maxRows - 1).some(row => row.violating),
+          ink: { role: 'muted' },
+        },
+      ]
+    : rows
+  const textW = Math.max(40, ...visibleRows.map(row => estimateW(row.text, POPUP_BODY)))
   const w = Math.min(textW + 16, Math.max(16, width - 16))
-  const h = 16 + rows.length * (POPUP_BODY + 2)
+  const h = 16 + visibleRows.length * rowStep
   const x = Math.max(8, Math.min(mx, width - w - 8))
   let y = my + 16
   if (y + h > height) y = Math.max(8, my - h - 8)
-  return { kind: 'popup', rect: { x, y, w, h }, fill: { role: 'popup' }, border: { role: 'line' }, rows }
+  if (height >= h + 16) y = Math.max(8, Math.min(y, height - h - 8))
+  return { kind: 'popup', rect: { x, y, w, h }, fill: { role: 'popup' }, border: { role: 'line' }, rows: visibleRows }
 }

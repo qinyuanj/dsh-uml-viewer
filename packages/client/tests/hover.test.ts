@@ -102,6 +102,30 @@ describe('client hover (关系悬停高亮)', () => {
     const baseHead = base.edges.find(e => e.kind === 'head' && same(e))
     if (head?.kind === 'head' && baseHead?.kind === 'head') expect(head.fill).toEqual(baseHead.fill)
   })
+
+  it('caps tall dependency popups to the viewport height with a summary row so they never clip off-screen', () => {
+    const base = golden('root')
+    const edge = base.edges.find(e => e.kind === 'stroke')
+    if (!edge || edge.kind !== 'stroke') throw new Error('expected stroke edge')
+    const manyRows = Array.from({ length: 48 }, (_, index) => ({
+      text: `call_${index} -> target_${index}`,
+      violating: index === 47,
+      ink: { role: 'ink' as const },
+    }))
+    const shortFrame: SceneFrame = {
+      ...base,
+      viewport: { width: 640, height: 260 },
+      hover: { complete: true, indicators: [], edges: [{ from: edge.from, to: edge.to, viaIds: [], rows: manyRows }] },
+    }
+    const hovered = withHover(shortFrame, { kind: 'edge', from: edge.from, to: edge.to }, [200, 220])
+    const popup = hovered.chrome.at(-1)
+    expect(popup?.kind).toBe('popup')
+    if (!popup || popup.kind !== 'popup') return
+    expect(popup.rect.y).toBeGreaterThanOrEqual(8)
+    expect(popup.rect.y + popup.rect.h).toBeLessThanOrEqual(shortFrame.viewport.height - 8)
+    expect(popup.rows.at(-1)?.text).toMatch(/^… \+\d+ more$/)
+    expect(popup.rows.at(-1)?.violating).toBe(true)
+  })
 })
 
 describe('hover hit test (scene::hit::at order)', () => {

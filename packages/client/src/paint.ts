@@ -205,7 +205,11 @@ function label(
   text(p, value, x, y, size, color, { ...opts, baseline: 'top' })
 }
 
-export function paintFrame(frame: SceneFrame, canvas: HTMLCanvasElement): void {
+export function paintFrame(
+  frame: SceneFrame,
+  canvas: HTMLCanvasElement,
+  resolvedTheme?: ReturnType<typeof resolveTheme>,
+): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const doc = canvas.ownerDocument
@@ -216,7 +220,7 @@ export function paintFrame(frame: SceneFrame, canvas: HTMLCanvasElement): void {
   if (canvas.height !== pixelHeight) canvas.height = pixelHeight
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
-  const theme = resolveTheme(canvas)
+  const theme = resolvedTheme ?? resolveTheme(canvas)
   const view = viewTransform(frame, frame.viewport.width, frame.viewport.height)
   const lod = tierOf(frame)
   const p: Painter = {

@@ -3,6 +3,7 @@ import type { BreadcrumbLevel, DeclutterMode, DiscussionContext, PanelAck, Panel
 import { hitTest, paintFrame } from './paint.js'
 import { hoverAt, sameHover, showsPopup, withHover, type HoverHit } from './hover.js'
 import { cssToWorld, screenToWorld, viewTransform } from './fit.js'
+import { resolveTheme } from './theme.js'
 
 export interface PanelStream extends AsyncIterable<PanelEvent> {
   dispose?(): void
@@ -73,7 +74,8 @@ const EMPTY_SEARCH: SearchState = { active: false, query: '', results: [], selec
 export class PanelController {
   private readonly canvas: HTMLCanvasElement
   private readonly api: PanelRemoteApi
-  private readonly paint: (frame: SceneFrame, canvas: HTMLCanvasElement) => void
+  private readonly customPaint: ((frame: SceneFrame, canvas: HTMLCanvasElement) => void) | undefined
+  private cachedTheme: ReturnType<typeof resolveTheme> | null = null
   private readonly onStatus: ((status: PanelStatus) => void) | undefined
   private abort: AbortController | null = null
   private stream: PanelStream | null = null
@@ -100,7 +102,7 @@ export class PanelController {
   public constructor(deps: PanelDeps) {
     this.canvas = deps.canvas
     this.api = deps.api
-    this.paint = deps.paint ?? paintFrame
+    this.customPaint = deps.paint
     this.onStatus = deps.onStatus
     this.makeOwner = deps.owner
     this.language = deps.language ?? (() => 'en')
@@ -209,6 +211,7 @@ export class PanelController {
     try { stream?.dispose?.() } catch {}
     this.observer?.disconnect()
     this.observer = null
+    this.cachedTheme = null
   }
 
   public repaint(): void {
@@ -220,7 +223,13 @@ export class PanelController {
     const pointer = this.pointer && bounds.width > 0 && bounds.height > 0
       ? [this.pointer.x * frame.viewport.width / bounds.width, this.pointer.y * frame.viewport.height / bounds.height] as const
       : null
-    this.paint(withHover(frame, this.hoverHit, pointer), this.canvas)
+    const next = withHover(frame, this.hoverHit, pointer)
+    if (this.customPaint) {
+      this.customPaint(next, this.canvas)
+    } else {
+      this.cachedTheme ??= resolveTheme(this.canvas)
+      paintFrame(next, this.canvas, this.cachedTheme)
+    }
   }
 
   public async send(action: PanelAction): Promise<PanelAck | null> {
@@ -335,11 +344,23 @@ export class PanelController {
   private sceneBounds(): { x0: number; y0: number; x1: number; y1: number } | null {
     if (!this.frame) return null
     let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity
+    const includePoint = (x: number, y: number): void => {
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y)
+      x1 = Math.max(x1, x); y1 = Math.max(y1, y)
+    }
     for (const item of this.frame.world) {
       const b = item.bounds
       if (!b) continue
       x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y)
       x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h)
+    }
+    for (const edge of this.frame.edges) {
+      if (edge.kind === 'stroke' || edge.kind === 'indicator') {
+        for (const [x, y] of edge.points) includePoint(x, y)
+      } else if (edge.kind === 'head') {
+        includePoint(edge.tip[0], edge.tip[1])
+        includePoint(edge.behind[0], edge.behind[1])
+      }
     }
     return Number.isFinite(x0) ? { x0, y0, x1, y1 } : null
   }
@@ -349,8 +370,9 @@ export class PanelController {
     const camera = this.frame.camera
     const bounds = this.sceneBounds()
     const zoom = camera.zoom
-    const minimum = bounds ? (horizontal ? bounds.x0 : bounds.y0) : 0
-    const span = bounds ? (horizontal ? bounds.x1 : bounds.y1) : (horizontal ? 800 : 600)
+    const margin = SCENE_BOUNDS_INSET + SCENE_OUTER_MARGIN
+    const minimum = bounds ? Math.min(0, (horizontal ? bounds.x0 : bounds.y0) - margin) : 0
+    const span = bounds ? (horizontal ? bounds.x1 : bounds.y1) + margin : (horizontal ? 800 : 600)
     const visible = (horizontal ? this.viewport.width : this.viewport.height) / zoom
     const maximum = Math.max(minimum, span - visible)
     const current = horizontal ? camera.x : camera.y
@@ -452,7 +474,8 @@ export class PanelController {
   }
 
   public activateSearch(): void {
-    const result = this.status.search.results[this.status.search.selection]
+    const index = this.status.search.selection >= 0 ? this.status.search.selection : 0
+    const result = this.status.search.results[index]
     if (result) void this.send({ action: 'locate', id: result.id })
   }
 
@@ -551,8 +574,11 @@ export class PanelController {
     const MutationObserverCtor = this.canvas.ownerDocument?.defaultView?.MutationObserver
     if (!body || !MutationObserverCtor) return
     this.observer?.disconnect()
-    this.observer = new MutationObserverCtor(() => this.repaint())
-    this.observer.observe(body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-theme'] })
+    this.observer = new MutationObserverCtor(() => {
+      this.cachedTheme = null
+      this.repaint()
+    })
+    this.observer.observe(body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-theme', 'class', 'style'] })
   }
 }
 

@@ -74,7 +74,7 @@ its steps collapsed, so the spec opens the turn and its tool group the way a
 user does, then reads the quality rows (validity, the refusal's reason, the
 dispatched targets) in English and after a DSH language switch to Chinese; a
 configured `crapScope: "targets"` case proves an override is never described
-as the whole business scope. Its display case closes the UML tab and clicks
+as the whole measured scope. Its display case closes the UML tab and clicks
 「在面板中查看」 on a display result twice: once
 for a display that answered no panel request (the tab opens with nothing
 selected) and once for a display that answered a refresh asked for on

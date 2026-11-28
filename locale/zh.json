@@ -61,7 +61,7 @@
     "tool.reason": "原因",
     "tool.exitCode": "退出码",
     "tool.targets": "目标",
-    "tool.targets.all": "整个业务范围",
+    "tool.targets.all": "整个测量范围",
     "tool.targets.scoped": "配置的目标范围",
     "tool.output": "输出",
     "tool.noOutput": "没有输出",

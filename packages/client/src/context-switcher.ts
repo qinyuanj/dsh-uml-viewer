@@ -62,6 +62,7 @@ export function contextName(view: SwitcherView, text: PanelText): string {
 export interface ContextSwitcherOptions {
   text?: PanelText
   actions: SwitcherActions
+  onOpen?: () => void
   onDone?: () => void
 }
 
@@ -184,6 +185,7 @@ export function mountContextSwitcher(doc: Document, options: ContextSwitcherOpti
       close()
       return
     }
+    options.onOpen?.()
     build()
     open = true
     menu.hidden = false
