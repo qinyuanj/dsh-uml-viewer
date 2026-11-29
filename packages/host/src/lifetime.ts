@@ -5,7 +5,7 @@ import { PanelPrompts } from './prompt.js'
 import { disposePool, ResidentPool, ResidentSessions } from './resident.js'
 import type { SessionStates } from './state.js'
 
-const STATE = Symbol.for('dsh-uml-viewer.panel-state.v2')
+const STATE = Symbol.for('dsh-uml-viewer.panel-state.v3')
 
 interface Shared {
   pool: ResidentPool
