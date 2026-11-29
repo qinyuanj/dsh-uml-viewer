@@ -40,7 +40,7 @@ Local `python -I scripts/check.py --affected` imports the exact same solver.
 
 `ci-gate` (`if: always()`) aggregates `changes` and all downstream CI lanes into
 one deterministic check for GitHub branch protection. `post-submit-alert`
-opens or updates a tracked regression issue (`bug`, `ci`) whenever `ci-gate`
+opens or updates a tracked regression issue (`bug`, `needs-triage`) whenever `ci-gate`
 fails on `main` push or `schedule`.
 
 `release-drift` keeps its own `if:`: it compares npm, the newest `v*` tag and

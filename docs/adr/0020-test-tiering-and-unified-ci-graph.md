@@ -20,7 +20,7 @@ ADR 0019 落地后，路径路由阻断了纯文档提交对 Windows runner 的�
 - **集成测试二进制收束与 `nextest` 资源组限流**：`edn`、`ir`、`mutator` 统一收束至 `tests/main.rs`；新增 `.config/nextest.toml` 定义 `jvm-toolchain`（`max-threads = 1`）与 `heavy-toolchain`（`max-threads = 2`），取消 `--test-threads=1` 并移除 `ci.yml` 中污染 `fixtures/` 的树内 `mvn`/`clj` 预处理步骤。
 - **统一依赖图求解器（同源本地与 CI）**：`scripts/ci-changes.py` 使用标准库 `tomllib`/`json` 实时解析 `crates/*/Cargo.toml` 与 `packages/*/package.json`，维护角色感知的包级 `rdeps`（显式裁剪 `crapper`/`dryer`/`mutator` 到 `panel-e2e` 的非运行期链接边，并覆盖 `.metrics/**`、`examples/uml-viewer.policy.edn`、`.cargo/config.toml` 与 `.config/nextest.toml`）。`scripts/check.py` 复用同一求解器提供 `--affected` 与 `--toolchain-contract`，裸跑 `scripts/check.py` 保持全仓密闭 + release 构建，`.cargo/config.toml` D17 约束保留。
 - **Presubmit 直接触达与 Post-submit/Nightly 兜底**：PR 仅在直接修改工具链适配器或打包升级脚本时触发对应的 `toolchain-crapper` / `toolchain-mutator` / `upgrade_e2e`；非纯文档 `main` push 与 `schedule` 全量执行。保留 `Swatinem/rust-cache@v2`（`shared-key: windows-rust`），不引入 `nextest archive` 或 `sccache`。
-- **单一确定性汇总门禁与回归告警**：`ci.yml` 新增 `ci-gate`（`if: always()`）作为分支保护的唯一必检项；`post-submit-alert` 在 `main` push 或 Nightly 失败时自动创建或更新带 `bug`、`ci` 标签的回归 Issue。
+- **单一确定性汇总门禁与回归告警**：`ci.yml` 新增 `ci-gate`（`if: always()`）作为分支保护的唯一必检项；`post-submit-alert` 在 `main` push 或 Nightly 失败时自动创建或更新带 `bug`、`needs-triage` 标签的回归 Issue。
 
 ## 后果
 
