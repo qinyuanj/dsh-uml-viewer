@@ -15,8 +15,8 @@ row. Its one exact-version optional dependency targets native Windows x64, the
 only delivered host ([qinyuanj/home-uml-viewer ADR 0002](https://github.com/qinyuanj/home-uml-viewer/blob/main/docs/adr/0002-macos-is-not-a-supported-host.md));
 any other host refuses activation with a reason. End users need DSH
 (`>=0.2.2-rc.1 <0.3.0`) and git; native packages require no Rust, Python or
-Herdr installation. Status (2026-11-27): `1.2.4` is the latest verified published
-release, with SLSA provenance from [run 45937934288](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/45937934288),
+Herdr installation. Status (2026-11-29): `1.2.5` is the latest verified published
+release, with SLSA provenance from [run 46228181485](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/46228181485),
 published after the `release` environment approval. `1.2.3` was tagged but never
 published: [run 45771613031](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/45771613031)
 waited at that approval and was never approved, so no `1.2.3` publication is claimed. Local

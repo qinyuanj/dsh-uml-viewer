@@ -1,7 +1,7 @@
 # Release packaging and publishing
 
-Status (2026-11-27): `v1.2.4` is the latest verified **published** release.
-[Run 45937934288](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/45937934288)
+Status (2026-11-29): `v1.2.5` is the latest verified **published** release.
+[Run 46228181485](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/46228181485)
 assembled the native Windows x64 platform archive and the main archive, verified
 the inventory, dry-ran both archives and published both with SLSA provenance
 after the `release` environment approval. `v1.2.0` was the first tag-driven
