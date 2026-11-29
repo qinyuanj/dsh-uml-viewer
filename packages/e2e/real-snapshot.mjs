@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { panelCamera, panelViewport } from './canvas.mjs'
+import { panelCamera, panelViewport, settleCanvas } from './canvas.mjs'
 import { ROOT, viewerBinary } from './dsh-web.mjs'
 
 /**
@@ -138,21 +138,27 @@ export async function flattenSnapshot(root, into) {
 
 /** The scene frame for the panel's current view, read from a chosen metrics root. */
 export async function locatorFrame(panel, { root, metricsRoot, focus = null }) {
-  const camera = await panelCamera(panel)
-  const viewport = await panelViewport(panel)
   const output = path.join(metricsRoot, 'locator.frame.json')
-  execFileSync(viewerBinary(), [
-    'scene', '--frame',
-    '--ir', path.join(root, 'diagram.edn'),
-    '--metrics-root', metricsRoot,
-    '--wide',
-    ...(focus ? ['--focus', `[${focus}]`] : []),
-    '--width', String(viewport.width), '--height', String(viewport.height),
-    '--zoom', String(camera.zoom), '--camera', `${camera.x},${camera.y}`,
-    '--extra', '{}',
-    '--output', output,
-  ], { stdio: ['ignore', 'pipe', 'pipe'] })
-  return JSON.parse(await fs.readFile(output, 'utf8'))
+  for (let attempt = 1; ; attempt++) {
+    await settleCanvas(panel)
+    const camera = await panelCamera(panel)
+    const viewport = await panelViewport(panel)
+    execFileSync(viewerBinary(), [
+      'scene', '--frame',
+      '--ir', path.join(root, 'diagram.edn'),
+      '--metrics-root', metricsRoot,
+      '--wide',
+      ...(focus ? ['--focus', `[${focus}]`] : []),
+      '--width', String(viewport.width), '--height', String(viewport.height),
+      '--zoom', String(camera.zoom), '--camera', `${camera.x},${camera.y}`,
+      '--extra', '{}',
+      '--output', output,
+    ], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const frame = JSON.parse(await fs.readFile(output, 'utf8'))
+    const after = await panelViewport(panel)
+    if (after.width === viewport.width && after.height === viewport.height) return frame
+    if (attempt >= 3) throw new Error(`the panel resized while the locator oracle measured it: ${viewport.width}x${viewport.height} -> ${after.width}x${after.height}`)
+  }
 }
 
 const normalize = ns => ns.replace(/::/g, '.')
