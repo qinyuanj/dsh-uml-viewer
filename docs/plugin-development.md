@@ -441,11 +441,12 @@ That root state is the plugin's one dependence on a not-yet-stable Cordis API:
 `~4.1.0`, and any Cordis upgrade must re-verify it or move the pool to a
 documented root-scoped service. The version seam fails loudly if it disappears;
 nothing falls back silently. The state itself is keyed by
-`Symbol.for('dsh-uml-viewer.panel-state.v2')`, so any change to the pooled
+`Symbol.for('dsh-uml-viewer.panel-state.v3')`, so any change to the pooled
 `ResidentPool`/`ResidentConnection` shape must bump that version. The v2 format
-adds owned holders, transitions and separate panel/borrow references. It never
-adopts a v1 pool: that pool remains under its original root cleanup. Resident
-and lease sharing across replacements is verified only within the same format;
+adds owned holders, transitions and separate panel/borrow references; v3 adds
+the debounced-save timers and the connection's active language. It never adopts
+an older pool: that pool remains under its original root cleanup. Resident and
+lease sharing across replacements is verified only within the same format;
 an incompatible JavaScript format starts a separate pool.
 
 The `uml_display` gate is a per-session record of this plugin's own `uml_ir`

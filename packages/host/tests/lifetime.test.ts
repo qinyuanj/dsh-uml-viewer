@@ -26,3 +26,19 @@ it('keeps incompatible v1 root state separate while new activations share the cu
   }
   expect(legacyDisposed).toBe(true)
 })
+
+it('never adopts a v2 pool that predates the debounced-save shape', async () => {
+  const root = new Context()
+  const legacy = new Map([['checkout', { pool: { connections: new Map(), opening: new Map(), transitions: new Map(), graces: new Map(), graceMs: 30_000, disposed: false }, prompts: {} }]])
+  Object.defineProperty(root, Symbol.for('dsh-uml-viewer.panel-state.v2'), { value: legacy, configurable: true })
+  const services = { sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: process.cwd() }) } } as unknown as HostServices
+  const states = {} as SessionStates
+  try {
+    const first = panelLifetime(root, undefined, services, {}, states)
+    expect(first.prompts).not.toBe(legacy.get('checkout')!.prompts)
+    expect(Reflect.get(root, Symbol.for('dsh-uml-viewer.panel-state.v2'))).toBe(legacy)
+    expect(Reflect.get(root, Symbol.for('dsh-uml-viewer.panel-state.v3'))).toBeDefined()
+  } finally {
+    await root.fiber.dispose()
+  }
+})
