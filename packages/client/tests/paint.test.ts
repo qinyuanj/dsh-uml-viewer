@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { SceneFrame } from '@dsh-uml-viewer/contracts'
 import { paintFrame } from '../src/paint.js'
 import { FONT_STACK } from '../src/paint.js'
-import { estimateW } from '../src/fit.js'
+import { estimateW, resetMeasureCache } from '../src/fit.js'
 import { readFontMetrics } from './font-metrics.js'
 import { DARK_TOKENS, fakeCanvas, LIGHT_TOKENS } from './fakes.js'
 
@@ -246,5 +246,53 @@ describe('Canvas 2D namespace tree', () => {
     paintFrame(frame, canvas)
     expect(canvas.recording.ops.filter(op => op.op === 'fillText')).toHaveLength(0)
     expect(canvas.recording.ops.find(op => op.op === 'fillRect')!.fillStyle).toBe('#ffffff')
+  })
+
+  it('culls off-screen world items and edges while still painting items inside the viewport', () => {
+    const base = golden('root.frame.json')
+    const panned: SceneFrame = { ...base, camera: { x: 100_000, y: 100_000, zoom: 1 } }
+    const canvas = fakeCanvas({ tokens: DARK_TOKENS, dark: true })
+    paintFrame(panned, canvas)
+    expect(canvas.recording.ops.filter(op => op.op === 'fill' || op.op === 'stroke' || op.op === 'fillText')).toHaveLength(0)
+    expect(canvas.recording.ops.filter(op => op.op === 'fillRect')).toHaveLength(1)
+  })
+
+  it('reuses text measurements across frames on the same canvas and invalidates on font reload', () => {
+    const frame = golden('proposal.frame.json')
+    let calls = 0
+    const canvas = fakeCanvas({
+      tokens: DARK_TOKENS,
+      dark: true,
+      measure: (text, size) => {
+        calls += 1
+        return sarasa.widthPx(text, size)
+      },
+    })
+    paintFrame(frame, canvas)
+    const firstPass = calls
+    expect(firstPass).toBeGreaterThan(0)
+    paintFrame(frame, canvas)
+    expect(calls).toBe(firstPass)
+    resetMeasureCache()
+    paintFrame(frame, canvas)
+    expect(calls).toBe(firstPass * 2)
+  })
+
+  it('truncates long foreign oval names with an ellipsis instead of shrinking text unreadable', () => {
+    const base = golden('root.frame.json')
+    const longFrame: SceneFrame = {
+      ...base,
+      world: base.world.map(item =>
+        item.kind === 'text' && item.owner === ':serde' && item.line === 'name'
+          ? { ...item, text: '@dsh-uml-viewer/contracts', maxW: 92 }
+          : item,
+      ),
+    }
+    const canvas = fakeCanvas({ tokens: DARK_TOKENS, dark: true, measure: (text, size) => sarasa.widthPx(text, size) })
+    paintFrame(longFrame, canvas)
+    const ovalTexts = canvas.recording.ops.filter(op => op.op === 'fillText' && typeof op.text === 'string' && op.text.startsWith('@dsh'))
+    expect(ovalTexts.length).toBeGreaterThan(0)
+    expect(ovalTexts[0]!.text).toMatch(/…$/)
+    expect(ovalTexts[0]!.text).not.toBe('@dsh-uml-viewer/contracts')
   })
 })

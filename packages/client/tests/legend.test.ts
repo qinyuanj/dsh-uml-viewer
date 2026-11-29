@@ -114,8 +114,9 @@ describe('the panel legend (#50)', () => {
     expect(legend.element.hidden).toBe(true)
   })
 
-  it('offers the 更多 entry only while the legend is a popover (F45)', () => {
-    const { legend } = harness()
+  it('offers the 更多 entry whenever the legend is hidden, including after closing it in docked mode', () => {
+    const { legend, root } = harness()
+    legend.render(frame)
     expect(legend.isResident()).toBe(false)
     const entries = legendEntries(legend, ENGLISH_TEXT)
     expect(entries.map(entry => entry.id)).toEqual(['legend'])
@@ -125,8 +126,19 @@ describe('the panel legend (#50)', () => {
     legend.close()
     legend.setLayout('docked')
     expect(legend.isResident()).toBe(true)
+    expect(legend.element.hidden).toBe(false)
     expect(legendEntries(legend, ENGLISH_TEXT)).toEqual([])
     expect(legend.isOpen()).toBe(false)
+    const close = root.descendants().find(element => element.tagName === 'button')!
+    expect(close.hidden).toBe(false)
+    close.fire('click')
+    expect(legend.element.hidden).toBe(true)
+    expect(legend.isResident()).toBe(false)
+    const reopened = legendEntries(legend, ENGLISH_TEXT)
+    expect(reopened.map(entry => entry.id)).toEqual(['legend'])
+    reopened[0]!.run()
+    expect(legend.element.hidden).toBe(false)
+    expect(legend.isResident()).toBe(true)
     legend.setLayout('drawer')
     expect(legendEntries(legend, ENGLISH_TEXT).map(entry => entry.id)).toEqual(['legend'])
   })

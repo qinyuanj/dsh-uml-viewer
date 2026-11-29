@@ -22,7 +22,7 @@ export const LEGEND_STYLE = `
   padding: 6px 12px 8px; border-top: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
 }
-.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-legend-close { display: none; }
+.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-legend[hidden] { display: none; }
 .dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-legend-body { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 0 24px; }
 .dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-legend-section { flex: 1 1 220px; max-width: 33%; }
 .dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-legend-header { margin-bottom: 2px; }
@@ -48,6 +48,7 @@ export interface LegendOptions {
   text?: PanelText
   theme?: () => Theme
   onDone?: () => void
+  onVisibilityChange?: () => void
 }
 
 export interface Legend {
@@ -90,6 +91,7 @@ export function mountLegend(host: HTMLElement, options: LegendOptions = {}): Leg
 
   let layout: PanelLayout = 'drawer'
   let open = false
+  let dismissed = false
   let dimAlpha = 70
   let frame: SceneFrame | null = null
   let legendSignature = ''
@@ -190,10 +192,12 @@ export function mountLegend(host: HTMLElement, options: LegendOptions = {}): Leg
     apply()
   }
   const apply = (): void => {
+    const wasHidden = element.hidden
     element.dataset.mode = layout === 'docked' ? 'docked' : 'popover'
     element.dataset.open = String(open && layout !== 'docked')
-    element.hidden = !hasRows() || (layout !== 'docked' && !open)
-    closeButton.hidden = layout === 'docked'
+    element.hidden = !hasRows() || (layout === 'docked' ? dismissed : !open)
+    closeButton.hidden = false
+    if (element.hidden !== wasHidden) options.onVisibilityChange?.()
   }
   const hasRows = (): boolean => (frame?.legend.sections.length ?? 0) > 0
   const label = (): void => {
@@ -208,7 +212,16 @@ export function mountLegend(host: HTMLElement, options: LegendOptions = {}): Leg
     apply()
     if (layout !== 'docked') options.onDone?.()
   }
-  const onClose = (): void => close()
+  const onClose = (): void => {
+    if (layout === 'docked') {
+      if (dismissed) return
+      dismissed = true
+      apply()
+      options.onDone?.()
+      return
+    }
+    close()
+  }
   const onKey = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || !open || layout === 'docked') return
     event.preventDefault()
@@ -243,14 +256,19 @@ export function mountLegend(host: HTMLElement, options: LegendOptions = {}): Leg
       layout = next
       apply()
     },
-    isResident: () => layout === 'docked',
+    isResident: () => layout === 'docked' && !dismissed,
     show() {
-      if (layout === 'docked') return
+      if (layout === 'docked') {
+        dismissed = false
+        apply()
+        return
+      }
       open = true
       apply()
     },
     open() {
-      open = true
+      if (layout === 'docked') dismissed = false
+      else open = true
       apply()
     },
     close,

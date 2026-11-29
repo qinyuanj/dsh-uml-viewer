@@ -385,3 +385,36 @@ describe('mounted panel IME handlers', () => {
     expect(actions).toEqual([])
   })
 })
+
+describe('mounted panel camera drag and search interactions', () => {
+  it('drags without refreshing overlays, toggles dragging state, and recovers cleanly on pointercancel', async () => {
+    const { canvas } = await mount()
+    canvas.fire('pointerdown', { button: 0, pointerId: 1, offsetX: 400, offsetY: 300 })
+    canvas.fire('pointermove', { buttons: 1, offsetX: 380, offsetY: 290 })
+    expect(canvas.dataset.dragging).toBe('true')
+    canvas.fire('pointermove', { buttons: 1, offsetX: 360, offsetY: 280 })
+    await settled()
+    expect(actions.filter(action => action.action === 'card')).toEqual([])
+    expect(actions.filter(action => action.action === 'camera').length).toBeGreaterThan(0)
+    canvas.fire('pointercancel', { pointerId: 1 })
+    expect(canvas.dataset.dragging).toBeUndefined()
+    actions.length = 0
+    canvas.fire('pointermove', { buttons: 1, offsetX: 340, offsetY: 270 })
+    expect(actions.filter(action => action.action === 'camera')).toEqual([])
+  })
+
+  it('updates search selection in place without rebuilding result buttons', async () => {
+    const { canvas, input, results } = await mount()
+    canvas.fire('keydown', { key: 'f', ctrlKey: true })
+    await emit({ kind: 'search', query: 'price', results: [
+      { id: ':one', name: 'price', ns: 'one', label: 'one' },
+      { id: ':two', name: 'price', ns: 'two', label: 'two' },
+    ] })
+    const initialButtons = results.children.map(row => row.children[0]!)
+    input.fire('keydown', { key: 'ArrowDown' })
+    input.fire('keydown', { key: 'ArrowDown' })
+    expect(results.children.map(row => row.children[0]!)).toEqual(initialButtons)
+    expect(initialButtons[0]!.attributes['aria-selected']).toBe('false')
+    expect(initialButtons[1]!.attributes['aria-selected']).toBe('true')
+  })
+})

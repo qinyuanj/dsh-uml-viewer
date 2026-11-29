@@ -175,4 +175,21 @@ describe('hover hit test (scene::hit::at order)', () => {
     expect(hovered.chrome.some(c => c.kind === 'popup')).toBe(false)
     expect(hovered.edges.filter(e => e.kind === 'stroke' && e.warm).length).toBeGreaterThan(0)
   })
+
+  it('shows the full package name in a popup when hovering a truncated foreign oval at full tier', () => {
+    const base = golden('root')
+    expect(withHover(base, { kind: 'class', id: ':serde' }, [200, 200]).chrome.some(c => c.kind === 'popup')).toBe(false)
+    const longOval: SceneFrame = {
+      ...base,
+      world: base.world.map(item =>
+        item.kind === 'text' && item.owner === ':serde' && item.line === 'name'
+          ? { ...item, text: 'tree_sitter_rust', maxW: 92 }
+          : item,
+      ),
+    }
+    const hovered = withHover(longOval, { kind: 'class', id: ':serde' }, [200, 200])
+    const popupItem = hovered.chrome.find(c => c.kind === 'popup')
+    expect(popupItem).toBeTruthy()
+    expect(popupItem?.kind === 'popup' ? popupItem.rows.map(r => r.text) : []).toEqual(['tree_sitter_rust'])
+  })
 })

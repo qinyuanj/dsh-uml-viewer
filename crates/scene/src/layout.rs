@@ -1096,15 +1096,23 @@ fn rank_key(r: f64) -> String {
     format!("{r:?}")
 }
 
-fn oval(c0: &Value) -> (Value, f64, f64) {
+const UNIFORM_OVAL_W: f64 = 104.0;
+const UNIFORM_OVAL_H: f64 = 44.0;
+
+fn oval(c0: &Value, uniform: bool) -> (Value, f64, f64) {
     let mut c = c0.clone();
-    let w = (80.0_f64).max(
-        24.0 + text_w(get(&c, "name").and_then(|n| match n {
-            Value::String(s) => Some(s.as_str()),
-            _ => None,
-        })),
-    );
-    let h = (44.0_f64).max((0.55 * w).floor());
+    let (w, h) = if uniform {
+        (UNIFORM_OVAL_W, UNIFORM_OVAL_H)
+    } else {
+        let w = (80.0_f64).max(
+            24.0 + text_w(get(&c, "name").and_then(|n| match n {
+                Value::String(s) => Some(s.as_str()),
+                _ => None,
+            })),
+        );
+        let h = (44.0_f64).max((0.55 * w).floor());
+        (w, h)
+    };
     put(&mut c, "shape", Value::keyword("oval"));
     let name_line = line("name", get(&c, "name").cloned(), vec![]);
     put(&mut c, "lines", Value::Vector(vec![name_line]));
@@ -1120,10 +1128,14 @@ pub fn layout(diagram: &Value) -> Value {
     for p in seq(get(diagram, "packages")) {
         stride = stride.max(1.0 + seq(get(p, "classes")).len() as f64);
     }
-    let mut ovals: Vec<(Value, f64, f64)> = seq(get(diagram, "foreign")).iter().map(oval).collect();
     let direction = get(diagram, "direction").map(name);
     let horizontal = matches!(direction.as_deref(), Some("lr" | "rl"));
     let wide = get(diagram, "wide").and_then(num);
+    let uniform_ovals = wide.is_some() || flag(diagram, "uniform-ovals");
+    let mut ovals: Vec<(Value, f64, f64)> = seq(get(diagram, "foreign"))
+        .iter()
+        .map(|c| oval(c, uniform_ovals))
+        .collect();
     let sunk = match seq(get(diagram, "packages")) {
         [p] => {
             (!horizontal || wide.is_some())

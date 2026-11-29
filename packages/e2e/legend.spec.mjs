@@ -88,10 +88,17 @@ test('from 900px the legend is resident beside the diagram, and below it returns
   await expect(region).toBeVisible()
   await expect(region).toHaveAttribute('data-mode', 'docked')
   await expect(region).toHaveAttribute('data-open', 'false')
-  await expect(region.getByRole('button', { name: 'Close legend' })).toBeHidden()
+  const closeButton = region.getByRole('button', { name: 'Close legend' })
+  await expect(closeButton).toBeVisible()
   await moreButton(panel).click()
   await expect(moreMenu(panel).getByRole('menuitem', { name: 'Legend', exact: true })).toHaveCount(0)
   await panel.page.keyboard.press('Escape')
+
+  await closeButton.click()
+  await expect(region).toBeHidden()
+  await moreButton(panel).click()
+  await moreMenu(panel).getByRole('menuitem', { name: 'Legend', exact: true }).click()
+  await expect(region).toBeVisible()
 
   const legendBox = await region.boundingBox()
   const canvasBox = await panel.canvas.boundingBox()

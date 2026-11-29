@@ -516,4 +516,66 @@ describe('local hover (关系悬停高亮, ADR 0013)', () => {
     expect(h.controller.current.frame).toBe(reloaded)
     h.controller.close()
   })
+
+  it('coalesces rapid drag repaints and camera actions within an animation frame, flushing on pointerUp', async () => {
+    const rafQueue = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    const canvas = fakeCanvas({ width: 800, height: 600 })
+    const view = canvas.ownerDocument.defaultView as unknown as Record<string, unknown>
+    view.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      const id = nextId++
+      rafQueue.set(id, cb)
+      return id
+    }
+    view.cancelAnimationFrame = (id: number) => { rafQueue.delete(id) }
+    const actions: PanelAction[] = []
+    const painted: SceneFrame[] = []
+    const stream = {
+      async *[Symbol.asyncIterator]() {
+        yield { kind: 'ready', actions: [] } as PanelEvent
+        yield { kind: 'frame', seq: 1, frame } as PanelEvent
+        await new Promise<void>(() => {})
+      },
+    }
+    const controller = new PanelController({
+      canvas,
+      api: {
+        watch: () => stream,
+        async action(_sid, action) { actions.push(action); return { accepted: true, reason: null } },
+      },
+      paint: value => { painted.push(value) },
+    })
+    await controller.open('session-a')
+    await settle(() => painted.length === 1, 'initial frame')
+    actions.length = 0
+    painted.length = 0
+
+    controller.pointerDown(400, 300)
+    controller.pointerMove(390, 295)
+    controller.pointerMove(380, 290)
+    controller.pointerMove(370, 285)
+    expect(painted).toHaveLength(0)
+    expect(actions.filter(a => a.action === 'camera')).toHaveLength(1)
+
+    for (const [id, cb] of [...rafQueue]) {
+      rafQueue.delete(id)
+      cb(16)
+    }
+    expect(painted).toHaveLength(1)
+    expect(actions.filter(a => a.action === 'camera')).toHaveLength(2)
+    expect(actions.filter(a => a.action === 'camera').at(-1)).toMatchObject({
+      action: 'camera',
+      x: frame.camera.x + 30 / frame.camera.zoom,
+      y: frame.camera.y + 15 / frame.camera.zoom,
+    })
+
+    controller.pointerMove(360, 280)
+    controller.pointerUp(360, 280)
+    expect(actions.filter(a => a.action === 'camera').at(-1)).toMatchObject({
+      action: 'camera',
+      x: frame.camera.x + 40 / frame.camera.zoom,
+      y: frame.camera.y + 20 / frame.camera.zoom,
+    })
+    await controller.close()
+  })
 })

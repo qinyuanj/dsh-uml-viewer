@@ -42,7 +42,7 @@ _Avoid_: 方案
 
 **dependency port（依赖端口）**: 类框上、下方的药丸，分别表示当前视图之外的传入和传出依赖；外来包不使用端口。
 
-**declutter mode（精简模式）**: 面板「更多」菜单中一组互斥的图展示模式，按 `full`、`arrows`、`triangles`、`elements`、`classes` 排列。`triangles` 的 UI 文案为「移除箭头」，使用 **compact dependency indicator（精简依赖标记）**。
+**declutter mode（精简模式）**: 面板顶栏单键轮换的一组互斥图展示模式，按 `full`、`arrows`、`triangles`、`elements`、`classes` 排列。`triangles` 的 UI 文案为「移除箭头」，使用 **compact dependency indicator（精简依赖标记）**。
 _Avoid_: 箭头模式, 精简依赖标记（指整个模式组时）
 
 **compact dependency indicator（精简依赖标记）**: 「移除箭头」模式下类框上方或下方的三角，分别表示被隐藏的传入或传出依赖。

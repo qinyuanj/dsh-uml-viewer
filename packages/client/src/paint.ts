@@ -1,19 +1,55 @@
-import type { SceneFrame } from '@dsh-uml-viewer/contracts'
-import { cornerPx, fittedSize, fontPx, Measure, rectVisible, viewTransform, worldToScreen, type ViewTransform } from './fit.js'
-import { resolveTheme } from './theme.js'
+import type { FrameColor, SceneFrame } from '@dsh-uml-viewer/contracts'
+import { boundsOfPoints, cornerPx, estimateW, fittedSize, fontPx, inViewport, measureFor, rectVisible, truncateText, viewTransform, worldToScreen,
+  type Measure, type ViewTransform, type WorldBounds } from './fit.js'
+import { resolveTheme, type Theme } from './theme.js'
 
 export const FONT_STACK = '"UML Viewer Sarasa", "Sarasa Mono SC", monospace'
+const OVAL_TEXT_BUDGET_RATIO = 0.86
+const OVAL_MIN_FONT_RATIO = 0.8
 
 interface Painter {
   ctx: CanvasRenderingContext2D
   view: ViewTransform
   width: number
   height: number
-  theme: ReturnType<typeof resolveTheme>
+  theme: Theme
   measure: Measure
+  measureText: (size: number, text: string) => number
   frame: SceneFrame
   lod: SceneFrame['lod']
+  dim: number
+  ovalOwners: ReadonlySet<string>
   deferred: (() => void)[] | null
+}
+
+const edgeBoundsCache = new WeakMap<SceneFrame['edges'], readonly (WorldBounds | null)[]>()
+const ovalOwnersCache = new WeakMap<SceneFrame['world'], ReadonlySet<string>>()
+
+function ovalOwnersOf(world: SceneFrame['world']): ReadonlySet<string> {
+  let cached = ovalOwnersCache.get(world)
+  if (cached) return cached
+  const owners = new Set<string>()
+  for (const item of world) {
+    if (item.kind === 'class' && item.shape === 'oval') owners.add(item.id)
+  }
+  ovalOwnersCache.set(world, owners)
+  return owners
+}
+
+function edgeBoundsFor(edges: SceneFrame['edges']): readonly (WorldBounds | null)[] {
+  let cached = edgeBoundsCache.get(edges)
+  if (cached) return cached
+  cached = edges.map(edge => (edge.kind === 'head' ? null : boundsOfPoints(edge.points)))
+  edgeBoundsCache.set(edges, cached)
+  return cached
+}
+
+function atOrBelow(lod: SceneFrame['lod'], tier: 'blocks' | 'frames' | 'full'): boolean {
+  return lod === 'blocks' ? tier === 'blocks' : lod === 'frames' ? tier !== 'full' : true
+}
+
+function colorOf(theme: Theme, c: FrameColor): string {
+  return theme.frame(c.role, c.grade ?? null, c.ratio ?? null)
 }
 
 export function tierOf(frame: SceneFrame): SceneFrame['lod'] {
@@ -201,14 +237,14 @@ function label(
   if (value === '' || px < 1) return
   const size = opts.budget === undefined
     ? px
-    : fittedSize(p.measure.measure.bind(p.measure), px, value, opts.budget, opts.bold ?? false, opts.italic ?? false)
+    : fittedSize(p.measureText, px, value, opts.budget, opts.bold ?? false, opts.italic ?? false)
   text(p, value, x, y, size, color, { ...opts, baseline: 'top' })
 }
 
 export function paintFrame(
   frame: SceneFrame,
   canvas: HTMLCanvasElement,
-  resolvedTheme?: ReturnType<typeof resolveTheme>,
+  resolvedTheme?: Theme,
 ): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
@@ -223,9 +259,11 @@ export function paintFrame(
   const theme = resolvedTheme ?? resolveTheme(canvas)
   const view = viewTransform(frame, frame.viewport.width, frame.viewport.height)
   const lod = tierOf(frame)
+  const measure = measureFor(ctx)
   const p: Painter = {
     ctx, view, width: frame.viewport.width, height: frame.viewport.height, theme,
-    measure: new Measure(ctx), frame, lod, deferred: lod === 'full' ? null : [],
+    measure, measureText: (size, value) => measure.measure(size, value),
+    frame, lod, dim: dimAlpha(frame), ovalOwners: ovalOwnersOf(frame.world), deferred: lod === 'full' ? null : [],
   }
 
   ctx.globalAlpha = 1
@@ -235,72 +273,73 @@ export function paintFrame(
 
   for (const item of frame.world) paintWorld(p, item)
   for (const draw of p.deferred ?? []) draw()
-  for (const edge of frame.edges) paintEdge(p, edge)
+  const edgeBounds = edgeBoundsFor(frame.edges)
+  for (let i = 0; i < frame.edges.length; i += 1) paintEdge(p, frame.edges[i]!, edgeBounds[i] ?? null)
   for (const item of frame.chrome) paintChrome(p, item)
 }
 
 function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
-  const { ctx, view, theme, frame } = p
-  const lod = p.lod
+  const { ctx, view, theme, frame, lod, dim, width, height } = p
   const zoom = view.zoom
-  const atOrBelow = (tier: 'blocks' | 'frames' | 'full'): boolean =>
-    lod === 'blocks' ? tier === 'blocks' : lod === 'frames' ? tier !== 'full' : true
-  const colorOf = (c: { role: string; grade?: number | null; ratio?: number | null }): string =>
-    theme.frame(c.role, c.grade ?? null, c.ratio ?? null)
-  const alphaOf = (dimmed: boolean): number => (dimmed ? dimAlpha(frame) : 1)
+  const alpha = item.dimmed ? dim : 1
 
   switch (item.kind) {
     case 'package': {
-      if (!atOrBelow('blocks')) return
+      if (!atOrBelow(lod, 'blocks')) return
       if (!rectVisible(view, item.rect.w, item.rect.h)) return
       const [sx, sy] = worldToScreen(view, item.rect.x, item.rect.y)
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      box(p, sx, sy, item.rect.w * zoom, item.rect.h * zoom, cornerPx(frame.style.radius.package, zoom),
-        colorOf(item.fill), colorOf(item.stroke), item.strokeWidth, item.missing)
+      const sw = item.rect.w * zoom
+      const sh = item.rect.h * zoom
+      if (!inViewport(sx, sy, sw, sh, width, height, item.strokeWidth + 2)) return
+      ctx.globalAlpha = alpha
+      box(p, sx, sy, sw, sh, cornerPx(frame.style.radius.package, zoom),
+        colorOf(theme, item.fill), colorOf(theme, item.stroke), item.strokeWidth, item.missing)
       if (item.text !== null) {
-        label(p, item.text, sx + 12 * zoom, sy + 8 * zoom, fontPx(item.size, zoom), colorOf(item.ink),
+        label(p, item.text, sx + 12 * zoom, sy + 8 * zoom, fontPx(item.size, zoom), colorOf(theme, item.ink),
           { italic: true, budget: item.maxW * zoom })
       }
       ctx.globalAlpha = 1
       return
     }
     case 'class': {
-      if (!atOrBelow('blocks')) return
+      if (!atOrBelow(lod, 'blocks')) return
       if (!rectVisible(view, item.rect.w, item.rect.h)) return
       const [sx, sy] = worldToScreen(view, item.rect.x, item.rect.y)
       const sw = item.rect.w * zoom
       const sh = item.rect.h * zoom
-      ctx.globalAlpha = alphaOf(item.dimmed)
+      if (!inViewport(sx, sy, sw, sh, width, height, item.strokeWidth + 2)) return
+      ctx.globalAlpha = alpha
       if (item.shape === 'oval') {
         ctx.setLineDash([])
-        ctx.fillStyle = colorOf(item.fill)
-        ctx.strokeStyle = colorOf(item.stroke)
+        ctx.fillStyle = colorOf(theme, item.fill)
+        ctx.strokeStyle = colorOf(theme, item.stroke)
         ctx.lineWidth = item.strokeWidth
         ctx.beginPath()
         ctx.ellipse(sx + sw / 2, sy + sh / 2, sw / 2, sh / 2, 0, 0, Math.PI * 2)
         ctx.fill()
         ctx.stroke()
       } else {
-        box(p, sx, sy, sw, sh, cornerPx(frame.style.radius.class, zoom), colorOf(item.fill), colorOf(item.stroke),
+        box(p, sx, sy, sw, sh, cornerPx(frame.style.radius.class, zoom), colorOf(theme, item.fill), colorOf(theme, item.stroke),
           item.strokeWidth, item.missing)
       }
       ctx.globalAlpha = 1
       return
     }
     case 'quality': {
-      if (!atOrBelow('frames')) return
+      if (!atOrBelow(lod, 'frames')) return
       const [cx, cy] = worldToScreen(view, item.center[0], item.center[1])
       const radius = item.radius * zoom
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      ctx.fillStyle = colorOf(item.fill)
-      ctx.strokeStyle = colorOf(item.stroke)
+      if (!inViewport(cx - radius, cy - radius, radius * 2, radius * 2, width, height, frame.style.widths.dot + 2)) return
+      ctx.globalAlpha = alpha
+      ctx.fillStyle = colorOf(theme, item.fill)
+      ctx.strokeStyle = colorOf(theme, item.stroke)
       ctx.lineWidth = frame.style.widths.dot
       ctx.beginPath()
       ctx.arc(cx, cy, radius, 0, Math.PI * 2)
       ctx.fill()
       ctx.stroke()
       if (lod === 'full') {
-        text(p, item.text, cx, cy, fontPx(frame.style.fonts.badge, zoom), colorOf(item.ink), { align: 'center' })
+        text(p, item.text, cx, cy, fontPx(frame.style.fonts.badge, zoom), colorOf(theme, item.ink), { align: 'center' })
       }
       ctx.globalAlpha = 1
       return
@@ -309,8 +348,11 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
     case 'level': {
       if (lod !== 'full') return
       const [sx, sy] = worldToScreen(view, item.at[0], item.at[1])
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      label(p, item.text, sx, sy, fontPx(item.size, zoom), colorOf(item.ink))
+      const px = fontPx(item.size, zoom)
+      const estW = estimateW(item.text, px) * 1.25
+      if (!inViewport(sx, sy, estW, px * 1.5, width, height, 4)) return
+      ctx.globalAlpha = alpha
+      label(p, item.text, sx, sy, px, colorOf(theme, item.ink))
       ctx.globalAlpha = 1
       return
     }
@@ -319,9 +361,11 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
       if (lod !== 'full') return
       const [fx, fy] = worldToScreen(view, item.from[0], item.from[1])
       const [tx, ty] = worldToScreen(view, item.to[0], item.to[1])
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      ctx.strokeStyle = colorOf(item.stroke)
-      ctx.lineWidth = item.kind === 'band' ? frame.style.widths.band : frame.style.widths.rule
+      const lineWidth = item.kind === 'band' ? frame.style.widths.band : frame.style.widths.rule
+      if (!inViewport(Math.min(fx, tx), Math.min(fy, ty), Math.abs(tx - fx), Math.abs(ty - fy), width, height, lineWidth + 2)) return
+      ctx.globalAlpha = alpha
+      ctx.strokeStyle = colorOf(theme, item.stroke)
+      ctx.lineWidth = lineWidth
       ctx.beginPath()
       ctx.moveTo(fx, fy)
       ctx.lineTo(tx, ty)
@@ -330,18 +374,32 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
       return
     }
     case 'text': {
-      if (item.line === 'name' ? !atOrBelow('frames') : lod !== 'full') return
+      if (item.line === 'name' ? !atOrBelow(lod, 'frames') : lod !== 'full') return
       const px = fontPx(item.slot, zoom)
       if (px < frame.style.minTextPx) return
-      const left = item.center ? item.x + item.maxW / 2 : item.x
-      const [sx, top] = worldToScreen(view, left, item.top)
-      const sy = top + Math.max(0, (item.slot * zoom - px) / 2)
-      const ink = colorOf(item.ink)
-      const alpha = alphaOf(item.dimmed)
+      const [boxX, top] = worldToScreen(view, item.x, item.top)
+      const boxW = item.maxW * zoom
+      const boxH = Math.max(item.slot * zoom, px * 1.4)
+      if (!inViewport(boxX, top, boxW, boxH, width, height, 4)) return
+      const sx = item.center ? boxX + boxW / 2 : boxX
+      const ink = colorOf(theme, item.ink)
+      const isOvalName = item.line === 'name' && item.owner !== null && p.ovalOwners.has(item.owner)
       const draw = (): void => {
         ctx.globalAlpha = alpha
-        label(p, item.text ?? '', sx, sy, px, ink,
-          { bold: item.bold, italic: item.italic, align: item.center ? 'center' : 'left', budget: item.maxW * zoom })
+        if (isOvalName) {
+          const budget = boxW * OVAL_TEXT_BUDGET_RATIO
+          const minPx = Math.max(frame.style.minTextPx, Math.floor(px * OVAL_MIN_FONT_RATIO))
+          const raw = item.text ?? ''
+          const fitted = fittedSize(p.measureText, px, raw, budget, item.bold, item.italic)
+          const drawnPx = Math.max(minPx, fitted)
+          const shown = drawnPx > fitted ? truncateText(p.measureText, drawnPx, raw, budget, item.bold, item.italic) : raw
+          const sy = top + Math.max(0, (item.slot * zoom - drawnPx) / 2)
+          text(p, shown, sx, sy, drawnPx, ink, { bold: item.bold, italic: item.italic, align: item.center ? 'center' : 'left', baseline: 'top' })
+        } else {
+          const sy = top + Math.max(0, (item.slot * zoom - px) / 2)
+          label(p, item.text ?? '', sx, sy, px, ink,
+            { bold: item.bold, italic: item.italic, align: item.center ? 'center' : 'left', budget: boxW })
+        }
         ctx.globalAlpha = 1
       }
       if (p.deferred) p.deferred.push(draw)
@@ -351,8 +409,11 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
     case 'no-data': {
       if (lod !== 'full') return
       const [sx, sy] = worldToScreen(view, item.right, item.y)
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      label(p, item.text, sx, sy, fontPx(item.size, zoom), colorOf(item.ink), { align: 'right' })
+      const px = fontPx(item.size, zoom)
+      const estW = estimateW(item.text, px) * 1.25
+      if (!inViewport(sx - estW, sy, estW, px * 1.5, width, height, 4)) return
+      ctx.globalAlpha = alpha
+      label(p, item.text, sx, sy, px, colorOf(theme, item.ink), { align: 'right' })
       ctx.globalAlpha = 1
       return
     }
@@ -361,11 +422,12 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
       const [sx, sy] = worldToScreen(view, item.rect.x, item.rect.y)
       const sw = item.rect.w * zoom
       const sh = item.rect.h * zoom
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      ctx.fillStyle = colorOf(item.marker.wash)
+      if (!inViewport(sx, sy, sw, sh, width, height, 2)) return
+      ctx.globalAlpha = alpha
+      ctx.fillStyle = colorOf(theme, item.marker.wash)
       roundRect(ctx, sx, sy, sw, sh, cornerPx(frame.style.radius.rowWash, zoom))
       ctx.fill()
-      ctx.fillStyle = colorOf(item.marker.bar)
+      ctx.fillStyle = colorOf(theme, item.marker.bar)
       ctx.fillRect(sx, sy, item.marker.barWidth * zoom, sh)
       ctx.globalAlpha = 1
       return
@@ -374,8 +436,9 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
       if (lod !== 'full') return
       const [fx, fy] = worldToScreen(view, item.behind[0], item.behind[1])
       const [tx, ty] = worldToScreen(view, item.tip[0], item.tip[1])
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      ctx.strokeStyle = colorOf(item.stroke)
+      if (!inViewport(Math.min(fx, tx), Math.min(fy, ty), Math.abs(tx - fx), Math.abs(ty - fy), width, height, 12)) return
+      ctx.globalAlpha = alpha
+      ctx.strokeStyle = colorOf(theme, item.stroke)
       ctx.lineWidth = frame.style.widths.portLink
       ctx.beginPath()
       ctx.moveTo(fx, fy)
@@ -390,10 +453,11 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
       const [sx, sy] = worldToScreen(view, item.rect.x, item.rect.y)
       const sw = item.rect.w * zoom
       const sh = item.rect.h * zoom
-      ctx.globalAlpha = alphaOf(item.dimmed)
-      box(p, sx, sy, sw, sh, cornerPx(frame.style.radius.port, zoom), colorOf(item.fill), colorOf(item.stroke),
+      if (!inViewport(sx, sy, sw, sh, width, height, item.strokeWidth + 2)) return
+      ctx.globalAlpha = alpha
+      box(p, sx, sy, sw, sh, cornerPx(frame.style.radius.port, zoom), colorOf(theme, item.fill), colorOf(theme, item.stroke),
         item.strokeWidth, false)
-      label(p, item.text, sx + sw / 2, sy + sh / 2 - 5 * zoom, fontPx(frame.style.fonts.port, zoom), colorOf(item.ink),
+      label(p, item.text, sx + sw / 2, sy + sh / 2 - 5 * zoom, fontPx(frame.style.fonts.port, zoom), colorOf(theme, item.ink),
         { align: 'center', budget: sw - 6 * zoom })
       ctx.globalAlpha = 1
       return
@@ -403,16 +467,18 @@ function paintWorld(p: Painter, item: SceneFrame['world'][number]): void {
   }
 }
 
-function paintEdge(p: Painter, edge: SceneFrame['edges'][number]): void {
-  const { ctx, view, theme, frame } = p
-  const lod = p.lod
-  const colorOf = (c: { role: string; grade?: number | null; ratio?: number | null }): string =>
-    theme.frame(c.role, c.grade ?? null, c.ratio ?? null)
+function paintEdge(p: Painter, edge: SceneFrame['edges'][number], bounds: WorldBounds | null): void {
+  const { ctx, view, theme, frame, lod, dim, width, height } = p
 
   if (edge.kind === 'stroke') {
     if (lod === 'blocks') return
-    ctx.globalAlpha = edge.dimmed ? dimAlpha(frame) : 1
-    ctx.strokeStyle = colorOf(edge.stroke)
+    if (bounds) {
+      const [x0, y0] = worldToScreen(view, bounds.x0, bounds.y0)
+      const [x1, y1] = worldToScreen(view, bounds.x1, bounds.y1)
+      if (!inViewport(x0, y0, x1 - x0, y1 - y0, width, height, edge.width + 2)) return
+    }
+    ctx.globalAlpha = edge.dimmed ? dim : 1
+    ctx.strokeStyle = colorOf(theme, edge.stroke)
     ctx.lineWidth = edge.width
     const points = decimateEdgePoints(frame, view.zoom, edge.points)
     if (lod === 'frames' || view.zoom < 0.6) segments(ctx, view, points)
@@ -428,26 +494,32 @@ function paintEdge(p: Painter, edge: SceneFrame['edges'][number]): void {
     const [tx, ty] = worldToScreen(view, edge.tip[0], edge.tip[1])
     const [bx, by] = worldToScreen(view, edge.behind[0], edge.behind[1])
     const len = 16 * view.zoom
-    const dim = edge.dimmed ? dimAlpha(frame) : 1
-    ctx.strokeStyle = colorOf(edge.stroke)
+    if (!inViewport(tx - len, ty - len, len * 2, len * 2, width, height, edge.width + 2)) return
+    const alpha = edge.dimmed ? dim : 1
+    ctx.strokeStyle = colorOf(theme, edge.stroke)
     ctx.lineWidth = edge.width
     if (edge.head === 'open') {
-      ctx.globalAlpha = dim
+      ctx.globalAlpha = alpha
       arrowheadOpen(ctx, tx, ty, bx, by, len)
     } else {
       headPath(ctx, tx, ty, bx, by, len, edge.head !== 'triangle')
       ctx.globalAlpha = 1
-      ctx.fillStyle = colorOf(edge.fill)
+      ctx.fillStyle = colorOf(theme, edge.fill)
       ctx.fill()
-      ctx.globalAlpha = dim
+      ctx.globalAlpha = alpha
       ctx.stroke()
     }
     ctx.globalAlpha = 1
     return
   }
   if (lod === 'blocks') return
-  ctx.globalAlpha = edge.dimmed ? dimAlpha(frame) : 1
-  ctx.fillStyle = colorOf(edge.fill)
+  if (bounds) {
+    const [x0, y0] = worldToScreen(view, bounds.x0, bounds.y0)
+    const [x1, y1] = worldToScreen(view, bounds.x1, bounds.y1)
+    if (!inViewport(x0, y0, x1 - x0, y1 - y0, width, height, 2)) return
+  }
+  ctx.globalAlpha = edge.dimmed ? dim : 1
+  ctx.fillStyle = colorOf(theme, edge.fill)
   ctx.strokeStyle = ctx.fillStyle
   ctx.lineWidth = 1
   polyline(ctx, view, edge.points)
@@ -459,16 +531,14 @@ function paintEdge(p: Painter, edge: SceneFrame['edges'][number]): void {
 
 function paintChrome(p: Painter, item: SceneFrame['chrome'][number]): void {
   const { ctx, theme, frame } = p
-  const colorOf = (c: { role: string; grade?: number | null; ratio?: number | null }): string =>
-    theme.frame(c.role, c.grade ?? null, c.ratio ?? null)
 
   switch (item.kind) {
     case 'popup': {
       box(p, item.rect.x, item.rect.y, item.rect.w, item.rect.h, 4,
-        colorOf(item.fill), colorOf(item.border), 1, false)
+        colorOf(theme, item.fill), colorOf(theme, item.border), 1, false)
       item.rows.forEach((row, index) => {
         label(p, row.text, item.rect.x + 8, item.rect.y + 8 + 20 * index,
-          frame.style.fonts.chrome, colorOf(row.ink))
+          frame.style.fonts.chrome, colorOf(theme, row.ink))
       })
       return
     }

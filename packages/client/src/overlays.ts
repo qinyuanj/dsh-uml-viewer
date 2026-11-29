@@ -60,9 +60,10 @@ export class OverlayController {
     this.listeners.clear()
   }
 
-  public setCardGeometry(geometry: CardGeometry): void {
-    if (geometry.width === this.geometry.width && geometry.viewHeight === this.geometry.viewHeight) return
+  public setCardGeometry(geometry: CardGeometry): boolean {
+    if (geometry.width === this.geometry.width && geometry.viewHeight === this.geometry.viewHeight) return false
     this.geometry = geometry
+    return true
   }
 
   private fail(intent: number, reason: string): void {

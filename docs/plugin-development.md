@@ -502,10 +502,12 @@ of the canvas row below the diagram, so the canvas — and the viewport the
 resident is told about — shrink with it and the legend never covers a class.
 The overlay root stops above the strip, so a docked drawer never covers the
 legend either. That is deliberate: a docked card reserves the right column of
-the drawing stage, its canvas shrinks, and the resident is told the smaller
-viewport so it refits — the card is not an overlay on the drawing (F28).
-The 「更多」 legend entry is omitted while the legend is resident, since there
-is no popover to open (F45).
+the drawing stage (resizable via its left separator handle), its canvas shrinks,
+and the resident is told the smaller viewport so it refits — the card is not an
+overlay on the drawing (F28). In docked mode the legend strip keeps its close
+button so the user can hide it to reclaim vertical canvas space; the 「更多」
+legend entry is omitted only while the strip is currently visible and reappears
+once hidden.
 
 ## Conversation tool views (#54, ADR 0015)
 

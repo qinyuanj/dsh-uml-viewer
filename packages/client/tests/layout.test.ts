@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DOCK_WIDTH, layoutFor, observeLayout } from '../src/layout.js'
+import { clampDockWidth, DOCK_MIN_CANVAS, DOCK_MIN_WIDTH, DOCK_WIDTH, layoutFor, observeLayout } from '../src/layout.js'
 
 function fakeResize() {
   const observers: { callback: () => void; disconnected: boolean }[] = []
@@ -54,5 +54,12 @@ describe('panel layout by container width (#49)', () => {
     const stop = observeLayout(element as unknown as HTMLElement)
     expect(element.dataset.layout).toBe('docked')
     stop()
+  })
+
+  it('clamps the docked drawer width between its floor and the remaining canvas margin', () => {
+    expect(clampDockWidth(1280, 120)).toBe(DOCK_MIN_WIDTH)
+    expect(clampDockWidth(1280, 520.4)).toBe(520)
+    expect(clampDockWidth(1280, 1200)).toBe(1280 - DOCK_MIN_CANVAS)
+    expect(clampDockWidth(500, 400)).toBe(DOCK_MIN_WIDTH)
   })
 })

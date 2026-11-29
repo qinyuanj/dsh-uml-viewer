@@ -1,5 +1,6 @@
-import type { BreadcrumbLevel, DeclutterMode, DiscussionContext, PanelAck, PanelAction, PanelEvent, PanelOwner,
-  ProposalEntry, RequestStatusEntry, SceneFrame, SearchResult, SessionStatus } from '@dsh-uml-viewer/contracts'
+import { DECLUTTER_MODES, type BreadcrumbLevel, type DeclutterMode, type DiscussionContext, type PanelAck,
+  type PanelAction, type PanelEvent, type PanelOwner, type ProposalEntry, type RequestStatusEntry,
+  type SceneFrame, type SearchResult, type SessionStatus } from '@dsh-uml-viewer/contracts'
 import { hitTest, paintFrame } from './paint.js'
 import { hoverAt, sameHover, showsPopup, withHover, type HoverHit } from './hover.js'
 import { cssToWorld, screenToWorld, viewTransform } from './fit.js'
@@ -70,6 +71,7 @@ const ZOOM_MIN = 0.1
 const ZOOM_MAX = 10
 
 const EMPTY_SEARCH: SearchState = { active: false, query: '', results: [], selection: -1 }
+const SINGLE_PACKAGE_DECLUTTER_MODES: readonly DeclutterMode[] = ['full', 'triangles', 'elements']
 
 export class PanelController {
   private readonly canvas: HTMLCanvasElement
@@ -85,6 +87,14 @@ export class PanelController {
   private readonly language: () => string
   private sentLanguage: string | null = null
   private frame: SceneFrame | null = null
+  private frameSeq = 0
+  public get frameVersion(): number { return this.frameSeq }
+  private cachedBounds: { world: SceneFrame['world']; edges: SceneFrame['edges']; value: { x0: number; y0: number; x1: number; y1: number } | null } | null = null
+  private canvasBounds: { width: number; height: number } | null = null
+  private pendingRaf: number | null = null
+  private pendingCamera: SceneFrame['camera'] | null = null
+  private cameraRaf: number | null = null
+  private pendingDeclutterFit = false
   private status: PanelStatus = { kind: 'connecting', reason: null, actions: [], frame: null, context: null,
     search: EMPTY_SEARCH, breadcrumbs: [], statusCode: null, view: 'source', proposals: [], requests: [] }
   private observer: MutationObserver | null = null
@@ -94,6 +104,7 @@ export class PanelController {
   private selectedHit: string | null = null
   public get selected(): string | null { return this.selectedHit }
   private drag: { x: number; y: number; moved: boolean } | null = null
+  public get isDragging(): boolean { return this.drag !== null }
   private pointer: { x: number; y: number } | null = null
   private hoverHit: HoverHit | null = null
   private drawer: DrawerHook | null = null
@@ -156,16 +167,10 @@ export class PanelController {
             this.stream = stream
           }
         }
-        if (!abort.signal.aborted) this.publish({ kind: 'closed', reason: null, actions: [], frame: this.frame,
-          context: this.status.context, search: this.status.search,
-          breadcrumbs: this.status.breadcrumbs, statusCode: this.status.statusCode, view: this.status.view,
-          proposals: this.status.proposals, requests: this.status.requests })
+        if (!abort.signal.aborted) this.patchStatus({ kind: 'closed', reason: null, actions: [], frame: this.frame })
       } catch (error) {
         if (abort.signal.aborted) return
-        this.publish({ kind: 'failed', reason: messageOf(error), actions: [], frame: this.frame,
-          context: this.status.context, search: this.status.search,
-          breadcrumbs: this.status.breadcrumbs, statusCode: this.status.statusCode, view: this.status.view,
-          proposals: this.status.proposals, requests: this.status.requests })
+        this.patchStatus({ kind: 'failed', reason: messageOf(error), actions: [], frame: this.frame })
       }
     })()
   }
@@ -185,9 +190,7 @@ export class PanelController {
     const sessionId = this.sessionId
     const owner = this.owner
     this.teardown()
-    this.publish({ kind: 'closed', reason: null, actions: [], frame: this.frame, context: this.status.context,
-      search: EMPTY_SEARCH, breadcrumbs: this.status.breadcrumbs, statusCode: this.status.statusCode, view: this.status.view,
-          proposals: this.status.proposals, requests: this.status.requests })
+    this.patchStatus({ kind: 'closed', reason: null, actions: [], frame: this.frame, search: EMPTY_SEARCH })
     return sessionId !== null ? this.sayClosed(sessionId, owner) : Promise.resolve()
   }
 
@@ -205,6 +208,10 @@ export class PanelController {
     this.abort = null
     this.sessionId = null
     this.owner = null
+    this.frameSeq = 0
+    this.drag = null
+    this.pendingDeclutterFit = false
+    this.cancelScheduled()
     const stream = this.stream
     this.stream = null
     try { stream?.end?.() } catch {}
@@ -214,12 +221,101 @@ export class PanelController {
     this.cachedTheme = null
   }
 
-  public repaint(): void {
-    if (this.frame) this.draw(this.frame)
+  private viewCallbacks(): {
+    raf: ((cb: FrameRequestCallback) => number) | null
+    caf: ((id: number) => void) | null
+  } {
+    const view = this.canvas.ownerDocument?.defaultView as unknown as {
+      requestAnimationFrame?: (cb: FrameRequestCallback) => number
+      cancelAnimationFrame?: (id: number) => void
+    } | null
+    return {
+      raf: typeof view?.requestAnimationFrame === 'function' ? view.requestAnimationFrame.bind(view) : null,
+      caf: typeof view?.cancelAnimationFrame === 'function' ? view.cancelAnimationFrame.bind(view) : null,
+    }
   }
 
-  private draw(frame: SceneFrame): void {
-    const bounds = this.canvas.getBoundingClientRect()
+  private cancelScheduled(): void {
+    const { caf } = this.viewCallbacks()
+    if (this.pendingRaf !== null) {
+      caf?.(this.pendingRaf)
+      this.pendingRaf = null
+    }
+    if (this.cameraRaf !== null) {
+      caf?.(this.cameraRaf)
+      this.cameraRaf = null
+    }
+    this.pendingCamera = null
+  }
+
+  private flushCamera(): void {
+    if (this.cameraRaf !== null) {
+      this.viewCallbacks().caf?.(this.cameraRaf)
+      this.cameraRaf = null
+    }
+    const camera = this.pendingCamera
+    this.pendingCamera = null
+    if (camera) void this.send({ action: 'camera', ...camera })
+  }
+
+  private sendCamera(camera: SceneFrame['camera'], immediate = false): void {
+    const { raf } = this.viewCallbacks()
+    if (immediate || !raf) {
+      if (this.cameraRaf !== null) {
+        this.viewCallbacks().caf?.(this.cameraRaf)
+        this.cameraRaf = null
+      }
+      this.pendingCamera = null
+      void this.send({ action: 'camera', ...camera })
+      return
+    }
+    if (this.cameraRaf === null) {
+      void this.send({ action: 'camera', ...camera })
+      this.pendingCamera = null
+      this.cameraRaf = raf(() => {
+        this.cameraRaf = null
+        const queued = this.pendingCamera
+        this.pendingCamera = null
+        if (queued) void this.send({ action: 'camera', ...queued })
+      })
+      return
+    }
+    this.pendingCamera = camera
+  }
+
+  private bounds(): { width: number; height: number } {
+    if (this.canvasBounds && this.canvasBounds.width > 0 && this.canvasBounds.height > 0) return this.canvasBounds
+    const rect = this.canvas.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) {
+      this.canvasBounds = { width: rect.width, height: rect.height }
+      return this.canvasBounds
+    }
+    return rect
+  }
+
+  public repaint(): void {
+    if (this.frame) this.drawNow(this.frame)
+  }
+
+  private scheduleDraw(): void {
+    const { raf } = this.viewCallbacks()
+    if (!raf) {
+      if (this.frame) this.drawNow(this.frame)
+      return
+    }
+    if (this.pendingRaf !== null) return
+    this.pendingRaf = raf(() => {
+      this.pendingRaf = null
+      if (this.frame) this.drawNow(this.frame)
+    })
+  }
+
+  private drawNow(frame: SceneFrame): void {
+    if (this.pendingRaf !== null) {
+      this.viewCallbacks().caf?.(this.pendingRaf)
+      this.pendingRaf = null
+    }
+    const bounds = this.bounds()
     const pointer = this.pointer && bounds.width > 0 && bounds.height > 0
       ? [this.pointer.x * frame.viewport.width / bounds.width, this.pointer.y * frame.viewport.height / bounds.height] as const
       : null
@@ -240,13 +336,13 @@ export class PanelController {
     return ackOf(result)
   }
 
-  private updateCamera(camera: SceneFrame['camera']): void {
+  private updateCamera(camera: SceneFrame['camera'], immediate = false): void {
     if (!this.frame) return
     const frame = { ...this.frame, camera }
     this.frame = frame
     this.publish({ ...this.status, frame })
-    this.draw(frame)
-    void this.send({ action: 'camera', ...camera })
+    this.scheduleDraw()
+    this.sendCamera(camera, immediate)
   }
 
   public setViewport(width: number, height: number): void {
@@ -259,6 +355,7 @@ export class PanelController {
 
   public async measureViewport(): Promise<{ width: number; height: number }> {
     const rect = this.canvas.getBoundingClientRect()
+    this.canvasBounds = rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null
     return { width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) }
   }
 
@@ -291,9 +388,16 @@ export class PanelController {
   public pointerUp(x: number, y: number): void {
     const gesture = this.drag
     this.drag = null
+    if (gesture?.moved) this.flushCamera()
     if (!gesture || gesture.moved || this.status.search.active) return
     const world = this.world(x, y)
     if (world) void this.send({ action: 'select', at: world })
+  }
+
+  public pointerCancel(): void {
+    const gesture = this.drag
+    this.drag = null
+    if (gesture?.moved) this.flushCamera()
   }
 
   public doubleClick(x: number, y: number): void {
@@ -305,18 +409,18 @@ export class PanelController {
   public hover(x: number, y: number): void {
     this.pointer = { x, y }
     if (!this.frame) return
-    const world = cssToWorld(this.frame, this.canvas.getBoundingClientRect(), x, y)
+    const world = cssToWorld(this.frame, this.bounds(), x, y)
     const hit = world ? hoverAt(this.frame, world) : null
     const followsPointer = showsPopup(this.frame, hit)
     if (sameHover(hit, this.hoverHit) && !followsPointer) return
     this.hoverHit = hit
-    this.draw(this.frame)
+    this.scheduleDraw()
   }
 
   public hoverEnd(): void {
     if (this.hoverHit === null) return
     this.hoverHit = null
-    if (this.frame) this.draw(this.frame)
+    if (this.frame) this.scheduleDraw()
   }
 
   public wheel(x: number, y: number, delta: number, modifiers: KeyModifiers = {}, horizontalDelta = 0): void {
@@ -341,20 +445,23 @@ export class PanelController {
     })
   }
 
-  private sceneBounds(): { x0: number; y0: number; x1: number; y1: number } | null {
-    if (!this.frame) return null
+  private sceneBounds(frame: SceneFrame | null = this.frame): { x0: number; y0: number; x1: number; y1: number } | null {
+    if (!frame) return null
+    if (this.cachedBounds && this.cachedBounds.world === frame.world && this.cachedBounds.edges === frame.edges) {
+      return this.cachedBounds.value
+    }
     let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity
     const includePoint = (x: number, y: number): void => {
       x0 = Math.min(x0, x); y0 = Math.min(y0, y)
       x1 = Math.max(x1, x); y1 = Math.max(y1, y)
     }
-    for (const item of this.frame.world) {
+    for (const item of frame.world) {
       const b = item.bounds
       if (!b) continue
       x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y)
       x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h)
     }
-    for (const edge of this.frame.edges) {
+    for (const edge of frame.edges) {
       if (edge.kind === 'stroke' || edge.kind === 'indicator') {
         for (const [x, y] of edge.points) includePoint(x, y)
       } else if (edge.kind === 'head') {
@@ -362,7 +469,28 @@ export class PanelController {
         includePoint(edge.behind[0], edge.behind[1])
       }
     }
-    return Number.isFinite(x0) ? { x0, y0, x1, y1 } : null
+    const value = Number.isFinite(x0) ? { x0, y0, x1, y1 } : null
+    this.cachedBounds = { world: frame.world, edges: frame.edges, value }
+    return value
+  }
+
+  private fitCamera(frame: SceneFrame): SceneFrame['camera'] | null {
+    if (!this.viewport) return null
+    const bounds = this.sceneBounds(frame)
+    if (!bounds) return null
+    const { width: vw, height: vh } = this.viewport
+    const margin = SCENE_BOUNDS_INSET + SCENE_OUTER_MARGIN
+    const x0 = Math.min(0, bounds.x0 - margin)
+    const y0 = Math.min(0, bounds.y0 - margin)
+    const w = Math.max(1, bounds.x1 + margin - x0)
+    const h = Math.max(1, bounds.y1 + margin - y0)
+    const usable = Math.max(1, vh)
+    const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.min(vw / w, usable / h, 1)))
+    return {
+      x: x0 + w / 2 - vw / (2 * zoom),
+      y: y0 + h / 2 - usable / (2 * zoom),
+      zoom,
+    }
   }
 
   public scroll(amount: number, horizontal: boolean): void {
@@ -381,22 +509,9 @@ export class PanelController {
   }
 
   public fit(): void {
-    if (!this.frame || !this.viewport) return
-    const bounds = this.sceneBounds()
-    if (!bounds) return
-    const { width: vw, height: vh } = this.viewport
-    const margin = SCENE_BOUNDS_INSET + SCENE_OUTER_MARGIN
-    const x0 = Math.min(0, bounds.x0 - margin)
-    const y0 = Math.min(0, bounds.y0 - margin)
-    const w = Math.max(1, bounds.x1 + margin - x0)
-    const h = Math.max(1, bounds.y1 + margin - y0)
-    const usable = Math.max(1, vh)
-    const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.min(vw / w, usable / h, 1)))
-    this.updateCamera({
-      x: x0 + w / 2 - vw / (2 * zoom),
-      y: y0 + h / 2 - usable / (2 * zoom),
-      zoom,
-    })
+    if (!this.frame) return
+    const camera = this.fitCamera(this.frame)
+    if (camera) this.updateCamera(camera, true)
   }
 
   public hit(x: number, y: number): string | null {
@@ -416,10 +531,39 @@ export class PanelController {
     return this.send({ action: 'back', target })
   }
 
+  private declutterCycle(): readonly DeclutterMode[] {
+    if (!this.frame) return DECLUTTER_MODES
+    let packages = 0
+    for (const item of this.frame.world) {
+      if (item.kind === 'package' && ++packages > 1) return DECLUTTER_MODES
+    }
+    return SINGLE_PACKAGE_DECLUTTER_MODES
+  }
+
+  public nextDeclutter(direction: 1 | -1 = 1): DeclutterMode {
+    const cycle = this.declutterCycle()
+    const index = DECLUTTER_MODES.indexOf(this.mode as DeclutterMode)
+    const start = index >= 0 ? index : 0
+    for (let step = 1; step <= DECLUTTER_MODES.length; step += 1) {
+      const candidate = DECLUTTER_MODES[(start + direction * step + DECLUTTER_MODES.length * 2) % DECLUTTER_MODES.length]!
+      if (cycle.includes(candidate)) return candidate
+    }
+    return cycle[0]!
+  }
+
+  public async cycleDeclutter(direction: 1 | -1 = 1): Promise<void> {
+    await this.setDeclutter(this.nextDeclutter(direction))
+  }
+
   public async setDeclutter(mode: DeclutterMode): Promise<void> {
+    this.pendingDeclutterFit = true
     const ack = await this.send({ action: 'declutter', mode })
-    if (!ack?.accepted) return
+    if (!ack?.accepted) {
+      this.pendingDeclutterFit = false
+      return
+    }
     this.mode = mode
+    this.patchStatus({})
     try {
       await this.send({ action: 'save' })
     } catch {
@@ -512,55 +656,65 @@ export class PanelController {
   private handle(event: PanelEvent, signal: AbortSignal): void {
     switch (event.kind) {
       case 'ready':
-        this.publish({ kind: 'live', reason: null, actions: event.actions, frame: this.frame,
-          context: this.status.context, search: this.status.search,
-          breadcrumbs: this.status.breadcrumbs, statusCode: this.status.statusCode, view: this.status.view,
-          proposals: this.status.proposals, requests: this.status.requests })
+        this.patchStatus({ kind: 'live', reason: null, actions: event.actions, frame: this.frame })
         if (this.viewport) void this.send({ action: 'viewport', viewport: this.viewport })
         return
       case 'state':
         this.mode = event.state.declutter?.replace(/^:/, '') ?? 'full'
         this.selectedHit = event.state.selected
-        this.publish({ ...this.status, breadcrumbs: event.breadcrumbs, statusCode: event.status,
-          view: event.state.proposalId ? 'proposal' : 'source', proposals: event.proposals })
+        this.patchStatus({
+          breadcrumbs: event.breadcrumbs, statusCode: event.status,
+          view: event.state.proposalId ? 'proposal' : 'source', proposals: event.proposals,
+        })
         return
-      case 'frame':
-        this.frame = event.frame
-        this.publish({ kind: 'live', reason: null, actions: this.status.actions, frame: event.frame,
-          context: this.status.context ?? { kind: 'real', edn: '{:context :real}' }, search: this.status.search,
-          breadcrumbs: this.status.breadcrumbs, statusCode: this.status.statusCode, view: this.status.view,
-          proposals: this.status.proposals, requests: this.status.requests })
-        this.draw(event.frame)
+      case 'frame': {
+        let frame = event.frame
+        let fitted = false
+        if (this.pendingDeclutterFit) {
+          this.pendingDeclutterFit = false
+          const camera = this.fitCamera(frame)
+          if (camera) {
+            frame = { ...frame, camera }
+            fitted = true
+          }
+        }
+        this.frame = frame
+        this.frameSeq += 1
+        this.patchStatus({
+          kind: 'live', reason: null, frame,
+          context: this.status.context ?? { kind: 'real', edn: '{:context :real}' },
+        })
+        this.drawNow(frame)
+        if (fitted) this.sendCamera(frame.camera, true)
         void this.send({ action: 'save' })
         return
+      }
       case 'context':
-        this.publish({ ...this.status, context: event.context })
+        this.patchStatus({ context: event.context })
         return
       case 'request-status':
-        this.publish({ ...this.status, requests: event.requests })
+        this.patchStatus({ requests: event.requests })
         return
       case 'search': {
         const search = this.status.search
         const selection = Math.max(-1, Math.min(search.selection, event.results.length - 1))
-        this.publish({ ...this.status, search: { ...search, query: event.query, results: event.results, selection } })
+        this.patchStatus({ search: { ...search, query: event.query, results: event.results, selection } })
         return
       }
       case 'refused':
-        this.publish({ kind: 'refused', reason: event.reason, actions: [], frame: this.frame,
-          context: this.status.context, search: this.status.search,
-          breadcrumbs: this.status.breadcrumbs, statusCode: this.status.statusCode, view: this.status.view,
-          proposals: this.status.proposals, requests: this.status.requests })
+        this.patchStatus({ kind: 'refused', reason: event.reason, actions: [], frame: this.frame })
         return
       case 'failed':
-        this.publish({ kind: 'failed', reason: event.reason, actions: [], frame: this.frame,
-          context: this.status.context, search: this.status.search,
-          breadcrumbs: this.status.breadcrumbs, statusCode: this.status.statusCode, view: this.status.view,
-          proposals: this.status.proposals, requests: this.status.requests })
+        this.patchStatus({ kind: 'failed', reason: event.reason, actions: [], frame: this.frame })
         return
       default:
         if (signal.aborted) return
         return
     }
+  }
+
+  private patchStatus(patch: Partial<PanelStatus>): void {
+    this.publish({ ...this.status, ...patch })
   }
 
   private publish(status: PanelStatus): void {
