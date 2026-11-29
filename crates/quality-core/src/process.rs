@@ -272,3 +272,16 @@ fn is_executable(path: &Path) -> bool {
 fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
+
+#[cfg(windows)]
+pub(crate) fn npm_argv(args: &[&str]) -> Vec<String> {
+    process_windows::npm_argv(args)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn npm_argv(args: &[&str]) -> Vec<String> {
+    std::iter::once("npm")
+        .chain(args.iter().copied())
+        .map(str::to_string)
+        .collect()
+}
