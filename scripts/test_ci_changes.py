@@ -261,6 +261,28 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn('needs: changes', assembly)
         self.assertIn("needs.changes.outputs.release == 'true'", assembly)
 
+    def test_post_submit_alert_labels_match_triage_vocabulary(self):
+        triage_doc = (REPO / 'docs' / 'agents' / 'triage-labels.md').read_text(encoding='utf-8')
+        triage_labels = set()
+        for line in triage_doc.splitlines():
+            match = re.match(
+                r'^\|\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*\|\s*([a-z0-9]+(?:-[a-z0-9]+)*)\s*\|',
+                line,
+            )
+            if match:
+                triage_labels.add(match.group(2))
+        self.assertTrue(triage_labels, 'no triage labels found in docs/agents/triage-labels.md')
+        text = (WORKFLOWS / 'ci.yml').read_text(encoding='utf-8')
+        alert = job_block(text, 'post-submit-alert')
+        labels = re.findall(r'--label\s+"([^"]+)"', alert)
+        self.assertTrue(labels, 'post-submit-alert defines no issue labels')
+        allowed = triage_labels | {'bug'}
+        self.assertEqual(
+            set(),
+            set(labels) - allowed,
+            f'undocumented post-submit-alert labels: {sorted(set(labels) - allowed)}',
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

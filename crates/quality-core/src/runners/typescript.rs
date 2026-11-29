@@ -23,6 +23,15 @@ fn json(path: &Path) -> Option<Value> {
     value.is_object().then_some(value)
 }
 
+pub fn c8_command(reports_dir: &str) -> Vec<String> {
+    ["npx", "--yes", "c8", "--reporter=lcov", "--reports-dir"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(std::iter::once(reports_dir.to_string()))
+        .chain(crate::process::npm_argv(&["test"]))
+        .collect()
+}
+
 fn command(package: &Path, files: &[PathBuf], report_dir: &Path) -> Option<Vec<String>> {
     let data = json(&package.join("package.json"))?;
     let scripts = data.get("scripts").and_then(Value::as_object);
@@ -68,17 +77,7 @@ fn command(package: &Path, files: &[PathBuf], report_dir: &Path) -> Option<Vec<S
     if !scripts.is_some_and(|scripts| scripts.contains_key("test")) {
         return None;
     }
-    Some(
-        ["npx", "--yes", "c8", "--reporter=lcov", "--reports-dir"]
-            .into_iter()
-            .map(str::to_string)
-            .chain([
-                report_dir.to_string_lossy().into_owned(),
-                "npm".into(),
-                "test".into(),
-            ])
-            .collect(),
-    )
+    Some(c8_command(&report_dir.to_string_lossy()))
 }
 
 fn ensure_vitest_coverage(package: &Path) -> io::Result<bool> {

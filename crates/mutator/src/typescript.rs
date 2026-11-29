@@ -158,11 +158,7 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Option<Covera
             if !scripts.is_some_and(|scripts| scripts.contains_key("test")) {
                 return None;
             }
-            ["npx", "--yes", "c8", "--reporter=lcov", "--reports-dir"]
-                .into_iter()
-                .map(str::to_string)
-                .chain([reports.clone(), "npm".into(), "test".into()])
-                .collect()
+            quality_core::runners::typescript::c8_command(&reports)
         }
     };
     // cmd has no line separators inside one `/c` string, so the whole script is

@@ -88,6 +88,7 @@ async function drillInto(lane, panel, frame, className, from = null) {
   expect(box, `the diagram draws a ${className} container`).toBeTruthy()
   await lane.point(panel, toScreen(current, box.rect.x + box.rect.w / 2, box.rect.y + box.rect.h / 2), 2)
   await expect(panel.summary).toHaveAttribute('data-depth', 'drilled', { timeout: 30_000 })
+  await expect(panel.summary).toHaveAttribute('data-breadcrumbs', String(className.split('.').length + 1), { timeout: 30_000 })
   await settle(panel)
   return frame(focusOf(className))
 }

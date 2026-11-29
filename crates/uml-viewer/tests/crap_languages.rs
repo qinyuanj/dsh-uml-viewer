@@ -80,6 +80,11 @@ fn available(program: &str, args: &[&str], project: &Project, language: &str) ->
 
 fn check_snapshot(project: &Project, language: &str, output: &Output) {
     assert_eq!(output.status.code(), Some(0), "stderr:\n{}", stderr(output));
+    assert!(
+        !stderr(output).contains("coverage exited"),
+        "stderr:\n{}",
+        stderr(output)
+    );
     let actual = project.root.join(".metrics/crap.edn");
     let expected = fixture(language).join("expected.edn");
     let expected = fs::read(&expected).unwrap_or_else(|error| {

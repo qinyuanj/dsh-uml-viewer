@@ -179,6 +179,21 @@ fn node_entry(launcher: &Path, args: &[String]) -> Option<(OsString, Vec<String>
     })
 }
 
+pub(super) fn npm_argv(args: &[&str]) -> Vec<String> {
+    let tail: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+    match super::which("npm") {
+        Some(launcher) => match node_entry(&launcher, &tail) {
+            Some((node, rest)) => std::iter::once(node.to_string_lossy().into_owned())
+                .chain(rest)
+                .collect(),
+            None => std::iter::once(launcher.to_string_lossy().into_owned())
+                .chain(tail)
+                .collect(),
+        },
+        None => std::iter::once("npm".to_string()).chain(tail).collect(),
+    }
+}
+
 fn batch(launcher: &Path, args: &[String]) -> io::Result<Prepared> {
     let exe = comspec();
     let prefix = format!("CRAPPER_ARG_{}_", std::process::id());
