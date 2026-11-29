@@ -1,10 +1,14 @@
 # Release packaging and publishing
 
-Status (2026-11-29): `v1.2.5` is the latest verified **published** release.
-[Run 46228181485](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/46228181485)
+Status (2026-11-30): `v1.3.0` is the latest verified **published** release.
+[Run 46285584376](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/46285584376)
 assembled the native Windows x64 platform archive and the main archive, verified
 the inventory, dry-ran both archives and published both with SLSA provenance
-after the `release` environment approval. `v1.2.0` was the first tag-driven
+after the `release` environment approval. The first attempt at that tag
+([run 46284934879](https://github.com/qinyuanj/dsh-uml-viewer/actions/runs/46284934879))
+failed at `pnpm version:check`: the release commit had raised the npm manifests
+but left `Cargo.toml` at 1.2.5. The tag was moved to the corrected commit; no
+package was published from the failed run. `v1.2.0` was the first tag-driven
 release after the one-host decision (ADR 0002, #5, #12).
 
 The Status line at the top of this page is machine-checked, because a hand-synced
