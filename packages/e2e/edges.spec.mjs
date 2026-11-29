@@ -190,8 +190,6 @@ test('triangles mode paints incoming/outgoing indicators and preserves violating
     const declutter = panel.panel.locator('.dsh-uml-viewer-declutter')
     await expect(declutter).toHaveAttribute('data-mode', 'full')
     await declutter.click()
-    await expect(declutter).toHaveAttribute('data-mode', 'arrows')
-    await declutter.click()
     await expect(declutter).toHaveAttribute('data-mode', 'triangles')
     await expect(declutter).toHaveText('Remove arrows')
     await settled(panel)

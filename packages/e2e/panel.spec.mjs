@@ -86,6 +86,8 @@ test('lays out the top bar, the canvas and the status bar in the narrow sidebar 
     await panel.page.keyboard.press('Tab')
     expect((await focused(panel))?.className).toContain('dsh-uml-viewer-switcher-button')
     await panel.page.keyboard.press('Tab')
+    expect((await focused(panel))?.className).toContain('dsh-uml-viewer-declutter')
+    await panel.page.keyboard.press('Tab')
     expect((await focused(panel))?.className).toContain('dsh-uml-viewer-search-open')
     await panel.page.keyboard.press('Tab')
     expect((await focused(panel))?.className).toContain('dsh-uml-viewer-more')
