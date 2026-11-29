@@ -1,4 +1,3 @@
-import { DECLUTTER_MODES } from '@dsh-uml-viewer/contracts'
 import type { PanelController } from './panel.js'
 import { ENGLISH_TEXT, type PanelText } from './locale.js'
 
@@ -45,16 +44,6 @@ export function moreMenuEntries(controller: PanelController, text: PanelText): M
       disabled: () => controller.current.frame === null,
       run: () => controller.fit(),
     },
-    ...DECLUTTER_MODES.map((mode): MoreMenuEntry => ({
-      id: `declutter-${mode}`,
-      label: () => text.t(mode === 'triangles' ? 'more.removeArrows' : `more.declutter.${mode}`),
-      role: 'menuitemradio',
-      group: 'declutter',
-      checked: () => controller.declutterMode === mode,
-      run: () => {
-        void controller.setDeclutter(mode).catch(() => {})
-      },
-    })),
   ]
 }
 
@@ -148,6 +137,7 @@ export function mountMoreMenu(host: HTMLElement, trigger: HTMLButtonElement, opt
     menu.setAttribute('aria-label', text.t('more.label'))
     menu.replaceChildren()
     const entries = options.entries()
+    const hasChecks = entries.some(entry => entry.checked !== undefined)
     let currentGroup: MoreMenuEntry['group']
     let container = menu
     items = entries.map(entry => {
@@ -168,10 +158,6 @@ export function mountMoreMenu(host: HTMLElement, trigger: HTMLButtonElement, opt
       button.setAttribute('role', entry.role ?? (entry.checked ? 'menuitemcheckbox' : 'menuitem'))
       if (entry.checked) button.setAttribute('aria-checked', String(checked))
       button.disabled = entry.disabled?.() ?? false
-      const check = doc.createElement('span')
-      check.className = 'dsh-uml-viewer-more-check'
-      check.setAttribute('aria-hidden', 'true')
-      check.textContent = checked ? '✓' : ''
       const label = doc.createElement('span')
       label.className = 'dsh-uml-viewer-more-text'
       label.textContent = entry.label()
@@ -179,7 +165,15 @@ export function mountMoreMenu(host: HTMLElement, trigger: HTMLButtonElement, opt
       shortcut.className = 'dsh-uml-viewer-more-shortcut'
       shortcut.setAttribute('aria-hidden', 'true')
       shortcut.textContent = entry.shortcut ?? ''
-      button.append(check, label, shortcut)
+      if (hasChecks) {
+        const check = doc.createElement('span')
+        check.className = 'dsh-uml-viewer-more-check'
+        check.setAttribute('aria-hidden', 'true')
+        check.textContent = checked ? '✓' : ''
+        button.append(check, label, shortcut)
+      } else {
+        button.append(label, shortcut)
+      }
       if (entry.shortcut) button.setAttribute('aria-keyshortcuts', entry.shortcut)
       button.addEventListener('click', () => run(entry))
       container.appendChild(button)

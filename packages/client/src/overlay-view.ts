@@ -2,6 +2,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import type { CardItem, FrameColor } from '@dsh-uml-viewer/contracts'
 import type { SourceModel } from '@dsh-uml-viewer/contracts'
 import { OverlayController, type OverlaySnapshot } from './overlays.js'
+import { clampDockWidth, DOCK_RESIZE_STEP } from './layout.js'
 import { resolveTheme, type Theme } from './theme.js'
 import { ENGLISH_TEXT, type PanelText } from './locale.js'
 
@@ -23,13 +24,21 @@ export function roleStyle(color: FrameColor, theme: Theme = resolveTheme(documen
 
 export const OVERLAY_STYLE = `
 .dsh-uml-overlay-root { position: absolute; inset: 0; pointer-events: none; font: 12px/1.5 var(--dsw-font-family, system-ui); color: var(--dsw-alias-label-primary); }
-.dsh-uml-overlay-root button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--dsw-alias-border-l2); border-radius: 4px; padding: 4px 8px; text-align: left; cursor: pointer; }
+.dsh-uml-overlay-root button { font: inherit; color: inherit; background: transparent; border: 1px solid var(--dsw-alias-border-l2); border-radius: 4px; padding: 4px 8px; text-align: left; cursor: pointer; transition: background-color 120ms ease; }
 .dsh-uml-overlay-root button:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dsh-uml-overlay-root button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 1px; }
 .dsh-uml-drawer { pointer-events: auto; position: absolute; left: 0; right: 0; bottom: 0; height: 50%; z-index: 2; box-sizing: border-box; display: flex; flex-direction: column; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-shadow-lv2, 0 -4px 16px rgb(0 0 0 / 16%)); overflow: hidden; }
 .dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-drawer { top: 0; left: auto; height: auto; width: var(--dsh-uml-dock-width, clamp(420px, 42%, 680px)); border-top: 0; border-left: 1px solid var(--dsw-alias-border-l2); }
-.dsh-uml-window-header { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-3); }
+.dsh-uml-dock-resizer { display: none; }
+.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-dock-resizer { display: block; position: absolute; top: 0; bottom: 0; left: 0; width: 6px; z-index: 5; cursor: col-resize; touch-action: none; }
+.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-dock-resizer::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 2px; background: transparent; transition: background-color 120ms ease; }
+.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-dock-resizer:hover::after,
+.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-dock-resizer:focus-visible::after,
+.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-dock-resizer[data-resizing=true]::after { background: var(--dsw-alias-state-business-primary); }
+.dsh-uml-viewer-panel[data-layout=docked] .dsh-uml-dock-resizer:focus-visible { outline: none; }
+.dsh-uml-window-header { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-3); user-select: none; }
 .dsh-uml-window-header strong { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.dsh-uml-window-header button { min-width: 24px; text-align: center; padding: 2px 6px; }
 .dsh-uml-card-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; position: relative; }
 .dsh-uml-card-plan { position: relative; min-width: 560px; font: 12px/18px "UML Viewer Sarasa", monospace; }
 .dsh-uml-card-row { position: absolute; left: 0; right: 0; overflow: hidden; }
@@ -37,19 +46,20 @@ export const OVERLAY_STYLE = `
 .dsh-uml-card-row button { border: 0; padding: 0; border-radius: 0; width: 100%; height: 100%; position: relative; font: inherit; }
 .dsh-uml-card-row button:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dsh-uml-card-text,.dsh-uml-card-cell { position: absolute; top: 0; height: 100%; white-space: nowrap; }
+.dsh-uml-card-cell { font-variant-numeric: tabular-nums; }
 .dsh-uml-card-text { overflow: hidden; }
 .dsh-uml-card-bar { position: absolute; bottom: 0; height: 3px; background: var(--dsw-alias-border-l2); }
 .dsh-uml-card-bar span { display: block; height: 100%; }
 .dsh-uml-source-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; font: 13px/20px "UML Viewer Sarasa", monospace; }
 .dsh-uml-source-line { display: flex; min-width: max-content; height: 20px; white-space: pre; }
 .dsh-uml-source-line[data-marked=true] { background: var(--dsw-alias-state-business-tertiary); }
-.dsh-uml-source-gutter { position: sticky; left: 0; flex: 0 0 52px; text-align: right; box-sizing: border-box; padding-right: 12px; user-select: none; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-layer-3); }
+.dsh-uml-source-gutter { position: sticky; left: 0; flex: 0 0 52px; text-align: right; box-sizing: border-box; padding-right: 12px; user-select: none; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-layer-3); font-variant-numeric: tabular-nums; }
 .dsh-uml-source-line code { font: inherit; padding-right: 16px; }
 .dsh-uml-source-line ::selection { background: var(--dsw-alias-state-business-tertiary); }
 .dsh-uml-source-line [data-token=keyword] { color: var(--dsw-alias-state-business-primary); }
 .dsh-uml-source-line [data-token=string] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-uml-source-line [data-token=comment] { color: var(--dsw-alias-label-tertiary); }
-.dsh-uml-overlay-failure { pointer-events: auto; position: absolute; bottom: 8px; left: 12px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-state-error-primary); }
+.dsh-uml-overlay-failure { pointer-events: auto; position: absolute; bottom: 8px; left: 12px; padding: 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 4px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-state-error-primary); box-shadow: var(--dsw-shadow-lv2, 0 2px 8px rgb(0 0 0 / 16%)); }
 @media (max-width: 600px) { .dsh-uml-card,.dsh-uml-source { left: 0; max-width: 100%; } }
 `
 
@@ -79,53 +89,138 @@ function CardRow({ item, id, controller, theme }: { item: CardItem; id: string; 
   }, ...contents) : contents)
 }
 
+function DockResizer({ text }: { text: PanelText }): unknown {
+  const drag = useRef<{ panel: HTMLElement; rect: DOMRect } | null>(null)
+  const panelOf = (element: HTMLElement): HTMLElement | null =>
+    element.closest?.<HTMLElement>('.dsh-uml-viewer-panel') ?? null
+  const stop = (element: HTMLElement, pointerId?: number): void => {
+    drag.current = null
+    delete element.dataset.resizing
+    if (typeof pointerId === 'number' && element.hasPointerCapture?.(pointerId)) {
+      element.releasePointerCapture?.(pointerId)
+    }
+  }
+  return h('div', {
+    className: 'dsh-uml-dock-resizer',
+    role: 'separator',
+    'aria-orientation': 'vertical',
+    'aria-label': text.t('drawer.resize'),
+    title: text.t('drawer.resize.title'),
+    tabIndex: 0,
+    onPointerDown: (event: PointerEvent & { currentTarget: HTMLElement }) => {
+      if (event.button !== undefined && event.button !== 0) return
+      const panel = panelOf(event.currentTarget)
+      if (!panel) return
+      event.preventDefault()
+      event.stopPropagation()
+      drag.current = { panel, rect: panel.getBoundingClientRect() }
+      event.currentTarget.dataset.resizing = 'true'
+      if (typeof event.pointerId === 'number') {
+        try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch {}
+      }
+    },
+    onPointerMove: (event: PointerEvent) => {
+      const state = drag.current
+      if (!state) return
+      const next = clampDockWidth(state.rect.width, state.rect.right - event.clientX)
+      state.panel.style.setProperty('--dsh-uml-dock-width', `${next}px`)
+    },
+    onPointerUp: (event: PointerEvent & { currentTarget: HTMLElement }) => stop(event.currentTarget, event.pointerId),
+    onPointerCancel: (event: PointerEvent & { currentTarget: HTMLElement }) => stop(event.currentTarget, event.pointerId),
+    onDoubleClick: (event: MouseEvent & { currentTarget: HTMLElement }) => {
+      panelOf(event.currentTarget)?.style.removeProperty('--dsh-uml-dock-width')
+    },
+    onKeyDown: (event: KeyboardEvent & { currentTarget: HTMLElement }) => {
+      const panel = panelOf(event.currentTarget)
+      if (!panel) return
+      if (event.key === 'Home' || event.key === 'Enter') {
+        event.preventDefault()
+        panel.style.removeProperty('--dsh-uml-dock-width')
+        return
+      }
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      event.preventDefault()
+      const rect = panel.getBoundingClientRect()
+      const current = event.currentTarget.parentElement?.getBoundingClientRect().width ?? 420
+      const next = clampDockWidth(rect.width, current + (event.key === 'ArrowLeft' ? DOCK_RESIZE_STEP : -DOCK_RESIZE_STEP))
+      panel.style.setProperty('--dsh-uml-dock-width', `${next}px`)
+    },
+  })
+}
+
 export function ClassCard({ state, controller, theme = resolveTheme(document.body) }: { state: OverlaySnapshot; controller: OverlayController; theme?: Theme }): unknown {
   const model = state.card
   const scrollRef = useRef<HTMLElement | null>(null)
   const nativeScrolling = useRef(false)
+  const optimisticScroll = useRef<number | null>(null)
   const scrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const resizeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [width, setWidth] = useState(624)
   useKeepFocus(scrollRef)
   useEffect(() => {
     const element = scrollRef.current
     if (!element || !model) return
-    if (!nativeScrolling.current) element.scrollTop = model.scroll
+    if (optimisticScroll.current !== null && Math.abs(model.scroll - optimisticScroll.current) <= 0.5) {
+      optimisticScroll.current = null
+    }
+    if (!nativeScrolling.current && optimisticScroll.current === null) element.scrollTop = model.scroll
   }, [model])
   useEffect(() => {
     const element = scrollRef.current
     if (!element) return
-    const measure = () => {
+    const measure = (immediate: boolean) => {
       const next = Math.max(560, element.clientWidth - 16)
-      controller.setCardGeometry({ width: next, viewHeight: element.clientHeight })
+      const changed = controller.setCardGeometry({ width: next, viewHeight: element.clientHeight })
       setWidth(next)
-      void controller.refresh()
+      if (!changed) return
+      if (resizeTimer.current !== null) {
+        clearTimeout(resizeTimer.current)
+        resizeTimer.current = null
+      }
+      if (immediate) void controller.refresh()
+      else resizeTimer.current = setTimeout(() => { resizeTimer.current = null; void controller.refresh() }, 60)
     }
     const wheel = (event: WheelEvent) => {
       if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return
+      const step = Math.sign(event.deltaY)
+      if (step === 0) return
       event.preventDefault()
       event.stopPropagation()
-      if (scrollTimer.current !== null) clearTimeout(scrollTimer.current)
+      if (scrollTimer.current !== null) {
+        clearTimeout(scrollTimer.current)
+        scrollTimer.current = null
+      }
       nativeScrolling.current = false
-      void controller.syncNativeScroll(element.scrollTop)
-        .then(() => controller.scrollCard(Math.sign(event.deltaY)))
+      const before = element.scrollTop
+      const maxScroll = Math.max(0, element.scrollHeight - element.clientHeight)
+      const nextTop = Math.max(0, Math.min(maxScroll, before + step * 48))
+      optimisticScroll.current = nextTop
+      element.scrollTop = nextTop
+      void controller.syncNativeScroll(before)
+        .then(() => controller.scrollCard(step))
     }
     element.addEventListener('wheel', wheel, { passive: false })
-    const observer = new ResizeObserver(measure)
+    const observer = new ResizeObserver(() => measure(false))
     observer.observe(element)
-    measure()
+    measure(true)
     return () => {
       observer.disconnect()
       element.removeEventListener('wheel', wheel)
       if (scrollTimer.current !== null) clearTimeout(scrollTimer.current)
+      if (resizeTimer.current !== null) clearTimeout(resizeTimer.current)
     }
   }, [controller, model?.id])
   if (!model) return null
-  return h('section', { className: 'dsh-uml-drawer dsh-uml-card', role: 'dialog', 'aria-label': textOf(controller).t('card.label', { title: model.title }) },
+  const text = textOf(controller)
+  return h('section', { className: 'dsh-uml-drawer dsh-uml-card', role: 'dialog', 'aria-label': text.t('card.label', { title: model.title }) },
+    h(DockResizer, { text }),
     h('header', { className: 'dsh-uml-window-header' }, h('strong', null, model.title),
-      h('button', { type: 'button', 'aria-label': textOf(controller).t('card.close'), onClick: () => { void controller.closeCard() } }, '×')),
+      h('button', { type: 'button', 'aria-label': text.t('card.close'), onClick: () => { void controller.closeCard() } }, '×')),
     h('div', { className: 'dsh-uml-card-scroll', ref: scrollRef, tabIndex: 0,
       onScroll: (event: { currentTarget: HTMLElement }) => {
         const offset = event.currentTarget.scrollTop
+        if (optimisticScroll.current !== null && Math.abs(offset - optimisticScroll.current) <= 0.5) return
+        optimisticScroll.current = null
         if (Math.abs(offset - model.scroll) > 0.5) {
           nativeScrolling.current = true
           if (scrollTimer.current !== null) clearTimeout(scrollTimer.current)
@@ -165,18 +260,30 @@ export function SourceView({ model, controller, back }: { model: SourceModel; co
   const scrollRef = useRef<HTMLElement | null>(null)
   const text = textOf(controller)
   useKeepFocus(scrollRef)
-  const [view, setView] = useState<{ top: number; height: number }>({
-    top: sourceJumpOffset(model.rows, model.line, SOURCE_DEFAULT_VIEW), height: SOURCE_DEFAULT_VIEW })
+  const initialTop = sourceJumpOffset(model.rows, model.line, SOURCE_DEFAULT_VIEW)
+  const initialWindow = sourceRowWindow(model.rows.length, initialTop, SOURCE_DEFAULT_VIEW)
+  const windowRef = useRef(initialWindow)
+  const [rows, setRows] = useState<{ start: number; end: number }>(initialWindow)
+  const updateWindow = (top: number, height: number): void => {
+    const next = sourceRowWindow(model.rows.length, top, height)
+    if (windowRef.current.start === next.start && windowRef.current.end === next.end) return
+    windowRef.current = next
+    setRows(next)
+  }
   useEffect(() => {
     const element = scrollRef.current
     if (!element) return
     const top = sourceJumpOffset(model.rows, model.line, element.clientHeight)
     element.scrollTop = top
-    setView({ top: element.scrollTop, height: element.clientHeight })
+    updateWindow(element.scrollTop, element.clientHeight)
+    const Resize = element.ownerDocument?.defaultView?.ResizeObserver
+    const observer = Resize ? new Resize(() => updateWindow(element.scrollTop, element.clientHeight)) : null
+    observer?.observe(element)
+    return () => observer?.disconnect()
   }, [model])
-  const rows = sourceRowWindow(model.rows.length, view.top, view.height)
   return h('section', { className: 'dsh-uml-drawer dsh-uml-source', role: 'dialog',
     'aria-label': text.t('source.label', { title: model.title }) },
+    h(DockResizer, { text }),
     h('header', { className: 'dsh-uml-window-header' },
       back ? h('button', { type: 'button', 'aria-label': text.t('source.back'), title: text.t('source.back'),
         onClick: () => controller.backToCard() }, '‹') : null,
@@ -185,7 +292,7 @@ export function SourceView({ model, controller, back }: { model: SourceModel; co
     h('div', { className: 'dsh-uml-source-scroll', ref: scrollRef, tabIndex: 0, 'data-source-rows': model.rows.length,
       onScroll: (event: { currentTarget: HTMLElement }) => {
         const element = event.currentTarget
-        setView({ top: element.scrollTop, height: element.clientHeight })
+        updateWindow(element.scrollTop, element.clientHeight)
       } },
     h('div', { key: 'before', 'aria-hidden': true, style: { height: rows.start * SOURCE_ROW_HEIGHT } }),
     ...model.rows.slice(rows.start, rows.end).map(row =>
@@ -198,7 +305,7 @@ export function SourceView({ model, controller, back }: { model: SourceModel; co
 export function Overlays({ controller }: { controller: OverlayController }): unknown {
   const [state, setState] = useState<OverlaySnapshot>(controller.current)
   const root = useRef<HTMLElement | null>(null)
-  const [theme, setTheme] = useState<Theme>(resolveTheme(document.body))
+  const [theme, setTheme] = useState<Theme | null>(null)
   useEffect(() => {
     const update = () => setTheme(resolveTheme(root.current ?? document.body))
     update()
@@ -212,9 +319,10 @@ export function Overlays({ controller }: { controller: OverlayController }): unk
   }, [controller])
   const [, setLanguage] = useState(textOf(controller).language)
   useEffect(() => textOf(controller).subscribe(() => setLanguage(textOf(controller).language)), [controller])
+  const activeTheme = theme ?? resolveTheme(document.body)
   return h('div', { className: 'dsh-uml-overlay-root', ref: root },
     state.drawer === 'source' && state.source
       ? h(SourceView, { key: 'source', model: state.source, controller, back: state.card !== null })
-      : h(ClassCard, { key: 'card', state, controller, theme }),
+      : h(ClassCard, { key: 'card', state, controller, theme: activeTheme }),
     state.failure ? h('div', { role: 'status', className: 'dsh-uml-overlay-failure' }, state.failure) : null)
 }

@@ -21,7 +21,7 @@ export const ACTION_BAR_STYLE = `
 .dsh-uml-viewer-action-bar button {
   appearance: none; border: 1px solid transparent; border-radius: 4px; padding: 3px 8px;
   background: transparent; color: var(--dsw-alias-label-secondary);
-  font: inherit; cursor: pointer; white-space: nowrap;
+  font: inherit; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease;
 }
 .dsh-uml-viewer-action-bar button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dsh-uml-viewer-action-bar button:active { background: var(--dsw-alias-interactive-bg-active); }

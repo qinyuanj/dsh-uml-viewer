@@ -1,9 +1,17 @@
 export const DOCK_WIDTH = 900
+export const DOCK_MIN_WIDTH = 320
+export const DOCK_MIN_CANVAS = 240
+export const DOCK_RESIZE_STEP = 24
 
 export type PanelLayout = 'drawer' | 'docked'
 
 export function layoutFor(width: number): PanelLayout {
   return width >= DOCK_WIDTH ? 'docked' : 'drawer'
+}
+
+export function clampDockWidth(panelWidth: number, rawWidth: number): number {
+  const max = Math.max(DOCK_MIN_WIDTH, panelWidth - DOCK_MIN_CANVAS)
+  return Math.round(Math.max(DOCK_MIN_WIDTH, Math.min(max, rawWidth)))
 }
 
 export function observeLayout(element: HTMLElement, onChange?: (layout: PanelLayout) => void): () => void {

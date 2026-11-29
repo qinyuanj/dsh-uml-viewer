@@ -64,7 +64,7 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
             .filter(|l| !matches!(l, Value::Nil))
             .cloned();
         let mode = get(extra, "declutter");
-        let view = if let (Some(pid), Some(layer)) = (&pid, &layer)
+        let mut view = if let (Some(pid), Some(layer)) = (&pid, &layer)
             && focus.is_empty()
         {
             H::layer_view(&doc, Some(pid), layer)
@@ -76,6 +76,9 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
         } else {
             with_wide_layout(H::view_at(&doc, focus), extra)
         };
+        if edn::record::flag(extra, "wide") {
+            edn::record::put(&mut view, "uniform-ovals", Value::Bool(true));
+        }
         let mut mode = mode.cloned();
         if layer.is_some() && mode.as_ref().and_then(local_name) == Some("classes") {
             mode = Some(Value::keyword("elements"));

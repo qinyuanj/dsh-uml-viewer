@@ -1,4 +1,5 @@
 import { PANEL_FONT_PATH } from '@dsh-uml-viewer/contracts'
+import { resetMeasureCache } from './fit.js'
 
 export const FONT_FAMILY = 'UML Viewer Sarasa'
 
@@ -19,6 +20,7 @@ export async function loadSarasa(): Promise<void> {
       const fonts = (document as unknown as { fonts?: { add(face: FontFace): void } } | undefined)?.fonts
       fonts?.add(face)
     }
+    resetMeasureCache()
   })()
   loaded.catch(() => {})
   return loaded

@@ -53,6 +53,27 @@ export function fittedSize(
   return px
 }
 
+export function truncateText(
+  measure: (size: number, text: string) => number,
+  size: number,
+  text: string,
+  maxW: number,
+  bold: boolean,
+  italic: boolean,
+): string {
+  const width = (candidate: string) => measure(size, candidate) + (bold ? size * 0.05 : 0) + (italic ? size * 0.2 : 0)
+  if (width(text) <= maxW) return text
+  const chars = Array.from(text)
+  let lo = 0
+  let hi = chars.length
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (width(`${chars.slice(0, mid).join('')}…`) <= maxW) lo = mid
+    else hi = mid - 1
+  }
+  return lo > 0 ? `${chars.slice(0, lo).join('')}…` : '…'
+}
+
 export function fontPx(size: number, zoom: number): number {
   return Math.max(1, Math.round(size * zoom))
 }
@@ -67,16 +88,39 @@ export function estimatedMeasure(text: string): (size: number, t: string) => num
   return (size: number) => (w * CHAR_W * size) / 16.0
 }
 
+const MEASURE_CACHE_LIMIT = 4096
+let measureGeneration = 0
+const measures = new WeakMap<CanvasRenderingContext2D, { generation: number; measure: Measure }>()
+
+export function resetMeasureCache(): void {
+  measureGeneration += 1
+}
+
+export function measureFor(canvas: CanvasRenderingContext2D): Measure {
+  const entry = measures.get(canvas)
+  if (entry && entry.generation === measureGeneration) return entry.measure
+  const measure = new Measure(canvas)
+  measures.set(canvas, { generation: measureGeneration, measure })
+  return measure
+}
+
 export class Measure {
   private readonly canvas: CanvasRenderingContext2D
+  private readonly cache = new Map<string, number>()
 
   public constructor(canvas: CanvasRenderingContext2D) {
     this.canvas = canvas
   }
 
   public measure(size: number, text: string): number {
+    const key = `${size}\u0000${text}`
+    const cached = this.cache.get(key)
+    if (cached !== undefined) return cached
     this.canvas.font = `${size}px "UML Viewer Sarasa", monospace`
-    return this.canvas.measureText(text).width
+    const width = this.canvas.measureText(text).width
+    if (this.cache.size >= MEASURE_CACHE_LIMIT) this.cache.clear()
+    this.cache.set(key, width)
+    return width
   }
 }
 
@@ -119,4 +163,38 @@ export function cssToWorld(
 
 export function rectVisible(v: ViewTransform, w: number, h: number): boolean {
   return w * v.zoom >= 1 && h * v.zoom >= 1
+}
+
+export interface WorldBounds {
+  readonly x0: number
+  readonly y0: number
+  readonly x1: number
+  readonly y1: number
+}
+
+export function boundsOfPoints(points: readonly (readonly [number, number])[]): WorldBounds | null {
+  if (points.length === 0) return null
+  let x0 = Infinity
+  let y0 = Infinity
+  let x1 = -Infinity
+  let y1 = -Infinity
+  for (const [x, y] of points) {
+    if (x < x0) x0 = x
+    if (y < y0) y0 = y
+    if (x > x1) x1 = x
+    if (y > y1) y1 = y
+  }
+  return { x0, y0, x1, y1 }
+}
+
+export function inViewport(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  width: number,
+  height: number,
+  pad = 0,
+): boolean {
+  return x + w + pad >= 0 && x - pad <= width && y + h + pad >= 0 && y - pad <= height
 }

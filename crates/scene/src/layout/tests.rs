@@ -387,3 +387,24 @@ fn a_wide_layout_runs_its_levels_left_to_right_then_the_oval_and_the_grid() {
         assert_eq!(!above, p.y > r.bottom(), "{k} below the box");
     }
 }
+
+#[test]
+fn wide_layout_gives_every_foreign_oval_the_same_size() {
+    let diagram = parse(
+        "{:direction :lr :wide 1.4 :packages [{:id :p :classes [{:id :a :name \"a\" :level 0}]}] \
+          :foreign [{:id :libc :name \"libc\" :foreign true} \
+                    {:id :tree_sitter_rust :name \"tree_sitter_rust\" :foreign true} \
+                    {:id :long_pkg :name \"@dsh-uml-viewer/contracts\" :foreign true}] \
+          :edges [{:from :a :to :libc} {:from :a :to :tree_sitter_rust} {:from :a :to :long_pkg}]}",
+    )
+    .unwrap();
+    let s = crate::compose::compile_diagram(&diagram);
+    let rects: Vec<(f64, f64)> = ["libc", "tree_sitter_rust", "long_pkg"]
+        .iter()
+        .map(|id| {
+            let r = crate::geom::Rect::from_value(get(class_of(&s, id), "rect").unwrap()).unwrap();
+            (r.w, r.h)
+        })
+        .collect();
+    assert_eq!(vec![(104.0, 44.0), (104.0, 44.0), (104.0, 44.0)], rects);
+}

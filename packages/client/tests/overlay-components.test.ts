@@ -141,3 +141,46 @@ describe('bounded source DOM', () => {
     expect(sourceRowWindow(10, Number.NaN, Number.NaN)).toEqual({ start: 0, end: 10 })
   })
 })
+
+describe('docked drawer width resizer', () => {
+  it('drags and resets the panel dock width variable from the separator handle', () => {
+    const styleProps = new Map<string, string>()
+    const panel = {
+      getBoundingClientRect: () => ({ left: 0, right: 1200, width: 1200, top: 0, bottom: 800, height: 800 }),
+      style: {
+        setProperty: (name: string, value: string) => { styleProps.set(name, value) },
+        removeProperty: (name: string) => { styleProps.delete(name) },
+      },
+    }
+    const tree = elements().ClassCard!({
+      theme: theme(),
+      controller: {},
+      state: { card: { id: ':order', title: 'Order', scroll: 0, contentHeight: 40, items: [] } },
+    })
+    const handle = all(tree, e => e.props.className === 'dsh-uml-dock-resizer')[0]!
+    expect(handle.props.role).toBe('separator')
+    expect(handle.props['aria-orientation']).toBe('vertical')
+    const target = {
+      dataset: {} as Record<string, string>,
+      closest: () => panel,
+      parentElement: { getBoundingClientRect: () => ({ width: 500 }) },
+      setPointerCapture: vi.fn(),
+      hasPointerCapture: () => true,
+      releasePointerCapture: vi.fn(),
+    }
+    handle.props.onPointerDown({ button: 0, pointerId: 3, currentTarget: target, preventDefault: vi.fn(), stopPropagation: vi.fn() })
+    expect(target.dataset.resizing).toBe('true')
+    handle.props.onPointerMove({ clientX: 620 })
+    expect(styleProps.get('--dsh-uml-dock-width')).toBe('580px')
+    handle.props.onPointerMove({ clientX: 1100 })
+    expect(styleProps.get('--dsh-uml-dock-width')).toBe('320px')
+    handle.props.onPointerUp({ pointerId: 3, currentTarget: target })
+    expect(target.dataset.resizing).toBeUndefined()
+    handle.props.onDoubleClick({ currentTarget: target })
+    expect(styleProps.has('--dsh-uml-dock-width')).toBe(false)
+    handle.props.onKeyDown({ key: 'ArrowLeft', currentTarget: target, preventDefault: vi.fn() })
+    expect(styleProps.get('--dsh-uml-dock-width')).toBe('524px')
+    handle.props.onKeyDown({ key: 'Home', currentTarget: target, preventDefault: vi.fn() })
+    expect(styleProps.has('--dsh-uml-dock-width')).toBe(false)
+  })
+})

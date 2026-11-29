@@ -1,8 +1,21 @@
-import { defaultProposalName, type BreadcrumbLevel } from '@dsh-uml-viewer/contracts'
+import { defaultProposalName, type BreadcrumbLevel, type DeclutterMode } from '@dsh-uml-viewer/contracts'
 import type { PanelController, PanelStatus } from './panel.js'
-import { ENGLISH_TEXT, type PanelText } from './locale.js'
+import { ENGLISH_TEXT, type PanelText, type TextKey } from './locale.js'
 import { mountMoreMenu, moreMenuEntries, type MoreMenuEntry } from './more-menu.js'
 import { mountContextSwitcher, SWITCHER_STYLE, type SwitcherActions } from './context-switcher.js'
+
+const DECLUTTER_LABELS: Readonly<Record<DeclutterMode, TextKey>> = {
+  full: 'more.declutter.full',
+  arrows: 'more.declutter.arrows',
+  triangles: 'more.removeArrows',
+  elements: 'more.declutter.elements',
+  classes: 'more.declutter.classes',
+}
+
+function declutterName(mode: string, text: PanelText): string {
+  const key = DECLUTTER_LABELS[mode as DeclutterMode] ?? 'more.declutter.full'
+  return text.t(key)
+}
 
 export const TOPBAR_STYLE = `
 .dsh-uml-viewer-topbar {
@@ -15,7 +28,7 @@ export const TOPBAR_STYLE = `
 .dsh-uml-viewer-topbar button {
   appearance: none; border: 1px solid transparent; border-radius: 4px; padding: 3px 8px;
   background: transparent; color: var(--dsw-alias-label-secondary);
-  font: inherit; cursor: pointer; white-space: nowrap;
+  font: inherit; cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, color 120ms ease;
 }
 .dsh-uml-viewer-topbar button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dsh-uml-viewer-topbar button:active { background: var(--dsw-alias-interactive-bg-active); }
@@ -25,6 +38,9 @@ export const TOPBAR_STYLE = `
   outline-offset: 1px;
 }
 .dsh-uml-viewer-topbar button:disabled { opacity: 0.45; cursor: default; background: transparent; }
+.dsh-uml-viewer-topbar button.dsh-uml-viewer-declutter[data-mode]:not([data-mode="full"]) {
+  color: var(--dsw-alias-state-business-primary);
+}
 .dsh-uml-viewer-spacer { flex: 1 1 auto; }
 .dsh-uml-viewer-crumbs { flex: 1 1 auto; min-width: 0; }
 .dsh-uml-viewer-crumbs ol {
@@ -106,6 +122,9 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
     },
     onDone: () => options.onDone?.(),
   })
+  const declutterButton = doc.createElement('button')
+  declutterButton.type = 'button'
+  declutterButton.className = 'dsh-uml-viewer-declutter'
   const searchButton = doc.createElement('button')
   searchButton.type = 'button'
   searchButton.className = 'dsh-uml-viewer-search-open'
@@ -125,7 +144,7 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
   const moreButton = doc.createElement('button')
   moreButton.type = 'button'
   moreButton.className = 'dsh-uml-viewer-more'
-  bar.append(crumbs, spacer, switcher.element, searchButton, search, moreButton)
+  bar.append(crumbs, spacer, switcher.element, declutterButton, searchButton, search, moreButton)
   host.appendChild(bar)
 
   more = mountMoreMenu(bar, moreButton, {
@@ -140,6 +159,8 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
 
   let lastCrumbs = ''
   let lastResults = ''
+  let lastSelection = -1
+  let resultButtons: HTMLButtonElement[] = []
   let lastLanguage: string = text.language
   const labels = (): void => {
     crumbs.setAttribute('aria-label', text.t('breadcrumbs.label'))
@@ -180,37 +201,62 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
     searchButton.setAttribute('aria-expanded', String(status.search.active))
     search.hidden = !status.search.active
     if (doc.activeElement !== input && input.value !== status.search.query) input.value = status.search.query
-    const signature = JSON.stringify([status.search.active, status.search.results, status.search.selection])
-    if (signature === lastResults) return
-    lastResults = signature
-    results.replaceChildren()
-    results.hidden = !status.search.active
-    if (status.search.active && status.search.query.trim() && status.search.results.length === 0) {
-      const empty = doc.createElement('li')
-      empty.className = 'dsh-uml-viewer-empty'
-      empty.textContent = text.t('search.empty')
-      results.appendChild(empty)
-    }
-    status.search.results.forEach((result, index) => {
-      const row = doc.createElement('li')
-      const choice = doc.createElement('button')
-      choice.type = 'button'
-      choice.setAttribute('role', 'option')
-      choice.setAttribute('aria-selected', String(index === status.search.selection))
-      choice.textContent = result.label
-      choice.addEventListener('click', () => {
-        controller.moveSearch(index - controller.current.search.selection)
-        controller.activateSearch()
-        controller.closeSearch()
-        options.onDone?.()
+    const emptyState = status.search.active && status.search.query.trim() !== '' && status.search.results.length === 0
+    const signature = JSON.stringify([status.search.active, emptyState, status.search.results])
+    if (signature !== lastResults) {
+      lastResults = signature
+      lastSelection = -1
+      resultButtons = []
+      results.replaceChildren()
+      results.hidden = !status.search.active
+      if (emptyState) {
+        const empty = doc.createElement('li')
+        empty.className = 'dsh-uml-viewer-empty'
+        empty.textContent = text.t('search.empty')
+        results.appendChild(empty)
+      }
+      status.search.results.forEach((result, index) => {
+        const row = doc.createElement('li')
+        const choice = doc.createElement('button')
+        choice.type = 'button'
+        choice.setAttribute('role', 'option')
+        choice.setAttribute('aria-selected', String(index === status.search.selection))
+        choice.textContent = result.label
+        choice.addEventListener('click', () => {
+          controller.moveSearch(index - controller.current.search.selection)
+          controller.activateSearch()
+          controller.closeSearch()
+          options.onDone?.()
+        })
+        resultButtons.push(choice)
+        row.appendChild(choice)
+        results.appendChild(row)
       })
-      row.appendChild(choice)
-      results.appendChild(row)
-    })
+    }
+    if (status.search.selection !== lastSelection) {
+      if (lastSelection >= 0 && lastSelection < resultButtons.length) {
+        resultButtons[lastSelection]!.setAttribute('aria-selected', 'false')
+      }
+      lastSelection = status.search.selection
+      if (lastSelection >= 0 && lastSelection < resultButtons.length) {
+        const active = resultButtons[lastSelection]!
+        active.setAttribute('aria-selected', 'true')
+        active.scrollIntoView?.({ block: 'nearest' })
+      }
+    }
+  }
+  const renderDeclutter = (status: PanelStatus): void => {
+    const mode = controller.declutterMode
+    const modeLabel = declutterName(mode, text)
+    const nextLabel = declutterName(controller.nextDeclutter(1), text)
+    declutterButton.dataset.mode = mode
+    declutterButton.disabled = status.frame === null
+    labelButton(declutterButton, modeLabel, text.t('declutter.button.title', { mode: modeLabel, next: nextLabel }))
   }
   const render = (status: PanelStatus): void => {
     renderCrumbs(status.breadcrumbs)
     switcher.render({ context: status.context, proposals: status.proposals })
+    renderDeclutter(status)
     renderSearch(status)
   }
   const focusSearch = (): void => {
@@ -223,6 +269,12 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
     more?.close()
     controller.openSearch()
     focusSearch()
+  }
+  const onDeclutterClick = (event: MouseEvent): void => {
+    switcher.close()
+    more?.close()
+    void controller.cycleDeclutter(event.shiftKey ? -1 : 1).catch(() => {})
+    options.onDone?.()
   }
   const onSearchButton = (): void => {
     if (controller.current.search.active) {
@@ -242,10 +294,12 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
     if (event.key === 'Escape') input.blur()
   }
   const onSearchInput = (): void => controller.setSearchQuery(input.value)
+  declutterButton.addEventListener('click', onDeclutterClick)
   searchButton.addEventListener('click', onSearchButton)
   input.addEventListener('keydown', onSearchKey)
   input.addEventListener('input', onSearchInput)
   labels()
+  renderDeclutter(controller.current)
   const unsubscribe = text.subscribe(() => {
     if (text.language === lastLanguage) return
     lastLanguage = text.language
@@ -255,6 +309,7 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
     const current = controller.current
     renderCrumbs(current.breadcrumbs)
     switcher.render({ context: current.context, proposals: current.proposals })
+    renderDeclutter(current)
     renderSearch(current)
   })
   return {
@@ -266,6 +321,7 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
       || (target !== null && (search.contains?.(target as Node) === true || switcher.element.contains?.(target as Node) === true)),
     dispose() {
       unsubscribe()
+      declutterButton.removeEventListener('click', onDeclutterClick)
       searchButton.removeEventListener('click', onSearchButton)
       input.removeEventListener('keydown', onSearchKey)
       input.removeEventListener('input', onSearchInput)

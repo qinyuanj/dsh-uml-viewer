@@ -226,38 +226,28 @@ test('anchors Ctrl+wheel zoom, pans, fits, and selects every declutter mode in p
 
     const view = await deep.summary.innerText()
     const selected = await deep.summary.getAttribute('data-selected')
-    const more = () => deep.panel.getByRole('button', { name: 'More actions', exact: true })
-    const menu = () => deep.panel.locator('.dsh-uml-viewer-more-menu')
-    const choice = name => menu().getByRole('menuitemradio', { name, exact: true })
+    const declutter = () => deep.panel.locator('.dsh-uml-viewer-declutter')
     const savedMode = async expected => {
       const file = path.join(lane.home, 'plugin-state', 'sessions', `${deep.sessionId}.json`)
       await expect.poll(async () => JSON.parse(await fs.readFile(file, 'utf8')).declutter).toBe(expected)
     }
-    const choose = async (name, expected) => {
-      await more().click()
-      await choice(name).click()
+    const step = async (name, mode, expected) => {
+      await declutter().click()
       await savedMode(expected)
-      await more().click()
-      await expect(menu().getByRole('menuitemradio')).toHaveCount(5)
-      await expect(choice(name)).toHaveAttribute('aria-checked', 'true')
-      await expect(menu().locator('[role="menuitemradio"][aria-checked="true"]')).toHaveCount(1)
-      await deep.page.keyboard.press('Escape')
+      await expect(declutter()).toHaveAttribute('data-mode', mode)
+      await expect(declutter()).toHaveText(name)
     }
-    await choose('Arrows', ':arrows')
-    await choose('Elements', ':elements')
-    await choose('Remove arrows', ':triangles')
+    await step('Remove arrows', 'triangles', ':triangles')
     const arrowsRemoved = await producerFrame(deep, {
       root: lane.projects.deep, home: lane.home, extra: '{:declutter :triangles}',
     })
     expect(arrowsRemoved.edges.length).toBeGreaterThan(0)
     expect(arrowsRemoved.edges.every(edge => edge.kind === 'indicator')).toBe(true)
-    await choose('Classes', ':classes')
+    await step('Elements', 'elements', ':elements')
     deep = await lane.reopenPanel(deep)
-    await more().click()
-    await expect(choice('Classes')).toHaveAttribute('aria-checked', 'true')
-    await expect(menu().locator('[role="menuitemradio"][aria-checked="true"]')).toHaveCount(1)
-    await deep.page.keyboard.press('Escape')
-    await choose('Full', ':full')
+    await expect(declutter()).toHaveAttribute('data-mode', 'elements')
+    await expect(declutter()).toHaveText('Elements')
+    await step('Full', 'full', ':full')
     await expect(deep.summary).toHaveText(view)
     await expect(deep.summary).toHaveAttribute('data-selected', selected ?? '')
     await expect(deep.summary).toHaveAttribute('data-depth', 'root')

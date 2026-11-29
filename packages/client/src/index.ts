@@ -4,7 +4,6 @@ import { Overlays, OVERLAY_STYLE } from './overlay-view.js'
 import { UML_VIEWER_REMOTE, type PanelOwner, type SceneFrame } from '@dsh-uml-viewer/contracts'
 import { FONT_FAMILY, loadSarasa } from './font.js'
 import { PanelController, type PanelRemoteApi, type PanelStatus } from './panel.js'
-import { paintFrame } from './paint.js'
 import { cssToWorld } from './fit.js'
 import { REQUEST_MENU_STYLE, mountQualityMenu } from './requests.js'
 import { panelText, type PanelText } from './locale.js'
@@ -31,7 +30,8 @@ const STYLE = `${TOPBAR_STYLE}${MORE_MENU_STYLE}${STATUSBAR_STYLE}${REQUEST_MENU
 .dsh-uml-viewer-canvas-area { position: relative; display: flex; flex: 1 1 auto; flex-shrink: 1; min-height: 0; min-width: 0; }
 .dsh-uml-viewer-dock-space { flex: 0 0 0; min-width: 0; }
 .dsh-uml-viewer-panel[data-layout=docked]:has(.dsh-uml-drawer) .dsh-uml-viewer-dock-space { flex-basis: var(--dsh-uml-dock-width); }
-.dsh-uml-viewer-panel canvas { display: block; width: 100%; height: 100%; outline: none; }
+.dsh-uml-viewer-panel canvas { display: block; width: 100%; height: 100%; outline: none; cursor: grab; }
+.dsh-uml-viewer-panel canvas[data-dragging="true"] { cursor: grabbing; }
 .dsh-uml-viewer-panel > .dsh-uml-overlay-root {
   top: var(--dsh-uml-toolbar-height, 0px); bottom: var(--dsh-uml-statusbar-height, 0px);
 }
@@ -140,6 +140,123 @@ function summaryLine(): HTMLElement {
   return line
 }
 
+function bindPanelInput(deps: {
+  panelElement: HTMLElement
+  host: HTMLElement
+  canvas: HTMLCanvasElement
+  controller: PanelController
+  overlays: OverlayController
+  topBar: () => TopBar | null
+  focusCanvas: () => void
+  namespaceTree: () => void
+}): () => void {
+  const { panelElement, host, canvas, controller, overlays, topBar, focusCanvas, namespaceTree } = deps
+  const setDragging = (active: boolean): void => {
+    if (active) canvas.dataset.dragging = 'true'
+    else delete canvas.dataset.dragging
+  }
+  const releasePointer = (event: PointerEvent): void => {
+    if (typeof event.pointerId === 'number' && canvas.hasPointerCapture?.(event.pointerId)) {
+      canvas.releasePointerCapture?.(event.pointerId)
+    }
+  }
+  const onPanelKey = (event: KeyboardEvent): void => {
+    if (event.isComposing || event.keyCode === 229 || host.contains?.(event.target as Node)) return
+    if (event.ctrlKey || event.metaKey || event.altKey) return
+    const target = event.target as HTMLElement
+    if (target.matches?.('input,textarea,select,[contenteditable=""],[contenteditable=true]')) return
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      controller.escape()
+      focusCanvas()
+      return
+    }
+    if (event.key.toLowerCase() !== 'p' || controller.current.search.active) return
+    event.preventDefault()
+    namespaceTree()
+  }
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.button !== undefined && event.button !== 0) return
+    canvas.focus({ preventScroll: true })
+    if (typeof event.pointerId === 'number') {
+      try { canvas.setPointerCapture?.(event.pointerId) } catch {}
+    }
+    controller.pointerDown(event.offsetX, event.offsetY)
+  }
+  const onPointerMove = (event: PointerEvent): void => {
+    if (event.buttons !== 0 && controller.isDragging) {
+      setDragging(true)
+      controller.pointerMove(event.offsetX, event.offsetY)
+      return
+    }
+    controller.hover(event.offsetX, event.offsetY)
+    if (event.buttons !== 0) controller.pointerMove(event.offsetX, event.offsetY)
+  }
+  const onPointerUp = (event: PointerEvent): void => {
+    releasePointer(event)
+    setDragging(false)
+    controller.pointerUp(event.offsetX, event.offsetY)
+  }
+  const onPointerCancel = (event: PointerEvent): void => {
+    releasePointer(event)
+    setDragging(false)
+    controller.pointerCancel()
+  }
+  const onPointerLeave = (): void => {
+    if (!controller.isDragging) controller.hoverEnd()
+  }
+  const onDoubleClick = (event: MouseEvent): void => {
+    const frame = controller.current.frame
+    if (!frame || controller.current.search.active) return
+    const bounds = canvas.getBoundingClientRect()
+    if (!(bounds.width > 0) || !(bounds.height > 0)) return
+    const world = cssToWorld(frame, bounds, event.offsetX, event.offsetY)
+    if (world) void overlays.openCardAt(world)
+  }
+  const onWheel = (event: WheelEvent): void => {
+    event.preventDefault()
+    controller.wheel(event.offsetX, event.offsetY, -event.deltaY / 100, {
+      control: event.ctrlKey || event.metaKey,
+      shift: event.shiftKey,
+    }, -event.deltaX / 100)
+  }
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.isComposing || event.keyCode === 229 || topBar()?.owns(event.target) === true) return
+    if (!controller.current.search.active && event.key.toLowerCase() === 'p'
+      && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      namespaceTree()
+      return
+    }
+    const handled = controller.key(event.key, { control: event.ctrlKey || event.metaKey, shift: event.shiftKey })
+    if (!handled) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (controller.current.search.active) topBar()?.focusSearch()
+  }
+  if (panelElement !== host) panelElement.addEventListener('keydown', onPanelKey)
+  canvas.addEventListener('pointerdown', onPointerDown)
+  canvas.addEventListener('pointermove', onPointerMove)
+  canvas.addEventListener('pointerup', onPointerUp)
+  canvas.addEventListener('pointercancel', onPointerCancel)
+  canvas.addEventListener('pointerleave', onPointerLeave)
+  canvas.addEventListener('dblclick', onDoubleClick)
+  canvas.addEventListener('wheel', onWheel, { passive: false })
+  host.addEventListener('keydown', onKeyDown)
+  return () => {
+    if (panelElement !== host) panelElement.removeEventListener('keydown', onPanelKey)
+    canvas.removeEventListener('pointerdown', onPointerDown)
+    canvas.removeEventListener('pointermove', onPointerMove)
+    canvas.removeEventListener('pointerup', onPointerUp)
+    canvas.removeEventListener('pointercancel', onPointerCancel)
+    canvas.removeEventListener('pointerleave', onPointerLeave)
+    canvas.removeEventListener('dblclick', onDoubleClick)
+    canvas.removeEventListener('wheel', onWheel)
+    host.removeEventListener('keydown', onKeyDown)
+  }
+}
+
 export interface MountOptions {
   sessionId: string
   ctx: ClientContext
@@ -199,12 +316,50 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
   let legendVisible: boolean | null = null
   let actionBar: ActionBar | null = null
   let reported: string | (() => string) | null = null
-  let overlayFrame: SceneFrame | null = null
+  let overlayFrameVersion = 0
+  let lastStatus: PanelStatus | null = null
+  let lastLanguage: string = text.language
+  let lastFrameVersion = 0
+  let lastDeclutter = 'full'
   let lastOwner: PanelOwner | null = null
+  const updateSummaryCamera = (state: PanelStatus, frame: SceneFrame): void => {
+    const title = state.breadcrumbs[0]?.name ?? text.t('summary.untitled')
+    const discussion = state.context?.kind === 'proposal' ? state.context.name ?? state.context.proposalId ?? '' : text.t('summary.source')
+    const camera = frame.camera
+    summary.textContent = text.t('summary.frame', {
+      title, discussion, view: text.t(state.view === 'proposal' ? 'summary.proposal' : 'summary.source'),
+      camera: `${camera.x.toFixed(3)}, ${camera.y.toFixed(3)}, ${camera.zoom.toFixed(3)}`,
+    })
+  }
   const renderStatus = (state: PanelStatus): void => {
     const frame = state.frame
-    if (state.kind === 'live' && frame && overlays && frame !== overlayFrame) {
-      overlayFrame = frame
+    const frameVersion = controller.frameVersion
+    const declutter = controller.declutterMode
+    const cameraOnly = lastStatus !== null
+      && frame !== null
+      && lastStatus.frame !== null
+      && frameVersion === lastFrameVersion
+      && declutter === lastDeclutter
+      && text.language === lastLanguage
+      && state.kind === lastStatus.kind
+      && state.reason === lastStatus.reason
+      && state.context === lastStatus.context
+      && state.statusCode === lastStatus.statusCode
+      && state.breadcrumbs === lastStatus.breadcrumbs
+      && state.search === lastStatus.search
+      && state.view === lastStatus.view
+      && state.proposals === lastStatus.proposals
+      && state.requests === lastStatus.requests
+    lastStatus = state
+    lastFrameVersion = frameVersion
+    lastDeclutter = declutter
+    lastLanguage = text.language
+    if (cameraOnly && frame) {
+      updateSummaryCamera(state, frame)
+      return
+    }
+    if (state.kind === 'live' && frame && overlays && frameVersion !== overlayFrameVersion) {
+      overlayFrameVersion = frameVersion
       void overlays.refresh()
       options.views?.shown(options.sessionId)
     }
@@ -215,20 +370,13 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
     summary.dataset.search = state.search.active ? 'active' : 'closed'
     summary.dataset.results = String(state.search.results.length)
     if (frame) {
-      const title = state.breadcrumbs[0]?.name ?? text.t('summary.untitled')
-      const view = state.view
-      summary.dataset.view = view
+      summary.dataset.view = state.view
       summary.dataset.depth = state.breadcrumbs.length > 1 ? 'drilled' : 'root'
       const selected = frame.world.find(item => 'selected' in item && item.selected)
       summary.dataset.selected = selected && 'id' in selected ? selected.id : ''
       summary.dataset.chain = String(frame.edges.filter(item => item.kind === 'stroke' && item.stroke.role === 'dependency-chain').length)
       summary.dataset.dimmed = String(frame.world.filter(item => item.dimmed).length)
-      const discussion = state.context?.kind === 'proposal' ? state.context.name ?? state.context.proposalId ?? '' : text.t('summary.source')
-      const camera = frame.camera
-      summary.textContent = text.t('summary.frame', {
-        title, discussion, view: text.t(view === 'proposal' ? 'summary.proposal' : 'summary.source'),
-        camera: `${camera.x.toFixed(3)}, ${camera.y.toFixed(3)}, ${camera.zoom.toFixed(3)}`,
-      })
+      updateSummaryCamera(state, frame)
     } else {
       summary.textContent = text.t('summary.state', { state: text.t(`state.${state.kind}` as const) })
     }
@@ -276,7 +424,7 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
   dockSpace.className = 'dsh-uml-viewer-dock-space'
   dockSpace.setAttribute('aria-hidden', 'true')
   canvasStage.append(canvasArea, dockSpace)
-  legend = mountLegend(canvasRow, { text, onDone: focusCanvas })
+  legend = mountLegend(canvasRow, { text, onDone: focusCanvas, onVisibilityChange: () => placeOverlays() })
   dryClusters = mountDryClusters(canvasStage, {
     text,
     locate: id => { void overlays?.locate(id) },
@@ -347,7 +495,6 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
   if (tabId !== undefined) holders.set(tabKey(options.sessionId, tabId), closeLive)
   const unbindCommands = options.bindCommands?.({ refresh: () => { void controller.send({ action: 'reload' }) } })
   placeOverlays()
-  const unsubscribe = controller.subscribe(() => {})
   const unsubscribeText = text.subscribe(() => {
     void controller.setLanguage(text.language)
     const kept = reported
@@ -355,23 +502,6 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
     reported = kept
     statusBar?.setMessage(kept)
   })
-  const onPanelKey = (event: KeyboardEvent): void => {
-    if (event.isComposing || event.keyCode === 229 || host.contains?.(event.target as Node)) return
-    if (event.ctrlKey || event.metaKey || event.altKey) return
-    const target = event.target as HTMLElement
-    if (target.matches?.('input,textarea,select,[contenteditable=""],[contenteditable=true]')) return
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      controller.escape()
-      focusCanvas()
-      return
-    }
-    if (event.key.toLowerCase() !== 'p') return
-    if (controller.current.search.active) return
-    event.preventDefault()
-    namespaceTree()
-  }
-  if (panelElement !== host) panelElement.addEventListener('keydown', onPanelKey)
   const onResize = (): void => {
     placeOverlays()
     void controller.measureViewport().then(size => controller.setViewport(size.width, size.height))
@@ -380,54 +510,10 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
   const observer = resize ? new resize(() => onResize()) : null
   observer?.observe(host)
   observer?.observe(canvasArea)
-  const onPointerDown = (event: PointerEvent): void => {
-    if (event.button !== undefined && event.button !== 0) return
-    canvas.focus({ preventScroll: true })
-    controller.pointerDown(event.offsetX, event.offsetY)
-  }
-  const onPointerMove = (event: PointerEvent): void => {
-    controller.hover(event.offsetX, event.offsetY)
-    if (event.buttons !== 0) controller.pointerMove(event.offsetX, event.offsetY)
-  }
-  const onPointerUp = (event: PointerEvent): void => controller.pointerUp(event.offsetX, event.offsetY)
-  const onPointerLeave = (): void => controller.hoverEnd()
-  const onDoubleClick = (event: MouseEvent): void => {
-    const frame = controller.current.frame
-    if (!frame || controller.current.search.active) return
-    const bounds = canvas.getBoundingClientRect()
-    if (!(bounds.width > 0) || !(bounds.height > 0)) return
-    const world = cssToWorld(frame, bounds, event.offsetX, event.offsetY)
-    if (world) void overlays?.openCardAt(world)
-  }
-  const onWheel = (event: WheelEvent): void => {
-    event.preventDefault()
-    controller.wheel(event.offsetX, event.offsetY, -event.deltaY / 100, {
-      control: event.ctrlKey || event.metaKey,
-      shift: event.shiftKey,
-    }, -event.deltaX / 100)
-  }
-  const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.isComposing || event.keyCode === 229 || topBar?.owns(event.target) === true) return
-    if (!controller.current.search.active && event.key.toLowerCase() === 'p'
-      && !event.ctrlKey && !event.metaKey) {
-      event.preventDefault()
-      event.stopPropagation()
-      namespaceTree()
-      return
-    }
-    const handled = controller.key(event.key, { control: event.ctrlKey || event.metaKey, shift: event.shiftKey })
-    if (!handled) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (controller.current.search.active) topBar?.focusSearch()
-  }
-  canvas.addEventListener('pointerdown', onPointerDown)
-  canvas.addEventListener('pointermove', onPointerMove)
-  canvas.addEventListener('pointerup', onPointerUp)
-  canvas.addEventListener('pointerleave', onPointerLeave)
-  canvas.addEventListener('dblclick', onDoubleClick)
-  canvas.addEventListener('wheel', onWheel, { passive: false })
-  host.addEventListener('keydown', onKeyDown)
+  const disposeInput = bindPanelInput({
+    panelElement, host, canvas, controller, overlays,
+    topBar: () => topBar, focusCanvas, namespaceTree,
+  })
   void loadSarasa().then(() => controller.repaint())
   await controller.open(options.sessionId)
   return () => {
@@ -448,20 +534,12 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
     overlays?.dispose()
     overlays = null
     options.onOverlays?.(null)
-    if (panelElement !== host) panelElement.removeEventListener('keydown', onPanelKey)
     disposeQualityMenu()
     actionBar?.dispose()
     actionBar = null
     disposeSections()
     unsubscribeText()
-    unsubscribe()
-    canvas.removeEventListener('pointerdown', onPointerDown)
-    canvas.removeEventListener('pointermove', onPointerMove)
-    canvas.removeEventListener('pointerup', onPointerUp)
-    canvas.removeEventListener('pointerleave', onPointerLeave)
-    canvas.removeEventListener('dblclick', onDoubleClick)
-    canvas.removeEventListener('wheel', onWheel)
-    host.removeEventListener('keydown', onKeyDown)
+    disposeInput()
     controller.detach()
     host.replaceChildren()
   }
