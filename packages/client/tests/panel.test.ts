@@ -396,6 +396,11 @@ describe('session-bound panel stream', () => {
       { id: ':beta.price', name: 'price', ns: 'beta.price', label: 'price · beta' },
     ] })
     await settle(() => h.controller.current.search.results.length === 2, 'the results')
+    // Pressing Enter immediately before ArrowDown locates the first match without requiring manual selection
+    expect(h.controller.current.search.selection).toBe(-1)
+    h.controller.key('Enter')
+    await settle(() => h.actions.some(entry => entry.action.action === 'locate'), 'locate first match on Enter')
+    expect(h.actions.at(-1)!.action).toEqual({ action: 'locate', id: ':alpha.deep.price' })
     expect(h.controller.key('p')).toBe(true)
     h.controller.wheel(400, 300, 1, { control: true })
     h.controller.pointerDown(400, 300)

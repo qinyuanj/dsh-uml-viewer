@@ -78,3 +78,26 @@ it('reopens waiting for a state saved by a resident without a loaded fingerprint
     await rm(home, { recursive: true, force: true })
   }
 })
+
+it('isolates session IDs that differ only by separator or ASCII case', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'uml state collision '))
+  try {
+    const base: SessionState = {
+      schema: 'dsh-uml-viewer/session-state', version: 1, diagram: null,
+      context: null, focus: [], proposalId: null, openLayer: null, declutter: null,
+      camera: { x: 0, y: 0, zoom: 1 }, selected: null, detail: null,
+    }
+    const states = new SessionStates(home)
+    await states.write('team/alpha', { ...base, camera: { x: 1, y: 0, zoom: 1 } })
+    await states.write('team_alpha', { ...base, camera: { x: 2, y: 0, zoom: 1 } })
+    await states.write('Session-Case', { ...base, camera: { x: 3, y: 0, zoom: 1 } })
+    await states.write('session-case', { ...base, camera: { x: 4, y: 0, zoom: 1 } })
+
+    expect((await states.read('team/alpha'))?.camera.x).toBe(1)
+    expect((await states.read('team_alpha'))?.camera.x).toBe(2)
+    expect((await states.read('Session-Case'))?.camera.x).toBe(3)
+    expect((await states.read('session-case'))?.camera.x).toBe(4)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

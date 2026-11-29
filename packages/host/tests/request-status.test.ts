@@ -54,3 +54,34 @@ it('dismisses a finished entry for every listener of its session, and nothing el
   expect(statuses.list('s').map(item => item.id)).toEqual(['b'])
   expect(statuses.list('t').map(item => item.id)).toEqual(['a'])
 })
+
+it('does not let unkeyed calls hijack grant-keyed omit or new-proposal heads', () => {
+  const statuses = new RequestStatuses()
+  statuses.record('s', { id: 'g1', op: 'omit', target: { id: ':api', kind: 'class' }, state: 'queued', reason: null, exitCode: null }, 'p1')
+  statuses.record('s', { id: 'q1', op: 'refresh-crap', target: { id: ':core', kind: 'component' }, state: 'queued', reason: null, exitCode: null }, 'p2')
+  expect(statuses.begin('s')?.id).toBe('q1')
+  expect(statuses.list('s').map(item => `${item.id}:${item.state}`)).toEqual(['g1:queued', 'q1:running'])
+  expect(statuses.begin('s', 'g1')?.id).toBe('g1')
+  expect(statuses.end('s', { state: 'done' }, 'g1')?.state).toBe('done')
+})
+
+it('keeps a second queued request intact when turnEnded fires after the first request completed in that turn', () => {
+  const statuses = new RequestStatuses()
+  statuses.record('s', entry('first', 'queued'), 'p-first')
+  statuses.record('s', entry('second', 'queued'), 'p-second')
+  statuses.turnStarted('s')
+  statuses.claim('s', 'p-first')
+  statuses.begin('s', 'first')
+  statuses.end('s', { state: 'done' }, 'first')
+  statuses.turnEnded('s')
+  expect(statuses.list('s').map(item => `${item.id}:${item.state}`)).toEqual(['first:done', 'second:queued'])
+
+  // Also when user/message rpcId was absent, completing a request during the turn protects the next queued request
+  statuses.record('s2', entry('r1', 'queued'))
+  statuses.record('s2', entry('r2', 'queued'))
+  statuses.turnStarted('s2')
+  statuses.begin('s2')
+  statuses.end('s2', { state: 'done' }, 'r1')
+  statuses.turnEnded('s2')
+  expect(statuses.list('s2').map(item => `${item.id}:${item.state}`)).toEqual(['r1:done', 'r2:queued'])
+})

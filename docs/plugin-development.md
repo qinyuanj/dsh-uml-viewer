@@ -513,7 +513,7 @@ The five `uml_*` tools register the host's keyed `tool.call.toolview` slot in
 conversation reads as its outcome instead of the raw JSON record. The quality
 tools show validity, the reason and the targets the call dispatched (`args.targets`
 names explicit files, `crapScope: "targets"` names a configured target scope,
-and only a whole-tree result says the whole business scope); `uml_ir` shows
+and only a whole-tree result says the whole measured scope); `uml_ir` shows
 success and its bounded output; `uml_display` shows the diagram it put on
 screen and 「在面板中查看」. Every word comes from
 the `panel` section of `locale/{en,zh}.json` and follows a DSH language switch,

@@ -73,18 +73,18 @@ describe('the quality results (#54)', () => {
     ])
   })
 
-  it('names the whole business scope only when that scope was dispatched', () => {
+  it('names the whole measured scope only when that scope was dispatched', () => {
     const dry = toolRow('uml_dry', result(quality({ operation: 'dry', tool: 'dryer' })), en, () => {})
-    expect(dry.details).toContainEqual({ label: 'Targets', value: 'the whole business scope' })
+    expect(dry.details).toContainEqual({ label: 'Targets', value: 'the whole measured scope' })
     const crap = toolRow('uml_crap', result(quality({ operation: 'crap', tool: 'crapper', crapScope: 'whole-tree' })), en, () => {})
-    expect(crap.details).toContainEqual({ label: 'Targets', value: 'the whole business scope' })
+    expect(crap.details).toContainEqual({ label: 'Targets', value: 'the whole measured scope' })
   })
 
-  it('does not claim the whole business scope for a configured target override (#54 F2)', () => {
+  it('does not claim the whole measured scope for a configured target override (#54 F2)', () => {
     const scoped = quality({ operation: 'crap', tool: 'crapper', crapScope: 'targets' })
     const row = toolRow('uml_crap', result(scoped), en, () => {})
     expect(row.details).toContainEqual({ label: 'Targets', value: 'the configured target scope' })
-    expect(row.details).not.toContainEqual({ label: 'Targets', value: 'the whole business scope' })
+    expect(row.details).not.toContainEqual({ label: 'Targets', value: 'the whole measured scope' })
     const named = toolRow('uml_crap', result(scoped, { targets: ['src/price.ts'] }), en, () => {})
     expect(named.details).toContainEqual({ label: 'Targets', value: 'src/price.ts' })
   })

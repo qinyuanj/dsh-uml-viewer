@@ -61,6 +61,7 @@ export function moreMenuEntries(controller: PanelController, text: PanelText): M
 export interface MoreMenuOptions {
   text?: PanelText
   entries: () => readonly MoreMenuEntry[]
+  onOpen?: () => void
   onDone?: () => void
 }
 
@@ -130,6 +131,7 @@ export function mountMoreMenu(host: HTMLElement, trigger: HTMLButtonElement, opt
     watchResize(false)
     if (!open) return
     open = false
+    doc.removeEventListener?.('pointerdown', dismiss, true)
     menu.hidden = true
     menu.removeAttribute('role')
     trigger.setAttribute('aria-expanded', 'false')
@@ -190,11 +192,13 @@ export function mountMoreMenu(host: HTMLElement, trigger: HTMLButtonElement, opt
       close()
       return
     }
+    options.onOpen?.()
     build()
     open = true
     menu.hidden = false
     place()
     watchResize(true)
+    doc.addEventListener?.('pointerdown', dismiss, true)
     menu.setAttribute('role', 'menu')
     trigger.setAttribute('aria-expanded', 'true')
     trigger.setAttribute('aria-controls', menuId)
@@ -203,8 +207,10 @@ export function mountMoreMenu(host: HTMLElement, trigger: HTMLButtonElement, opt
 
   const onTrigger = (): void => show()
   const dismiss = (event: Event): void => {
-    if (!open || event.target === trigger) return
-    if (event.target !== menu && !menu.contains?.(event.target as Node)) close()
+    if (!open) return
+    const target = event.target as Node | null
+    if (target === trigger || (target !== null && trigger.contains?.(target) === true)) return
+    if (target !== menu && (target === null || !menu.contains?.(target))) close()
   }
   const key = (event: KeyboardEvent): void => {
     if (!open || event.isComposing) return

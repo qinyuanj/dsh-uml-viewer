@@ -11,6 +11,7 @@ use crate::metrics;
 pub struct DisplayBoundary {
     root: PathBuf,
     loaded_digest: RefCell<Option<String>>,
+    preloaded: RefCell<Option<(String, String, Value)>>,
 }
 
 impl DisplayBoundary {
@@ -19,6 +20,20 @@ impl DisplayBoundary {
         DisplayBoundary {
             root: root.to_path_buf(),
             loaded_digest: RefCell::new(None),
+            preloaded: RefCell::new(None),
+        }
+    }
+
+    pub(crate) fn with_preloaded(
+        root: &Path,
+        canonical_path: String,
+        text: String,
+        doc: Value,
+    ) -> DisplayBoundary {
+        DisplayBoundary {
+            root: root.to_path_buf(),
+            loaded_digest: RefCell::new(None),
+            preloaded: RefCell::new(Some((canonical_path, text, doc))),
         }
     }
 }
@@ -68,8 +83,14 @@ impl MailBoundary for DisplayBoundary {
     }
 
     fn load(&self, path: &str) -> Option<ViewState> {
-        let text = std::fs::read_to_string(path).ok()?;
-        let doc = scene::ir::read_document(&text).ok()?;
+        let (text, doc) = match self.preloaded.borrow_mut().take() {
+            Some((cached_path, text, doc)) if cached_path == path => (text, doc),
+            _ => {
+                let text = std::fs::read_to_string(path).ok()?;
+                let doc = scene::ir::read_document(&text).ok()?;
+                (text, doc)
+            }
+        };
         let mtime = frame::watch::mtime(Path::new(path)).ok();
         let base = metrics::root(Path::new(path));
         let (snapshots, stamp) = metrics::snapshot(&base);

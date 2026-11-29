@@ -111,6 +111,8 @@ export function mountDryClusters(host: HTMLElement, options: DryClusterOptions =
           button.title = text.t('dry.class', { value: owner })
           button.setAttribute('aria-label', button.title)
           button.addEventListener('click', () => {
+            open = false
+            apply()
             options.locate?.(owner)
             options.onDone?.()
           })
@@ -169,6 +171,7 @@ export function mountDryClusters(host: HTMLElement, options: DryClusterOptions =
       open = true
       apply()
       options.onOpen?.()
+      closeButton.focus?.()
     },
     close,
     isOpen: () => open,

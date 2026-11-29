@@ -13,6 +13,7 @@ const READY_TIMEOUT_MS = 20_000
 const ACTION_TIMEOUT_MS = 20_000
 const STOP_TIMEOUT_MS = 3_000
 export const WITHDRAWAL_GRACE_MS = 30_000
+export const SAVE_DEBOUNCE_MS = 200
 
 export const PANEL_QUEUE_MAX_ITEMS = 64
 export const PANEL_QUEUE_MAX_BYTES = 8 * 1024 * 1024
@@ -21,7 +22,8 @@ const SYNTHETIC_EVENT_BYTES = 256
 
 const SOURCE_CONTEXT: DiscussionContext = { kind: 'real', edn: '{:context :real}' }
 const SAVED_ACTIONS = new Set(['open', 'viewport', 'camera', 'display', 'reload', 'drill-in', 'back',
-  'namespace-tree', 'select', 'locate', 'context', 'declutter'])
+  'namespace-tree', 'select', 'locate', 'context', 'declutter', 'open-card', 'close-card'])
+const DEBOUNCED_SAVE_ACTIONS = new Set(['viewport', 'camera'])
 export const STALE_CONTEXT_REASON = 'previous proposal no longer exists; showing source diagram'
 
 export interface RefreshOutcome {
@@ -114,6 +116,7 @@ export class ResidentConnection {
   latestFrame: SceneFrame | null = null
   latestState: SessionState | null = null
   latestContext: DiscussionContext | null = null
+  activeLanguage: string | null = null
   refs = 0
   panelRefs = 0
   closeRequested = false
@@ -317,10 +320,13 @@ export class ResidentPool {
   readonly transitions = new Map<string, Promise<unknown>>()
   disposed = false
   readonly graces = new Map<string, NodeJS.Timeout>()
+  readonly saves = new Map<string, NodeJS.Timeout>()
   readonly graceMs: number
+  readonly saveDebounceMs: number
 
-  constructor(graceMs = WITHDRAWAL_GRACE_MS) {
+  constructor(graceMs = WITHDRAWAL_GRACE_MS, saveDebounceMs = SAVE_DEBOUNCE_MS) {
     this.graceMs = graceMs
+    this.saveDebounceMs = saveDebounceMs
   }
 }
 
@@ -336,6 +342,8 @@ export async function saveView(states: SessionStates, connection: ResidentConnec
 export async function disposePool(states: SessionStates, pool: ResidentPool): Promise<void> {
   for (const timer of pool.graces.values()) clearTimeout(timer)
   pool.graces.clear()
+  for (const timer of pool.saves.values()) clearTimeout(timer)
+  pool.saves.clear()
   pool.disposed = true
   await Promise.allSettled([...pool.transitions.values()])
   pool.transitions.clear()
@@ -389,6 +397,7 @@ export class ResidentSessions {
       }
       if (panel) existing.panelRefs += 1
       existing.refs += 1
+      if (panel) await this.syncLanguage(existing, language)
       return existing
     }
     const inflight = this.pool.opening.get(id)
@@ -402,6 +411,7 @@ export class ResidentSessions {
         joined.panelRefs += 1
       }
       joined.refs += 1
+      if (panel) await this.syncLanguage(joined, language)
       return joined
     }
     const started = this.startFresh(agent, signal, panel, language)
@@ -479,6 +489,7 @@ export class ResidentSessions {
       if (opened.event === 'error') throw new Refusal(`uml-viewer resident could not open the project: ${opened.message}`)
       if (opened.event !== 'frame') throw new Error(`uml-viewer resident answered open with ${opened.event}`)
       connection.latestFrame = opened.frame
+      connection.activeLanguage = language
       return connection
     } catch (error) {
       await this.stop(connection)
@@ -516,6 +527,7 @@ export class ResidentSessions {
         }
         connection.end()
         this.clearGrace(connection.id)
+        this.clearSave(connection.id)
         if (this.pool.connections.get(connection.id) === connection) this.pool.connections.delete(connection.id)
       }, error => connection.fail(`uml-viewer resident failed: ${String(error)}`))
       try {
@@ -618,8 +630,19 @@ export class ResidentSessions {
       }
       return { event, note }
     } finally {
-      if (SAVED_ACTIONS.has(action.action)) await this.save(connection)
+      if (DEBOUNCED_SAVE_ACTIONS.has(action.action)) this.scheduleSave(connection)
+      else if (SAVED_ACTIONS.has(action.action)) await this.save(connection)
       await this.release(connection, 'borrowed')
+    }
+  }
+
+  private async syncLanguage(connection: ResidentConnection, language: string | null): Promise<void> {
+    if (language === null || connection.activeLanguage === language || connection.isSettled) return
+    connection.activeLanguage = language
+    try {
+      const event = await connection.request({ action: 'language', language }, ACTION_TIMEOUT_MS, { quietError: true })
+      if (event.event === 'frame') connection.latestFrame = event.frame
+    } catch {
     }
   }
 
@@ -640,7 +663,27 @@ export class ResidentSessions {
     }
   }
 
+  private clearSave(id: string): void {
+    const timer = this.pool.saves.get(id)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.pool.saves.delete(id)
+  }
+
+  private scheduleSave(connection: ResidentConnection): void {
+    if (connection.isSettled || this.pool.disposed) return
+    this.clearSave(connection.id)
+    const timer = setTimeout(() => {
+      this.pool.saves.delete(connection.id)
+      if (connection.isSettled || this.pool.disposed) return
+      void saveView(this.states, connection)
+    }, this.pool.saveDebounceMs)
+    timer.unref()
+    this.pool.saves.set(connection.id, timer)
+  }
+
   private save(connection: ResidentConnection): Promise<void> {
+    this.clearSave(connection.id)
     return saveView(this.states, connection)
   }
 

@@ -21,6 +21,8 @@ export class RequestStatuses {
   private readonly claimed = new Map<string, Set<string>>()
   private readonly turns = new Map<string, number>()
   private readonly admitted = new Map<string, Map<string, number>>()
+  private readonly activeTurns = new Set<string>()
+  private readonly settledInTurn = new Set<string>()
 
   list(sessionId: string): readonly RequestStatusEntry[] {
     return this.lists.get(sessionId) ?? []
@@ -63,6 +65,7 @@ export class RequestStatuses {
   end(sessionId: string, end: RequestEnd, id?: string): RequestStatusEntry | undefined {
     const entry = this.pending(sessionId, id)
     if (!entry) return undefined
+    if (this.activeTurns.has(sessionId)) this.settledInTurn.add(sessionId)
     return this.replace(sessionId, end.state === 'done'
       ? { ...entry, state: 'done' }
       : { ...entry, state: 'failed', reason: end.reason, exitCode: end.exitCode ?? null })
@@ -76,23 +79,36 @@ export class RequestStatuses {
 
   turnStarted(sessionId: string): void {
     this.claimed.delete(sessionId)
+    this.settledInTurn.delete(sessionId)
+    this.activeTurns.add(sessionId)
     this.turns.set(sessionId, (this.turns.get(sessionId) ?? 0) + 1)
   }
 
   turnEnded(sessionId: string): void {
     const claimed = this.claimed.get(sessionId)
+    const hadSettled = this.settledInTurn.has(sessionId)
     this.claimed.delete(sessionId)
+    this.settledInTurn.delete(sessionId)
+    this.activeTurns.delete(sessionId)
     const head = this.head(sessionId)
     const settled = new Set<string>()
+    let consumedPanelPrompt = false
     for (const promptId of claimed ?? []) {
       const id = this.prompts.get(sessionId)?.get(promptId)
-      if (id === undefined || settled.has(id)) continue
+      if (id === undefined) continue
+      consumedPanelPrompt = true
+      if (settled.has(id)) continue
       if (this.end(sessionId, { state: 'failed', reason: TURN_ENDED_REASON }, id)) settled.add(id)
     }
-    if (!head || settled.has(head.id)) return
-    const admitted = this.admitted.get(sessionId)?.get(head.id) ?? 0
-    if (admitted >= (this.turns.get(sessionId) ?? 0)) return
-    this.end(sessionId, { state: 'failed', reason: TURN_ENDED_REASON }, head.id)
+    if (!consumedPanelPrompt && !hadSettled && head && !settled.has(head.id)) {
+      const admitted = this.admitted.get(sessionId)?.get(head.id) ?? 0
+      if (admitted < (this.turns.get(sessionId) ?? 0)) {
+        this.end(sessionId, { state: 'failed', reason: TURN_ENDED_REASON }, head.id)
+      }
+    }
+    if (!this.lists.has(sessionId)) {
+      this.turns.delete(sessionId)
+    }
   }
 
   subscribe(sessionId: string, listener: Listener): () => void {
@@ -110,19 +126,26 @@ export class RequestStatuses {
     const index = current.findIndex(item => item.id === id && (item.state === 'done' || item.state === 'failed'))
     if (index < 0) return false
     const next = current.filter((_, at) => at !== index)
-    this.lists.set(sessionId, next)
-    const kept = new Set(next.map(item => item.id))
-    const prompts = this.prompts.get(sessionId)
-    if (prompts) for (const [prompt, entry] of prompts) if (!kept.has(entry)) prompts.delete(prompt)
-    const admitted = this.admitted.get(sessionId)
-    if (admitted) for (const entry of admitted.keys()) if (!kept.has(entry)) admitted.delete(entry)
+    if (next.length === 0) {
+      this.lists.delete(sessionId)
+      this.prompts.delete(sessionId)
+      this.admitted.delete(sessionId)
+      if (!this.activeTurns.has(sessionId)) this.turns.delete(sessionId)
+    } else {
+      this.lists.set(sessionId, next)
+      const kept = new Set(next.map(item => item.id))
+      const prompts = this.prompts.get(sessionId)
+      if (prompts) for (const [prompt, entry] of prompts) if (!kept.has(entry)) prompts.delete(prompt)
+      const admitted = this.admitted.get(sessionId)
+      if (admitted) for (const entry of admitted.keys()) if (!kept.has(entry)) admitted.delete(entry)
+    }
     for (const listener of this.listeners.get(sessionId) ?? []) listener(next)
     return true
   }
 
   private pending(sessionId: string, id?: string): RequestStatusEntry | undefined {
     return id === undefined
-      ? this.head(sessionId)
+      ? this.list(sessionId).find(item => unfinished(item) && item.op !== 'omit' && item.op !== 'new-proposal')
       : this.list(sessionId).find(item => item.id === id && unfinished(item))
   }
 

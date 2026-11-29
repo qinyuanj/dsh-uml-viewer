@@ -92,12 +92,17 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
   crumbs.className = 'dsh-uml-viewer-crumbs'
   const spacer = doc.createElement('span')
   spacer.className = 'dsh-uml-viewer-spacer'
+  let more: ReturnType<typeof mountMoreMenu> | null = null
   const switcher = mountContextSwitcher(doc, {
     text,
     actions: options.context ?? {
       choose: proposalId => { void controller.send({ action: 'context', proposalId }) },
       namespaceTree: () => { void controller.namespaceTree() },
       newProposal: () => { void controller.send({ action: 'new-proposal', name: defaultProposalName(new Date()) }) },
+    },
+    onOpen: () => {
+      more?.close()
+      if (controller.current.search.active) controller.closeSearch()
     },
     onDone: () => options.onDone?.(),
   })
@@ -123,9 +128,13 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
   bar.append(crumbs, spacer, switcher.element, searchButton, search, moreButton)
   host.appendChild(bar)
 
-  const more = mountMoreMenu(bar, moreButton, {
+  more = mountMoreMenu(bar, moreButton, {
     text,
     entries: () => [...moreMenuEntries(controller, text), ...(options.moreEntries?.() ?? [])],
+    onOpen: () => {
+      switcher.close()
+      if (controller.current.search.active) controller.closeSearch()
+    },
     onDone: () => options.onDone?.(),
   })
 
@@ -192,6 +201,7 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
       choice.addEventListener('click', () => {
         controller.moveSearch(index - controller.current.search.selection)
         controller.activateSearch()
+        controller.closeSearch()
         options.onDone?.()
       })
       row.appendChild(choice)
@@ -209,10 +219,19 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
     input.focus()
   }
   const openSearch = (): void => {
+    switcher.close()
+    more?.close()
     controller.openSearch()
     focusSearch()
   }
-  const onSearchButton = (): void => openSearch()
+  const onSearchButton = (): void => {
+    if (controller.current.search.active) {
+      controller.closeSearch()
+      options.onDone?.()
+    } else {
+      openSearch()
+    }
+  }
   const onSearchKey = (event: KeyboardEvent): void => {
     if (event.isComposing || event.keyCode === 229) return
     if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)
@@ -243,13 +262,14 @@ export function mountTopBar(host: HTMLElement, options: TopBarOptions): TopBar {
     render,
     openSearch,
     focusSearch,
-    owns: target => target === input || (target !== null && switcher.element.contains?.(target as Node) === true),
+    owns: target => target === input
+      || (target !== null && (search.contains?.(target as Node) === true || switcher.element.contains?.(target as Node) === true)),
     dispose() {
       unsubscribe()
       searchButton.removeEventListener('click', onSearchButton)
       input.removeEventListener('keydown', onSearchKey)
       input.removeEventListener('input', onSearchInput)
-      more.dispose()
+      more?.dispose()
       switcher.dispose()
       bar.remove()
     },

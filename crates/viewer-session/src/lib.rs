@@ -304,7 +304,27 @@ impl Session {
     /// `{:op :context …}`) through the shared scene command boundary.
     pub fn apply_command(&mut self, command: &Value) {
         let boundary = display::DisplayBoundary::new(&self.project_root);
-        let next = document::apply_mail(&self.state, command, &boundary);
+        self.apply_with_boundary(command, &boundary);
+    }
+
+    /// Apply a `:display` command whose IR bytes and document were already validated.
+    pub(crate) fn apply_preloaded_display(
+        &mut self,
+        command: &Value,
+        resolved: &Path,
+        text: String,
+        doc: Value,
+    ) {
+        let canonical = frame::project_files::canonical(resolved)
+            .to_string_lossy()
+            .into_owned();
+        let boundary =
+            display::DisplayBoundary::with_preloaded(&self.project_root, canonical, text, doc);
+        self.apply_with_boundary(command, &boundary);
+    }
+
+    fn apply_with_boundary(&mut self, command: &Value, boundary: &display::DisplayBoundary) {
+        let next = document::apply_mail(&self.state, command, boundary);
         let loaded = boundary.loaded_digest();
         if let Some(digest) = &loaded {
             self.loaded_digest = Some(digest.clone());

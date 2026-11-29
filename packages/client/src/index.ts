@@ -251,7 +251,6 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
     api,
     language: () => text.language,
     owner: () => (lastOwner = { pageId: pageId(host.ownerDocument), holderId: crypto.randomUUID() }),
-    paint: (frame, target) => paintFrame(frame, target),
     onStatus: renderStatus,
   })
   const switcherActions: SwitcherActions = {

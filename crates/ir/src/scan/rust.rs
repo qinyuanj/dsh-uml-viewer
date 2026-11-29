@@ -398,7 +398,7 @@ pub fn read_module(source: &[u8]) -> Value {
                 && i > mod_end
             {
                 mod_end = i + find_subslice(rest, b";").unwrap_or(rest.len() - 1);
-                if !in_hole(&holes, i) && capture != b"tests" {
+                if !in_hole(&holes, i) && capture != b"tests" && !capture.ends_with(b"_tests") {
                     mods.push(capture.to_vec());
                 }
             }
@@ -1792,5 +1792,19 @@ mod tests {
             ),
         ];
         assert_eq!(vec![":main -> :foo.y", ":main -> :bar.z"], edges(&files));
+    }
+
+    #[test]
+    fn skips_split_unit_test_modules_while_keeping_regular_modules() {
+        let files = [
+            file(
+                "/p/src/lib.rs",
+                "mod core;\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod core_tests;\n",
+            ),
+            file("/p/src/core.rs", "pub fn run() {}\n"),
+            file("/p/src/tests.rs", "pub fn helper() {}\n"),
+            file("/p/src/core_tests.rs", "pub fn check() {}\n"),
+        ];
+        assert_eq!(vec![":app -> :core"], edges(&files));
     }
 }

@@ -174,7 +174,7 @@ test('quality tool results show validity, reason and targets, in the DSH languag
   }
 })
 
-test('a configured target CRAP scope is not described as the whole business scope (#54 F2)', async ({ browser }) => {
+test('a configured target CRAP scope is not described as the whole measured scope (#54 F2)', async ({ browser }) => {
   const lane = await launchViewerLane(browser, {
     prepareProjects: projects => qualityFixture(projects, 'targets'),
     reply: scopedQualityCompanion(),
@@ -185,7 +185,7 @@ test('a configured target CRAP scope is not described as the whole business scop
     await expect(deep.page.getByText('Checked the configured CRAP target scope.', { exact: true }).last()).toBeVisible()
     const turn = await expandSteps(deep.page, 'Checked the configured CRAP target scope.')
     await expect(turn.getByText('the configured target scope', { exact: true })).toBeVisible()
-    await expect(turn.getByText('the whole business scope', { exact: true })).toHaveCount(0)
+    await expect(turn.getByText('the whole measured scope', { exact: true })).toHaveCount(0)
     expect(deep.problems).toEqual([])
   } finally {
     await lane.close()

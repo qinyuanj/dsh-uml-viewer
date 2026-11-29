@@ -51,6 +51,7 @@ describe('duplicate structure cluster list (#91)', () => {
     const button = root.descendants().find(element => element.tagName === 'button' && element.className !== 'dsh-uml-dry-close')!
     button.fire('click')
     expect(locate).toHaveBeenCalledWith(':scene.a')
+    expect(list.isOpen()).toBe(false)
   })
 
   it('keeps the count of unmatched candidates even when there is no cluster', () => {
