@@ -11,6 +11,7 @@ pub(crate) enum Normalized {
 }
 
 impl Normalized {
+    #[cfg(test)]
     pub(crate) fn printed(&self) -> String {
         match self {
             Self::Keyword(s) => format!(":{s}"),
@@ -27,11 +28,40 @@ impl Normalized {
     }
 
     pub(crate) fn collect(&self, found: &mut HashSet<String>) -> usize {
-        found.insert(self.printed());
-        1 + match self {
-            Self::Vector(items) => items.iter().map(|item| item.collect(found)).sum(),
-            _ => 0,
+        let mut buf = String::new();
+        self.write_and_collect(&mut buf, found)
+    }
+
+    fn write_and_collect(&self, buf: &mut String, found: &mut HashSet<String>) -> usize {
+        let start = buf.len();
+        let count = match self {
+            Self::Keyword(s) => {
+                buf.push(':');
+                buf.push_str(s);
+                1
+            }
+            Self::Name(s) => {
+                buf.push_str(&string(s));
+                1
+            }
+            Self::Vector(items) => {
+                buf.push('[');
+                let mut total = 1;
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        buf.push(' ');
+                    }
+                    total += item.write_and_collect(buf, found);
+                }
+                buf.push(']');
+                total
+            }
+        };
+        let printed = &buf[start..];
+        if !found.contains(printed) {
+            found.insert(printed.to_owned());
         }
+        count
     }
 }
 
