@@ -56,26 +56,68 @@ pub fn sort_entries(entries: &mut [Entry]) {
     });
 }
 
+fn analyze_one(
+    file: &Path,
+    root: &Path,
+    bundle: Option<&CoverageBundle>,
+) -> std::io::Result<Vec<Entry>> {
+    let Some(language) = quality_core::language::language_of(file) else {
+        return Ok(Vec::new());
+    };
+    let source = quality_core::grammar::read_source(file)?;
+    let relative = quality_core::paths::relative_posix(file, root)
+        .unwrap_or_else(|| quality_core::paths::posix(file));
+    let mut entries = Vec::new();
+    for function in quality_core::functions::functions_in_file(language, &source, &relative, root)?
+    {
+        let coverage = bundle.and_then(|bundle| bundle.percent_for(&function));
+        entries.push(make_entry(&function, coverage));
+    }
+    Ok(entries)
+}
+
 pub fn analyze(
     files: &[PathBuf],
     root: &Path,
     bundle: Option<&CoverageBundle>,
 ) -> std::io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for file in files {
-        let Some(language) = quality_core::language::language_of(file) else {
-            continue;
-        };
-        let source = quality_core::grammar::read_source(file)?;
-        let relative = quality_core::paths::relative_posix(file, root)
-            .unwrap_or_else(|| quality_core::paths::posix(file));
-        for function in
-            quality_core::functions::functions_in_file(language, &source, &relative, root)?
-        {
-            let coverage = bundle.and_then(|bundle| bundle.percent_for(&function));
-            entries.push(make_entry(&function, coverage));
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(files.len());
+    let mut entries = if workers <= 1 {
+        let mut out = Vec::new();
+        for file in files {
+            out.extend(analyze_one(file, root, bundle)?);
         }
-    }
+        out
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<Option<std::io::Result<Vec<Entry>>>>> = (0..files.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= files.len() {
+                        break;
+                    }
+                    let outcome = analyze_one(&files[idx], root, bundle);
+                    *slots[idx].lock().expect("analyze slot mutex") = Some(outcome);
+                });
+            }
+        });
+        let mut out = Vec::new();
+        for slot in slots {
+            out.extend(
+                slot.into_inner()
+                    .expect("analyze slot mutex")
+                    .expect("every file analyzed")?,
+            );
+        }
+        out
+    };
     sort_entries(&mut entries);
     Ok(entries)
 }
