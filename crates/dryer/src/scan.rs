@@ -30,29 +30,82 @@ pub(crate) fn keep(entry: &Entry, min_lines: usize, min_nodes: usize) -> bool {
     entry.end_line + 1 - entry.start_line >= min_lines && entry.nodes >= min_nodes
 }
 
+fn scan_one(
+    path: &Path,
+    root: &Path,
+    min_lines: usize,
+    min_nodes: usize,
+) -> io::Result<(Vec<Entry>, Option<String>)> {
+    let Some(language) = discover::language_of(path) else {
+        return Ok((Vec::new(), None));
+    };
+    let source = read_source(path)?;
+    let file = relative_posix(path, root).expect("source inside project root");
+    let (found, warning) = entries_in_source(language, &source, &posix(path), &file);
+    let warning = warning.map(|warning| format!("{file}:{warning}"));
+    let kept: Vec<Entry> = found
+        .into_iter()
+        .filter(|entry| keep(entry, min_lines, min_nodes))
+        .collect();
+    let named = if kept.is_empty() && language != Language::Lua {
+        Vec::new()
+    } else {
+        names::named(kept, language, &source, &file, root)?
+    };
+    Ok((named, warning))
+}
+
 pub(crate) fn scan_files(
     files: &[PathBuf],
     root: &Path,
     min_lines: usize,
     min_nodes: usize,
 ) -> io::Result<(Vec<Entry>, Vec<String>)> {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(files.len());
+    if workers <= 1 {
+        let mut entries = Vec::new();
+        let mut warnings = Vec::new();
+        for path in files {
+            let (named, warning) = scan_one(path, root, min_lines, min_nodes)?;
+            if let Some(warning) = warning {
+                warnings.push(warning);
+            }
+            entries.extend(named);
+        }
+        return Ok((entries, warnings));
+    }
+
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<io::Result<(Vec<Entry>, Option<String>)>>>> =
+        (0..files.len()).map(|_| std::sync::Mutex::new(None)).collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= files.len() {
+                    break;
+                }
+                let outcome = scan_one(&files[index], root, min_lines, min_nodes);
+                *slots[index].lock().expect("scan slot mutex") = Some(outcome);
+            });
+        }
+    });
+
     let mut entries = Vec::new();
     let mut warnings = Vec::new();
-    for path in files {
-        let Some(language) = discover::language_of(path) else {
-            continue;
-        };
-        let source = read_source(path)?;
-        let file = relative_posix(path, root).expect("source inside project root");
-        let (found, warning) = entries_in_source(language, &source, &posix(path), &file);
-        if let Some(warning) = warning {
-            warnings.push(format!("{file}:{warning}"));
+    for slot in slots {
+        let outcome = slot
+            .into_inner()
+            .expect("scan slot mutex")
+            .expect("every file scanned")?;
+        if let Some(warning) = outcome.1 {
+            warnings.push(warning);
         }
-        let kept: Vec<Entry> = found
-            .into_iter()
-            .filter(|entry| keep(entry, min_lines, min_nodes))
-            .collect();
-        entries.extend(names::named(kept, language, &source, &file, root)?);
+        entries.extend(outcome.0);
     }
     Ok((entries, warnings))
 }

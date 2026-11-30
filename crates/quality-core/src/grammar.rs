@@ -90,14 +90,24 @@ pub fn child_of_kind<'t>(node: Node<'t>, kinds: &[&str]) -> Option<Node<'t>> {
 
 pub fn preorder(node: Node) -> Vec<Node> {
     let mut found = Vec::new();
-    let mut stack = vec![node];
-    while let Some(current) = stack.pop() {
-        found.push(current);
-        let mut kids = children(current);
-        kids.reverse();
-        stack.extend(kids);
+    let mut cursor = node.walk();
+    loop {
+        found.push(cursor.node());
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.node() == node {
+                return found;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return found;
+            }
+        }
     }
-    found
 }
 
 pub fn first_of_kind<'t>(node: Node<'t>, kind: &str) -> Option<Node<'t>> {
