@@ -6,14 +6,18 @@ use crate::{
 };
 use quality_core::process::{self, Ended, Program};
 use std::{
-    collections::BTreeMap,
-    ffi::OsString,
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, OnceLock},
+    sync::{Condvar, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
+
+const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 const HIDDEN: &[&str] = &[
     ".git",
@@ -115,13 +119,53 @@ impl Slot {
     }
 
     fn copy(&self, root: &Path, command: &str, mutation: Option<(&Path, &str)>) -> io::Result<()> {
-        for entry in fs::read_dir(&self.directory)? {
-            scratch::remove_patiently(&entry?.path())?;
-        }
-        scratch::private_directory(&self.beside())?;
+        let exclusions = Exclusions::project(root, command);
         let project = self.project();
-        scratch::private_directory(&project)?;
-        copy_tree(root, &project, &Exclusions::project(root, command))?;
+        let mut beside_kept = false;
+        let mut project_reused = false;
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            let keep = !beside_kept
+                && entry.file_name().eq_ignore_ascii_case("beside")
+                && matches!(entry_kind(&entry), Ok(EntryKind::Dir));
+            if keep {
+                beside_kept = true;
+            } else {
+                scratch::remove_patiently(&entry.path())?;
+            }
+        }
+        if beside_kept {
+            let mut to_remove = Vec::new();
+            for entry in fs::read_dir(self.beside())? {
+                let entry = entry?;
+                let keep = !project_reused
+                    && entry
+                        .file_name()
+                        .eq_ignore_ascii_case(Entry::Project.name())
+                    && matches!(entry_kind(&entry), Ok(EntryKind::Dir));
+                if keep {
+                    project_reused = true;
+                } else {
+                    to_remove.push(entry.path());
+                }
+            }
+            for path in to_remove {
+                scratch::remove_patiently(&path)?;
+            }
+        } else {
+            scratch::private_directory(&self.beside())?;
+        }
+        if project_reused {
+            let force_restore = self
+                .build
+                .as_ref()
+                .and_then(|build| build.previous())
+                .map(|relative| project.join(relative));
+            sync_tree(root, &project, &exclusions, force_restore.as_deref())?;
+        } else {
+            scratch::private_directory(&project)?;
+            copy_tree_with_mode(root, &project, &exclusions, true)?;
+        }
         for outside in outside(root) {
             self.place(&outside)?;
         }
@@ -315,7 +359,7 @@ fn cannot_place(target: &str, error: io::Error) -> io::Error {
 }
 
 pub(crate) struct Exclusions {
-    hidden: Vec<PathBuf>,
+    hidden: HashSet<PathBuf>,
     dependencies: bool,
 }
 
@@ -334,9 +378,13 @@ impl Exclusions {
 
     fn none() -> Self {
         Self {
-            hidden: Vec::new(),
+            hidden: HashSet::new(),
             dependencies: true,
         }
+    }
+
+    fn is_excluded(&self, path: &Path, is_real_dir: bool) -> bool {
+        self.hidden.contains(path) || (self.dependencies && is_real_dir && is_dependency(path))
     }
 }
 
@@ -354,61 +402,386 @@ fn runs_javascript(command: &str) -> bool {
     .any(|tool| command.contains(tool))
 }
 
-pub(crate) fn copy_tree(
+enum EntryKind {
+    Link,
+    Dir,
+    File(fs::Metadata),
+    Other,
+}
+
+fn entry_kind(entry: &fs::DirEntry) -> io::Result<EntryKind> {
+    use std::os::windows::fs::MetadataExt;
+    let file_type = entry.file_type()?;
+    if file_type.is_symlink() {
+        return Ok(EntryKind::Link);
+    }
+    let metadata = entry.metadata()?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(EntryKind::Link);
+    }
+    if metadata.is_dir() {
+        Ok(EntryKind::Dir)
+    } else if metadata.is_file() {
+        Ok(EntryKind::File(metadata))
+    } else {
+        Ok(EntryKind::Other)
+    }
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+fn clear_file_attribute(path: &Path, flag: u32) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileAttributesW(name: *const u16) -> u32;
+        fn SetFileAttributesW(name: *const u16, attributes: u32) -> i32;
+    }
+    let wide = wide_path(path);
+    let current = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if current != u32::MAX && current & flag != 0 {
+        let updated = current & !flag;
+        unsafe { SetFileAttributesW(wide.as_ptr(), if updated == 0 { 0x80 } else { updated }) };
+    }
+}
+
+fn copy_file(source: &Path, target: &Path, clear_archive: bool) -> io::Result<()> {
+    fs::copy(source, target)?;
+    if clear_archive {
+        clear_file_attribute(target, FILE_ATTRIBUTE_ARCHIVE);
+    }
+    Ok(())
+}
+
+fn copy_link(path: &Path, target: &Path, clear_archive: bool) -> io::Result<()> {
+    match fs::metadata(path) {
+        Ok(resolved) if resolved.is_dir() => Err(io::Error::other(format!(
+            "Copy isolation cannot freeze linked directory: {}",
+            path.display()
+        ))),
+        Ok(resolved) if resolved.is_file() => {
+            let source = fs::canonicalize(path).map_err(|_| {
+                io::Error::other(format!(
+                    "Copy isolation cannot freeze unresolved link: {}",
+                    path.display()
+                ))
+            })?;
+            copy_file(&source, target, clear_archive)
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(io::Error::other(format!(
+            "Copy isolation cannot freeze unresolved link: {}",
+            path.display()
+        ))),
+    }
+}
+
+enum TreeTask {
+    Copy(PathBuf, PathBuf),
+    Sync(PathBuf, PathBuf),
+}
+
+struct TaskQueue {
+    tasks: VecDeque<TreeTask>,
+    active: usize,
+    error: Option<io::Error>,
+}
+
+fn run_tree_tasks(
+    initial: TreeTask,
+    exclusions: &Exclusions,
+    clear_archive: bool,
+    force_restore: Option<&Path>,
+) -> io::Result<()> {
+    let mut seed = Vec::new();
+    process_tree_task(initial, exclusions, clear_archive, force_restore, &mut seed)?;
+    if seed.is_empty() {
+        return Ok(());
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(6);
+    if workers < 2 || seed.len() < 2 {
+        let mut pending: VecDeque<TreeTask> = seed.into();
+        while let Some(task) = pending.pop_front() {
+            let mut next = Vec::new();
+            process_tree_task(task, exclusions, clear_archive, force_restore, &mut next)?;
+            pending.extend(next);
+        }
+        return Ok(());
+    }
+    let queue = Mutex::new(TaskQueue {
+        tasks: seed.into(),
+        active: 0,
+        error: None,
+    });
+    let ready = Condvar::new();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let queue = &queue;
+            let ready = &ready;
+            scope.spawn(move || {
+                loop {
+                    let task = {
+                        let mut guard = queue
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        loop {
+                            if guard.error.is_some() {
+                                return;
+                            }
+                            if let Some(task) = guard.tasks.pop_front() {
+                                guard.active += 1;
+                                break task;
+                            }
+                            if guard.active == 0 {
+                                ready.notify_all();
+                                return;
+                            }
+                            guard = ready
+                                .wait(guard)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        }
+                    };
+                    let mut next = Vec::new();
+                    let result = process_tree_task(
+                        task,
+                        exclusions,
+                        clear_archive,
+                        force_restore,
+                        &mut next,
+                    );
+                    let mut guard = queue
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.active -= 1;
+                    match result {
+                        Ok(()) => {
+                            if guard.error.is_none() {
+                                guard.tasks.extend(next);
+                            }
+                        }
+                        Err(error) => {
+                            if guard.error.is_none() {
+                                guard.error = Some(error);
+                            }
+                        }
+                    }
+                    ready.notify_all();
+                }
+            });
+        }
+    });
+    match queue
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .error
+    {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn process_tree_task(
+    task: TreeTask,
+    exclusions: &Exclusions,
+    clear_archive: bool,
+    force_restore: Option<&Path>,
+    next: &mut Vec<TreeTask>,
+) -> io::Result<()> {
+    match task {
+        TreeTask::Copy(source, destination) => {
+            copy_dir_entries(&source, &destination, exclusions, clear_archive, next)
+        }
+        TreeTask::Sync(source, destination) => {
+            sync_dir_entries(&source, &destination, exclusions, force_restore, next)
+        }
+    }
+}
+
+fn copy_dir_entries(
     source: &Path,
     destination: &Path,
     exclusions: &Exclusions,
+    clear_archive: bool,
+    next: &mut Vec<TreeTask>,
 ) -> io::Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let path = entry.path();
         let target = destination.join(entry.file_name());
-        let metadata = fs::symlink_metadata(&path)?;
-        if exclusions.hidden.contains(&path)
-            || (exclusions.dependencies && is_dependency(&path) && metadata.is_dir())
-        {
+        let kind = entry_kind(&entry)?;
+        let is_real_dir = matches!(kind, EntryKind::Dir);
+        if exclusions.is_excluded(&path, is_real_dir) {
             fs::create_dir(&target)?;
             continue;
         }
-        if is_link(&metadata) {
-            match fs::metadata(&path) {
-                Ok(resolved) if resolved.is_dir() => {
-                    return Err(io::Error::other(format!(
-                        "Copy isolation cannot freeze linked directory: {}",
-                        path.display()
-                    )));
-                }
-                Ok(resolved) if resolved.is_file() => {
-                    let source = fs::canonicalize(&path).map_err(|_| {
-                        io::Error::other(format!(
-                            "Copy isolation cannot freeze unresolved link: {}",
-                            path.display()
-                        ))
-                    })?;
-                    fs::copy(source, target)?;
-                }
-                Ok(_) => continue,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    return Err(io::Error::other(format!(
-                        "Copy isolation cannot freeze unresolved link: {}",
-                        path.display()
-                    )));
-                }
+        match kind {
+            EntryKind::Link => copy_link(&path, &target, clear_archive)?,
+            EntryKind::Dir => {
+                fs::create_dir(&target)?;
+                next.push(TreeTask::Copy(path, target));
             }
-        } else if metadata.is_dir() {
-            fs::create_dir(&target)?;
-            copy_tree(&path, &target, exclusions)?;
-        } else if metadata.is_file() {
-            fs::copy(&path, &target)?;
+            EntryKind::File(_) => copy_file(&path, &target, clear_archive)?,
+            EntryKind::Other => {}
         }
     }
     Ok(())
 }
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+fn fold_name(name: &OsStr) -> OsString {
+    match name.to_str() {
+        Some(text) => OsString::from(text.to_lowercase()),
+        None => name.to_os_string(),
+    }
+}
+
+fn ensure_empty_dir(path: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(path)? {
+        scratch::force_remove(&entry?.path())?;
+    }
+    Ok(())
+}
+
+fn sync_dir_entries(
+    source: &Path,
+    destination: &Path,
+    exclusions: &Exclusions,
+    force_restore: Option<&Path>,
+    next: &mut Vec<TreeTask>,
+) -> io::Result<()> {
     use std::os::windows::fs::MetadataExt;
-    metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0
+    let mut existing: HashMap<OsString, (OsString, PathBuf, EntryKind)> = HashMap::new();
+    for entry in fs::read_dir(destination)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let key = fold_name(&name);
+        let kind = entry_kind(&entry)?;
+        existing.insert(key, (name, entry.path(), kind));
+    }
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = entry.path();
+        let target = destination.join(&name);
+        let kind = entry_kind(&entry)?;
+        let is_real_dir = matches!(kind, EntryKind::Dir);
+        let matched = match existing.remove(&fold_name(&name)) {
+            Some((dst_name, dst_path, dst_kind)) if dst_name == name => Some((dst_path, dst_kind)),
+            Some((_, dst_path, _)) => {
+                scratch::force_remove(&dst_path)?;
+                None
+            }
+            None => None,
+        };
+        if exclusions.is_excluded(&path, is_real_dir) {
+            match matched {
+                Some((dst_path, EntryKind::Dir)) => ensure_empty_dir(&dst_path)?,
+                Some((dst_path, _)) => {
+                    scratch::force_remove(&dst_path)?;
+                    fs::create_dir(&target)?;
+                }
+                None => fs::create_dir(&target)?,
+            }
+            continue;
+        }
+        match kind {
+            EntryKind::Link => {
+                if let Some((dst_path, _)) = matched {
+                    scratch::force_remove(&dst_path)?;
+                }
+                copy_link(&path, &target, true)?;
+            }
+            EntryKind::Dir => match matched {
+                Some((_, EntryKind::Dir)) => next.push(TreeTask::Sync(path, target)),
+                Some((dst_path, _)) => {
+                    scratch::force_remove(&dst_path)?;
+                    fs::create_dir(&target)?;
+                    next.push(TreeTask::Copy(path, target));
+                }
+                None => {
+                    fs::create_dir(&target)?;
+                    next.push(TreeTask::Copy(path, target));
+                }
+            },
+            EntryKind::File(src_meta) => match matched {
+                Some((dst_path, EntryKind::File(dst_meta))) => {
+                    let untouched = force_restore.is_none_or(|forced| forced != target)
+                        && dst_meta.len() == src_meta.len()
+                        && (dst_meta.file_attributes() & FILE_ATTRIBUTE_ARCHIVE == 0)
+                        && src_meta
+                            .modified()
+                            .ok()
+                            .zip(dst_meta.modified().ok())
+                            .is_some_and(|(a, b)| a == b);
+                    if !untouched {
+                        if dst_meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0 {
+                            clear_file_attribute(&dst_path, FILE_ATTRIBUTE_READONLY);
+                        }
+                        copy_file(&path, &target, true)?;
+                    }
+                }
+                Some((dst_path, _)) => {
+                    scratch::force_remove(&dst_path)?;
+                    copy_file(&path, &target, true)?;
+                }
+                None => copy_file(&path, &target, true)?,
+            },
+            EntryKind::Other => {
+                if let Some((dst_path, _)) = matched {
+                    scratch::force_remove(&dst_path)?;
+                }
+            }
+        }
+    }
+    for (_, (_, dst_path, dst_kind)) in existing {
+        if let EntryKind::File(meta) = dst_kind
+            && meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0
+        {
+            clear_file_attribute(&dst_path, FILE_ATTRIBUTE_READONLY);
+        }
+        scratch::force_remove(&dst_path)?;
+    }
+    Ok(())
+}
+
+fn copy_tree_with_mode(
+    source: &Path,
+    destination: &Path,
+    exclusions: &Exclusions,
+    clear_archive: bool,
+) -> io::Result<()> {
+    run_tree_tasks(
+        TreeTask::Copy(source.to_path_buf(), destination.to_path_buf()),
+        exclusions,
+        clear_archive,
+        None,
+    )
+}
+
+fn sync_tree(
+    source: &Path,
+    destination: &Path,
+    exclusions: &Exclusions,
+    force_restore: Option<&Path>,
+) -> io::Result<()> {
+    run_tree_tasks(
+        TreeTask::Sync(source.to_path_buf(), destination.to_path_buf()),
+        exclusions,
+        true,
+        force_restore,
+    )
+}
+
+pub(crate) fn copy_tree(
+    source: &Path,
+    destination: &Path,
+    exclusions: &Exclusions,
+) -> io::Result<()> {
+    copy_tree_with_mode(source, destination, exclusions, false)
 }
 
 pub fn hidden_paths(root: &Path) -> Vec<PathBuf> {
