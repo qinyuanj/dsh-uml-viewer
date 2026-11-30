@@ -264,8 +264,17 @@ pub fn cover(root: &Path, files: &[PathBuf]) -> bool {
         eprintln!("No package.json; skipping TypeScript coverage.");
         return false;
     }
-    packages
-        .iter()
-        .map(|package| cover_package(root, package, files))
-        .fold(true, |all, result| all & result)
+    if packages.len() == 1 {
+        return cover_package(root, &packages[0], files);
+    }
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = packages
+            .iter()
+            .map(|package| scope.spawn(move || cover_package(root, package, files)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap_or(false))
+            .fold(true, |all, result| all & result)
+    })
 }
