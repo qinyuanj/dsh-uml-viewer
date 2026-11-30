@@ -1057,7 +1057,9 @@ pub fn prepare(
     files: &[PathBuf],
     timings: &mut Timings,
 ) -> Result<Vec<Prepared>, i32> {
+    let scan_only = options.flag("--scan");
     let scope = options.test_input_scope();
+    let mut digest_cache: BTreeMap<String, Result<String, String>> = BTreeMap::new();
     let mut prepared = Vec::new();
     for file in files {
         let raw = fs::read(file).map_err(|error| {
@@ -1074,19 +1076,24 @@ pub fn prepare(
             1
         })?;
         let history = metrics::load_history(root, &key);
-        let (command, directory) = plan(root, options, file);
-        let (test_input, test_input_scope) = match metrics::test_input_digest_with(
-            root,
-            &format!("{} @ {}", command.display(), directory.display()),
-            &scope,
-        ) {
-            Ok(digest) => (Some(digest), Some(scope.clone())),
-            Err(error) => {
-                eprintln!(
-                    "Cannot hash test inputs for {} (survived reuse disabled): {error}",
-                    file.display()
-                );
-                (None, None)
+        let (test_input, test_input_scope) = if scan_only {
+            (None, None)
+        } else {
+            let (command, directory) = plan(root, options, file);
+            let digest_key = format!("{} @ {}", command.display(), directory.display());
+            let cached = digest_cache.entry(digest_key.clone()).or_insert_with(|| {
+                metrics::test_input_digest_with(root, &digest_key, &scope)
+                    .map_err(|error| error.to_string())
+            });
+            match cached {
+                Ok(digest) => (Some(digest.clone()), Some(scope.clone())),
+                Err(error) => {
+                    eprintln!(
+                        "Cannot hash test inputs for {} (survived reuse disabled): {error}",
+                        file.display()
+                    );
+                    (None, None)
+                }
             }
         };
         let covered = sites
