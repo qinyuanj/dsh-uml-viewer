@@ -39,9 +39,6 @@ pub fn resolve(path: &Path) -> PathBuf {
 }
 
 fn plain(path: PathBuf) -> PathBuf {
-    if !cfg!(windows) {
-        return path;
-    }
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));
@@ -53,12 +50,7 @@ fn plain(path: PathBuf) -> PathBuf {
 }
 
 pub fn posix(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if cfg!(windows) {
-        text.replace('\\', "/")
-    } else {
-        text.into_owned()
-    }
+    path.to_string_lossy().replace('\\', "/")
 }
 
 pub fn relative_posix(path: &Path, root: &Path) -> Option<String> {
@@ -79,17 +71,11 @@ pub fn shown(path: &Path, root: &Path) -> String {
 }
 
 pub fn normcase(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if cfg!(windows) {
-        text.replace('/', "\\").to_lowercase()
-    } else {
-        text.into_owned()
-    }
+    path.to_string_lossy().replace('/', "\\").to_lowercase()
 }
 
 pub fn home() -> PathBuf {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
+    std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }

@@ -1,26 +1,22 @@
 use quality_core::language::{Language, language_of};
 use std::{ffi::OsString, path::Path, process::ExitCode};
-#[cfg(windows)]
+
 mod build_cache;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod build_cache_tests;
-#[cfg(any(windows, target_os = "linux"))]
 mod child_env;
-#[cfg(all(test, any(windows, target_os = "linux")))]
+#[cfg(test)]
 mod child_env_tests;
 mod cli;
 #[cfg(test)]
 mod cli_tests;
 mod clojure;
-#[cfg(windows)]
 mod copies;
 mod engine;
 mod golang;
 mod interrupts;
-mod isolation;
 mod java;
 pub mod lua;
-#[cfg(windows)]
 mod lua_worker;
 mod metrics;
 mod operators;
@@ -46,6 +42,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
             .to_rfc3339_opts(quality_core::chrono::SecondsFormat::Secs, false)
     })
 }
+
 pub fn run_with_clock(args: &[OsString], clock: impl Fn() -> String + Sync) -> ExitCode {
     let args: Vec<String> = args
         .iter()
@@ -68,22 +65,11 @@ pub fn run_with_clock(args: &[OsString], clock: impl Fn() -> String + Sync) -> E
         eprint!("{error}\n\n{HELP}");
         return ExitCode::from(1);
     }
-    if let Some(refusal) = platform_refusal(std::env::consts::OS) {
-        eprintln!("{refusal}");
-        return ExitCode::from(1);
-    }
-    if let Some(warning) = quality_core::platform::warning(
-        quality_core::platform::Host::current(),
-        &options.scope.project_root(),
-    ) {
-        eprintln!("{warning}");
-    }
     if let Err(error) = scratch::sweep(&root) {
         eprintln!("Cannot sweep abandoned mutation scratch: {error}");
     }
     let _armed = interrupts::Armed::new();
-    println!("Isolation: {}", isolation::describe());
-    #[cfg(windows)]
+    println!("Isolation: {}", copies::describe());
     println!("Build cache: {}", build_cache::describe());
     let code = run_mutation(&root, &options, clock);
     if let Some(signum) = interrupts::pending() {
@@ -96,29 +82,11 @@ pub fn run_with_clock(args: &[OsString], clock: impl Fn() -> String + Sync) -> E
     }
     code
 }
-fn validate_outside(root: &Path, requested: &[String]) -> Result<(), String> {
-    let outside = isolation::resolve_outside(root, requested)?;
-    #[cfg(windows)]
-    copies::remember_outside(root, &outside);
-    #[cfg(not(windows))]
-    drop(outside);
-    Ok(())
-}
 
-fn platform_refusal(os: &str) -> Option<String> {
-    if os == "macos" {
-        return Some(
-            "Mutation testing is not supported on macOS: mutator runs every mutant in a \
-             private overlay view on Linux or in a per-worker project copy on native \
-             Windows, and neither mechanism exists on macOS. Mutator never runs a weaker \
-             isolation. CRAP and dry work on this machine."
-                .into(),
-        );
-    }
-    if os != "windows" && os != "linux" {
-        return Some(format!("Mutation testing is not supported on {os}."));
-    }
-    None
+fn validate_outside(root: &Path, requested: &[String]) -> Result<(), String> {
+    let outside = copies::resolve_outside(root, requested)?;
+    copies::remember_outside(root, &outside);
+    Ok(())
 }
 
 pub fn shares_queue(file: &Path, test_command: Option<&str>, select_specs: bool) -> bool {
@@ -175,22 +143,4 @@ fn run_mutation(
         eprint!("{}", timings.summary());
     }
     ExitCode::from(status as u8)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::platform_refusal;
-
-    #[test]
-    fn macos_is_refused_with_a_reason_and_the_other_oses_are_not() {
-        let refusal = platform_refusal("macos").unwrap();
-        assert!(refusal.contains("not supported on macOS"), "{refusal}");
-        assert!(refusal.contains("CRAP and dry work"), "{refusal}");
-        assert_eq!(platform_refusal("linux"), None);
-        assert_eq!(platform_refusal("windows"), None);
-        assert_eq!(
-            Some("Mutation testing is not supported on freebsd.".to_string()),
-            platform_refusal("freebsd")
-        );
-    }
 }

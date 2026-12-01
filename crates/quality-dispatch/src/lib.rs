@@ -212,19 +212,9 @@ fn override_command(
     })
 }
 
-/// A child's exit as an entry status, as `uml_posix.native_exit` reports it.
-/// `raw` is `quality_core::process::run`'s status: on POSIX a signal `n` is
-/// `-n` and becomes `128+n`; on Windows it is the 32-bit exit code, and an
-/// NTSTATUS above 255 becomes `128+signal` for the known ones, else 255,
-/// named on stderr.
+/// A child's exit as an entry status: an NTSTATUS above 255 becomes
+/// `128+signal` for the known ones, else 255, named on stderr.
 fn native_exit(raw: i32) -> u8 {
-    if cfg!(unix) {
-        return if raw < 0 {
-            (128 - raw).clamp(0, 255) as u8
-        } else {
-            raw.clamp(0, 255) as u8
-        };
-    }
     let code = raw as u32;
     if code <= 255 {
         return code as u8;
@@ -243,23 +233,14 @@ fn native_exit(raw: i32) -> u8 {
 }
 
 /// Script and shim entries are refused: a shell boundary cannot preserve
-/// arbitrary argv (ADR 0001). On POSIX `.exe` is not native either.
+/// arbitrary argv (ADR 0001).
 fn script_wrapper(program: &str) -> Option<String> {
     let lower = program.to_lowercase();
-    let wrappers: &[&str] = if cfg!(windows) {
-        &[".ps1", ".bat", ".cmd"]
-    } else {
-        &[".ps1", ".exe", ".bat", ".cmd"]
-    };
-    wrappers
+    [".ps1", ".bat", ".cmd"]
         .iter()
         .any(|suffix| lower.ends_with(suffix))
         .then(|| {
-            if cfg!(windows) {
-                "a Windows quality command needs a native .exe entry; .ps1/.bat/.cmd are refused"
-                    .to_string()
-            } else {
-                "a POSIX quality command needs a native executable entry".to_string()
-            }
+            "a Windows quality command needs a native .exe entry; .ps1/.bat/.cmd are refused"
+                .to_string()
         })
 }

@@ -1,4 +1,0 @@
-{:entries [
-  {:name "nested", :namespace "Sample", :complexity 13, :coverage nil, :crap nil}
-  {:name "switched", :namespace "Sample", :complexity 4, :coverage nil, :crap nil}
-]}

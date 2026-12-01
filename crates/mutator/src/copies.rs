@@ -1,8 +1,8 @@
 use crate::{
+    build_cache::BuildCache,
     interrupts,
-    isolation::{self, Completed, Failure},
-    scratch,
-    slot::Entry,
+    scratch::{self, Root},
+    slot::{self, Entry},
 };
 use quality_core::process::{self, Ended, Program};
 use std::{
@@ -10,10 +10,201 @@ use std::{
     ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Condvar, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant},
 };
+
+#[derive(Debug)]
+pub enum Failure {
+    Interrupted,
+    Unavailable(String),
+    Message(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Interrupted => formatter.write_str("interrupted"),
+            Failure::Unavailable(message) | Failure::Message(message) => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+pub struct Completed {
+    pub code: i32,
+    pub elapsed: Duration,
+    pub output: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Outside {
+    pub source: PathBuf,
+    pub relative: PathBuf,
+}
+
+pub fn resolve_outside(root: &Path, requested: &[String]) -> Result<Vec<Outside>, String> {
+    let root = quality_core::paths::resolve(root);
+    let mut resolved: Vec<Outside> = Vec::new();
+    for value in requested {
+        let mut relative = PathBuf::new();
+        let mut leaves = false;
+        for component in Path::new(value).components() {
+            match component {
+                Component::Normal(name) => relative.push(name),
+                Component::CurDir => {}
+                Component::ParentDir if relative.pop() => {}
+                Component::ParentDir => {
+                    if leaves {
+                        return Err(format!("--copy accepts at most one leading '..': {value}"));
+                    }
+                    leaves = true;
+                }
+                Component::Prefix(_) | Component::RootDir => {
+                    return Err(format!(
+                        "--copy takes a path relative to the project root, not an absolute path: \
+                         {value}"
+                    ));
+                }
+            }
+        }
+        if !leaves {
+            return Err(format!(
+                "--copy path is inside the project root, where the copy already has it: {value}"
+            ));
+        }
+        if relative.as_os_str().is_empty() {
+            return Err(format!(
+                "--copy path names the project's parent directory itself, not a path in it: {value}"
+            ));
+        }
+        if let Some(first) = relative.components().next()
+            && let Component::Normal(name) = first
+            && slot::is_reserved(name)
+        {
+            return Err(format!(
+                "--copy path is in a name copy isolation reserves for its slot: {value}"
+            ));
+        }
+        let source = quality_core::paths::resolve(&root.join(value));
+        if source.starts_with(&root) {
+            return Err(format!(
+                "--copy path resolves back inside the project root: {value}"
+            ));
+        }
+        match fs::metadata(&source) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(format!("--copy path does not exist: {value}"));
+            }
+            Err(error) => {
+                return Err(format!("--copy path cannot be read ({error}): {value}"));
+            }
+            Ok(metadata) if metadata.is_dir() || metadata.is_file() => {}
+            Ok(_) => {
+                return Err(format!("--copy path is not a file or directory: {value}"));
+            }
+        }
+        if resolved
+            .iter()
+            .any(|existing| existing.relative == relative)
+        {
+            continue;
+        }
+        resolved.push(Outside { source, relative });
+    }
+    Ok(resolved)
+}
+
+pub struct View {
+    pub directory: PathBuf,
+    lua_scratch: PathBuf,
+    _root: Option<Root>,
+    command_slot: Option<PathBuf>,
+    build: Option<BuildCache>,
+}
+
+impl View {
+    pub fn new(root: &Path) -> io::Result<Self> {
+        let scratch = Root::new(root)?;
+        let directory = scratch.path().to_path_buf();
+        let lua_scratch = directory.join(Entry::LuaScratch.name());
+        Ok(Self {
+            directory,
+            lua_scratch,
+            _root: Some(scratch),
+            command_slot: None,
+            build: None,
+        })
+    }
+
+    pub fn lua_collection(root: &Path) -> io::Result<Self> {
+        let mut view = Self::new(root)?;
+        let command_slot = view.directory.join("slot");
+        scratch::private_directory(&command_slot)?;
+        view.command_slot = Some(command_slot);
+        Ok(view)
+    }
+
+    fn slot(&self) -> Slot {
+        Slot::reused(self.command_slot.as_deref().unwrap_or(&self.directory))
+            .with_build(self.build.clone())
+    }
+
+    pub fn with_build(mut self, build: BuildCache) -> Self {
+        self.build = Some(build);
+        self
+    }
+
+    pub fn build(&self) -> Option<&BuildCache> {
+        self.build.as_ref()
+    }
+
+    pub fn lua_coverage_scratch(&self) -> &Path {
+        &self.lua_scratch
+    }
+
+    pub fn reused(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_path_buf(),
+            lua_scratch: directory.join(Entry::LuaScratch.name()),
+            _root: None,
+            command_slot: None,
+            build: None,
+        }
+    }
+
+    pub fn run(
+        &self,
+        root: &Path,
+        cwd: &Path,
+        command: &str,
+        mutation: Option<(&Path, &str)>,
+        timeout: Option<Duration>,
+    ) -> Result<Completed, Failure> {
+        self.slot().run(root, cwd, command, mutation, timeout)
+    }
+
+    pub fn run_argv(
+        &self,
+        root: &Path,
+        cwd: &Path,
+        argv: &[String],
+        mutation: Option<(&Path, &str)>,
+        timeout: Option<Duration>,
+    ) -> Result<Completed, Failure> {
+        self.slot().run_argv(root, cwd, argv, mutation, timeout)
+    }
+}
+
+pub fn level() -> &'static str {
+    "copy"
+}
+
+pub fn report_path(view: &View, relative: &Path) -> PathBuf {
+    view.slot().project_root().join(relative)
+}
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
@@ -56,7 +247,7 @@ pub fn describe() -> &'static str {
     "copy (a fresh copy of the project per command)"
 }
 
-pub fn remember_outside(root: &Path, outside: &[isolation::Outside]) {
+pub fn remember_outside(root: &Path, outside: &[Outside]) {
     let mut registered = registry();
     if outside.is_empty() {
         registered.remove(root);
@@ -65,12 +256,12 @@ pub fn remember_outside(root: &Path, outside: &[isolation::Outside]) {
     }
 }
 
-pub fn outside(root: &Path) -> Vec<isolation::Outside> {
+pub fn outside(root: &Path) -> Vec<Outside> {
     registry().get(root).cloned().unwrap_or_default()
 }
 
-fn registry() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<isolation::Outside>>> {
-    static OUTSIDE: OnceLock<Mutex<BTreeMap<PathBuf, Vec<isolation::Outside>>>> = OnceLock::new();
+fn registry() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<Outside>>> {
+    static OUTSIDE: OnceLock<Mutex<BTreeMap<PathBuf, Vec<Outside>>>> = OnceLock::new();
     OUTSIDE
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
@@ -79,7 +270,7 @@ fn registry() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<isolation::Outside>>>
 
 pub struct Slot {
     directory: PathBuf,
-    build: Option<crate::build_cache::BuildCache>,
+    build: Option<BuildCache>,
 }
 impl Slot {
     pub fn reused(directory: &Path) -> Self {
@@ -89,7 +280,7 @@ impl Slot {
         }
     }
 
-    pub fn with_build(mut self, build: Option<crate::build_cache::BuildCache>) -> Self {
+    pub fn with_build(mut self, build: Option<BuildCache>) -> Self {
         self.build = build;
         self
     }
@@ -197,7 +388,7 @@ impl Slot {
         Ok(self.project().join(relative))
     }
 
-    fn place(&self, outside: &isolation::Outside) -> io::Result<()> {
+    fn place(&self, outside: &Outside) -> io::Result<()> {
         let source = &outside.source;
         let destination = self.beside().join(&outside.relative);
         let target = format!("{} beside the copy", source.display());
@@ -951,3 +1142,44 @@ fn is_dependency(path: &Path) -> bool {
 #[cfg(test)]
 #[path = "copies_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "isolation_scratch_tests.rs"]
+mod scratch_tests;
+
+#[cfg(test)]
+#[path = "isolation_outside_tests.rs"]
+mod outside_tests;
+
+#[cfg(test)]
+mod scratch_survival_tests {
+    use super::*;
+
+    fn project() -> (Root, PathBuf) {
+        let root = Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let project = root.path().join("project");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::write(project.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        (root, project)
+    }
+
+    #[test]
+    fn collection_scratch_survives_while_plain_slot_wipes_previous_entries() {
+        let (_root, project) = project();
+        let collection = View::lua_collection(&project).unwrap();
+        let kept = collection.lua_coverage_scratch().to_path_buf();
+        fs::create_dir_all(&kept).unwrap();
+        fs::write(kept.join("lua_coverage.lua"), "collector bytes").unwrap();
+        collection
+            .run(&project, &project, "exit 0", None, None)
+            .unwrap();
+        assert!(kept.join("lua_coverage.lua").is_file());
+
+        let plain = View::new(&project).unwrap();
+        let wiped = plain.lua_coverage_scratch().to_path_buf();
+        fs::create_dir_all(&wiped).unwrap();
+        fs::write(wiped.join("lua_coverage.lua"), "collector bytes").unwrap();
+        plain.run(&project, &project, "exit 0", None, None).unwrap();
+        assert!(!wiped.exists());
+    }
+}

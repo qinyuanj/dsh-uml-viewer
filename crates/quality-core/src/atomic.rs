@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Windows refuses to replace a file another process holds open without
-/// FILE_SHARE_DELETE: access denied (5) or sharing violation (32). Those
-/// are retried for a few seconds; anything else is not.
+/// FILE_SHARE_DELETE: access denied (5) or sharing violation (32).
 const REPLACE_DELAYS_MS: &[u64] = &[50, 100, 200, 400, 800, 1000, 1000];
 
 fn staged_path(path: &Path) -> PathBuf {
@@ -27,19 +26,15 @@ fn staged_path(path: &Path) -> PathBuf {
 }
 
 fn replace(staged: &Path, destination: &Path) -> io::Result<()> {
-    let delays: &[u64] = if cfg!(windows) {
-        REPLACE_DELAYS_MS
-    } else {
-        &[]
-    };
     let mut attempt = 0;
     loop {
         match fs::rename(staged, destination) {
             Ok(()) => return Ok(()),
             Err(error)
-                if attempt < delays.len() && matches!(error.raw_os_error(), Some(5 | 32)) =>
+                if attempt < REPLACE_DELAYS_MS.len()
+                    && matches!(error.raw_os_error(), Some(5 | 32)) =>
             {
-                std::thread::sleep(Duration::from_millis(delays[attempt]));
+                std::thread::sleep(Duration::from_millis(REPLACE_DELAYS_MS[attempt]));
                 attempt += 1;
             }
             Err(error) => return Err(error),
@@ -60,11 +55,6 @@ pub fn write_bytes(path: &Path, payload: &[u8]) -> io::Result<()> {
         file.write_all(payload)?;
         file.sync_all()?;
         drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&staged, fs::Permissions::from_mode(0o644))?;
-        }
         replace(&staged, path)
     })();
     let _ = fs::remove_file(&staged);

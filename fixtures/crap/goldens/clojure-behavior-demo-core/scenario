@@ -1,4 +1,0 @@
-project clojure
-arg -s
-arg testdata/behavior/demo-core/src
-arg --no-coverage

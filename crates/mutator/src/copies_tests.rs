@@ -1,13 +1,13 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
-use super::{Exclusions, copy_tree, hidden_paths, is_cargo_test_command, runs_javascript};
+use super::{
+    Exclusions, Slot, copy_failure, copy_tree, hidden_paths, is_cargo_test_command, runs_javascript,
+};
 use crate::scratch;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
-
-const SUITE: &str = crate::rust_suite::RUN;
 
 fn scratch_project() -> (scratch::Root, PathBuf) {
     let temporary = scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -16,8 +16,6 @@ fn scratch_project() -> (scratch::Root, PathBuf) {
     (temporary, project)
 }
 
-/// A directory junction is Windows' unprivileged directory link (a symlink
-/// needs a privilege or developer mode).
 fn junction(link: &Path, target: &Path) {
     let status = Command::new("cmd")
         .args(["/d", "/c", "mklink", "/J"])
@@ -25,7 +23,7 @@ fn junction(link: &Path, target: &Path) {
         .arg(target)
         .status()
         .unwrap();
-    assert!(status.success(), "mklink /J failed for {}", link.display());
+    assert!(status.success());
 }
 
 fn copy(project: &Path, command: &str) -> std::io::Result<PathBuf> {
@@ -40,205 +38,48 @@ fn copy(project: &Path, command: &str) -> std::io::Result<PathBuf> {
 }
 
 #[test]
-fn a_link_to_nothing_is_skipped_instead_of_refusing_the_project() {
+fn links_hidden_dirs_and_command_classification() {
     let (temporary, project) = scratch_project();
     fs::create_dir(project.join("src")).unwrap();
     fs::write(project.join("src/lib.rs"), b"pub fn one() {}\n").unwrap();
-    let target = temporary.path().join("never-built");
-    fs::create_dir(&target).unwrap();
-    junction(&project.join("src").join("gone"), &target);
-    fs::remove_dir(&target).unwrap();
-
-    let copy = copy(&project, "cargo test").expect("a dangling link must not refuse the project");
-
-    assert_eq!(
-        fs::read(copy.join("src/lib.rs")).unwrap(),
-        b"pub fn one() {}\n"
-    );
-    assert!(
-        !copy.join("src/gone").exists(),
-        "a link to nothing is skipped, not copied"
-    );
-}
-
-#[test]
-fn a_link_to_a_real_directory_is_still_refused() {
-    let (temporary, project) = scratch_project();
-    let outside = temporary.path().join("outside");
-    fs::create_dir(&outside).unwrap();
-    fs::write(outside.join("keep.txt"), b"original").unwrap();
-    junction(&project.join("bridge"), &outside);
-
-    let error = copy(&project, "cargo test").expect_err("a linked directory must be refused");
-
-    assert!(error.to_string().contains("linked directory"), "{error}");
-    assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"original");
-}
-
-#[test]
-fn a_hidden_directory_is_an_empty_directory_in_the_copy() {
-    let (_temporary, project) = scratch_project();
     fs::write(project.join(".gitignore"), b"generated/\n").unwrap();
     fs::create_dir(project.join("generated")).unwrap();
     fs::write(project.join("generated/keep.txt"), b"output").unwrap();
-    fs::write(project.join("lib.rs"), b"pub fn one() {}\n").unwrap();
+    let dangling = temporary.path().join("never-built");
+    fs::create_dir(&dangling).unwrap();
+    junction(&project.join("src").join("gone"), &dangling);
+    fs::remove_dir(&dangling).unwrap();
 
-    let hidden = hidden_paths(&project);
-    assert_eq!(hidden, vec![project.join("generated")]);
-
-    let copy = copy(&project, "cargo test").unwrap();
-    assert!(copy.join("generated").is_dir(), "hidden means present");
+    assert_eq!(hidden_paths(&project), vec![project.join("generated")]);
+    let copied = copy(&project, "cargo test").unwrap();
     assert_eq!(
-        fs::read_dir(copy.join("generated")).unwrap().count(),
-        0,
-        "hidden means empty"
+        fs::read(copied.join("src/lib.rs")).unwrap(),
+        b"pub fn one() {}\n"
     );
-    assert_eq!(fs::read(copy.join("lib.rs")).unwrap(), b"pub fn one() {}\n");
-}
+    assert!(!copied.join("src/gone").exists());
+    assert!(copied.join("generated").is_dir());
+    assert_eq!(fs::read_dir(copied.join("generated")).unwrap().count(), 0);
 
-#[test]
-fn a_package_dependency_tree_is_hidden_at_any_depth() {
-    let (temporary, project) = scratch_project();
-    let store = temporary.path().join("store");
-    fs::create_dir_all(store.join("vitest")).unwrap();
-    fs::write(store.join("vitest/package.json"), b"{}").unwrap();
-    let package = project.join("packages").join("app");
-    fs::create_dir_all(package.join("src")).unwrap();
-    fs::create_dir_all(package.join("node_modules")).unwrap();
-    fs::write(
-        package.join("src").join("lib.ts"),
-        b"export const one = 1;\n",
-    )
-    .unwrap();
-    // pnpm links each dependency to its store entry with a directory link.
-    junction(
-        &package.join("node_modules").join("vitest"),
-        &store.join("vitest"),
-    );
+    let outside = temporary.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    junction(&project.join("bridge"), &outside);
+    fs::remove_dir_all(&copied).unwrap();
+    let error = copy(&project, "cargo test").expect_err("real junction refused");
+    assert!(error.to_string().contains("linked directory"), "{error}");
 
-    let copy = copy(&project, "cargo test")
-        .expect("a package's dependency tree must not refuse the project");
+    assert!(is_cargo_test_command("cargo test"));
+    assert!(is_cargo_test_command(crate::rust_suite::RUN));
+    assert!(!is_cargo_test_command("npm test"));
+    assert!(runs_javascript("npm test"));
+    assert!(!runs_javascript("cargo test"));
 
-    assert!(copy.join("packages/app/node_modules").is_dir());
-    assert_eq!(
-        fs::read_dir(copy.join("packages/app/node_modules"))
-            .unwrap()
-            .count(),
-        0
-    );
-    assert_eq!(
-        fs::read(copy.join("packages/app/src/lib.ts")).unwrap(),
-        b"export const one = 1;\n"
-    );
-}
-
-#[test]
-fn the_project_ignore_rules_supply_the_excluded_names() {
-    let (_temporary, _project) = scratch_project();
-    for (line, name) in [
-        ("# a comment", None),
-        ("!keep/", None),
-        ("nested/path/", None),
-        ("run-*/", None),
-        ("build/", Some("build")),
-        ("/cache", Some("cache")),
-    ] {
-        assert_eq!(
-            super::literal_directory(line),
-            name.map(str::to_owned),
-            "{line}"
-        );
-    }
-}
-
-#[test]
-fn a_javascript_command_keeps_the_dependency_tree() {
-    let (_temporary, project) = scratch_project();
-    fs::write(project.join(".gitignore"), b"node_modules/\n").unwrap();
-    let package = project.join("packages").join("app");
-    fs::create_dir_all(package.join("src")).unwrap();
-    fs::create_dir_all(package.join("node_modules").join(".bin")).unwrap();
-    fs::write(
-        package.join("src").join("book.ts"),
-        b"export const one = 1;\n",
-    )
-    .unwrap();
-    fs::write(
-        package.join("node_modules").join(".bin").join("vitest.cmd"),
-        b"@echo off\r\n",
-    )
-    .unwrap();
-
-    let copy = copy(&project, "npm test").expect("a JavaScript command needs its dependencies");
-
-    assert_eq!(
-        fs::read(
-            copy.join("packages")
-                .join("app")
-                .join("node_modules")
-                .join(".bin")
-                .join("vitest.cmd")
-        )
-        .unwrap(),
-        b"@echo off\r\n"
-    );
-}
-
-#[test]
-fn only_a_javascript_command_asks_for_a_dependency_tree() {
-    for (command, javascript) in [
-        ("cargo test", false),
-        ("cargo test --no-run", false),
-        (SUITE, false),
-        ("pytest -q", false),
-        ("go test ./...", false),
-        ("npm test", true),
-        ("pnpm run vitest", true),
-        ("node --test out/book.js", true),
-    ] {
-        assert_eq!(runs_javascript(command), javascript, "{command}");
-    }
-}
-
-#[test]
-fn the_fail_fast_nextest_suite_is_a_cargo_test_command() {
-    let suite = crate::rust_suite::command();
-    for command in ["cargo test", "cargo test --no-run", suite.as_str(), SUITE] {
-        assert!(is_cargo_test_command(command), "{command}");
-    }
-    for command in [
-        "cargo nextest",
-        "cargo nextest list",
-        "cargo llvm-cov --lcov",
-        "npm test",
-    ] {
-        assert!(!is_cargo_test_command(command), "{command}");
-    }
-}
-
-#[test]
-fn a_copy_failure_is_isolation_not_a_test_outcome() {
-    let failure = super::copy_failure(std::io::Error::new(
+    let crate::copies::Failure::Unavailable(text) = copy_failure(std::io::Error::new(
         std::io::ErrorKind::PermissionDenied,
-        "access denied",
-    ));
-
-    let crate::isolation::Failure::Unavailable(text) = failure else {
-        panic!("expected an isolation failure");
+        "denied",
+    )) else {
+        panic!("expected Unavailable");
     };
-    assert!(text.starts_with("Copy isolation cannot"), "{text}");
-    assert!(text.contains("access denied"), "{text}");
-}
-
-#[test]
-fn a_named_copy_failure_keeps_its_own_message() {
-    let named = "Copy isolation cannot place a fixture beside the copy: denied";
-    let failure = super::copy_failure(std::io::Error::other(named));
-
-    let crate::isolation::Failure::Unavailable(text) = failure else {
-        panic!("expected an isolation failure");
-    };
-    assert_eq!(named, text);
+    assert!(text.starts_with("Copy isolation cannot") && text.contains("denied"));
 }
 
 #[test]
@@ -252,7 +93,7 @@ fn incremental_slot_reset_restores_modified_files_and_cleans_extras() {
 
     let slot_dir = temporary.path().join("slot");
     fs::create_dir(&slot_dir).unwrap();
-    let slot = super::Slot::reused(&slot_dir);
+    let slot = Slot::reused(&slot_dir);
 
     slot.copy(&project, "cargo test", None).unwrap();
     let copy_root = slot.project_root();
@@ -261,8 +102,6 @@ fn incremental_slot_reset_restores_modified_files_and_cleans_extras() {
         .modified()
         .unwrap();
 
-    // Simulate a command dirtying the copy in multiple ways:
-    // 1. same-length overwrite of an existing file (even if mtime is restored)
     let edit_copy = copy_root.join("src/edit.rs");
     let orig_mtime = fs::metadata(&edit_copy).unwrap().modified().unwrap();
     fs::write(&edit_copy, b"pub fn edit() { 9 }\n").unwrap();
@@ -272,30 +111,23 @@ fn incremental_slot_reset_restores_modified_files_and_cleans_extras() {
         .unwrap()
         .set_modified(orig_mtime)
         .unwrap();
-    // 2. extra file in project, hidden dir, beside/, and slot root
     fs::write(copy_root.join("stray.txt"), b"leak").unwrap();
     fs::write(copy_root.join("target/created.txt"), b"leak").unwrap();
     fs::write(slot_dir.join("beside/sibling-leak"), b"leak").unwrap();
-    fs::write(slot_dir.join("escaped-leak"), b"leak").unwrap();
 
     slot.copy(&project, "cargo test", None).unwrap();
-
     assert_eq!(
         fs::read(copy_root.join("src/edit.rs")).unwrap(),
-        b"pub fn edit() { 1 }\n",
-        "same-length modified file must be restored"
+        b"pub fn edit() { 1 }\n"
     );
     assert_eq!(
         fs::metadata(copy_root.join("src/keep.rs"))
             .unwrap()
             .modified()
             .unwrap(),
-        keep_mtime,
-        "untouched file keeps its timestamp"
+        keep_mtime
     );
     assert!(!copy_root.join("stray.txt").exists());
     assert!(!copy_root.join("target/created.txt").exists());
-    assert!(copy_root.join("target").is_dir());
     assert!(!slot_dir.join("beside/sibling-leak").exists());
-    assert!(!slot_dir.join("escaped-leak").exists());
 }

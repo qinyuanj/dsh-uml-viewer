@@ -1,5 +1,3 @@
-#![cfg(windows)]
-
 use super::crap::{Project, canonical};
 use std::ffi::c_void;
 use std::fs;

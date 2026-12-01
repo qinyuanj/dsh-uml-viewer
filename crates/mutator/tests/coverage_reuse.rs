@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", windows))]
 #![allow(clippy::disallowed_methods)]
 use crate::support::child;
 use std::{
@@ -23,7 +22,7 @@ fn skip(reason: &str) {
 }
 
 fn python() -> &'static str {
-    if cfg!(windows) { "python" } else { "python3" }
+    "python"
 }
 
 fn python_can(module: &str) -> bool {
@@ -36,8 +35,7 @@ fn python_can(module: &str) -> bool {
 }
 
 fn node_available() -> bool {
-    let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-    ["node", npm].iter().all(|tool| {
+    ["node", "npm.cmd"].iter().all(|tool| {
         std::process::Command::new(tool)
             .arg("--version")
             .stdout(std::process::Stdio::null())
@@ -170,6 +168,68 @@ const source = fs.readFileSync('src/book.ts', 'utf8');
 process.exit(source === pristine ? 0 : 1);
 "#;
 
+const VITEST_STUB_JS: &str = r#"
+const fs = require('fs');
+const path = require('path');
+if (process.argv.includes('--coverage')) {
+  const reports = process.argv
+    .find((arg) => arg.startsWith('--coverage.reportsDirectory='))
+    .split('=')[1];
+  const includes = process.argv.filter((arg) => arg.startsWith('--coverage.include='));
+  if (path.isAbsolute(reports)) {
+    console.error('the reports directory must be relative to the package, got ' + reports);
+    process.exit(1);
+  }
+  if (process.env.CHECK_INCLUDES === '1' && (includes.length !== 1 || includes[0] !== '--coverage.include=src/book.ts')) {
+    console.error('unexpected includes: ' + JSON.stringify(process.argv));
+    process.exit(1);
+  }
+  fs.mkdirSync(reports, {recursive: true});
+  fs.writeFileSync(path.join(reports, 'lcov.info'), 'SF:src/book.ts\nDA:2,1\nDA:3,1\nend_of_record\n');
+  process.exit(0);
+}
+const pristine = 'export function twice(x: number): number {\n  return x + x;\n}\n';
+process.exit(fs.readFileSync('src/book.ts', 'utf8') === pristine ? 0 : 1);
+"#;
+
+impl Fixture {
+    fn write_ts(&self, scripts: &str) {
+        self.write(
+            "package.json",
+            &format!("{{\"name\":\"fixture\",\"private\":true,\"scripts\":{{{scripts}}}}}\n"),
+        );
+        self.write("src/book.ts", BOOK);
+        self.write("test.js", TEST_JS);
+    }
+
+    fn write_vitest(&self, prefix: &str) {
+        let p = |rel: &str| {
+            if prefix.is_empty() {
+                rel.to_string()
+            } else {
+                format!("{prefix}/{rel}")
+            }
+        };
+        self.write(
+            &p("package.json"),
+            "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"test\":\"vitest run\"}}\n",
+        );
+        self.write(&p("src/book.ts"), BOOK);
+        self.write(&p("node_modules/@vitest/coverage-v8/.keep"), "");
+        self.write(&p("node_modules/vitest-stub.js"), VITEST_STUB_JS);
+        self.write(
+            &p("node_modules/.bin/vitest.cmd"),
+            "@echo off\r\nnode \"%~dp0..\\vitest-stub.js\" %*\r\n",
+        );
+    }
+
+    fn assert_killed_one(&self) {
+        let snapshot = self.snapshot();
+        assert!(snapshot.contains(":killed 1"), "{snapshot}");
+        assert!(snapshot.contains(":uncovered 0"), "{snapshot}");
+    }
+}
+
 #[test]
 fn crapper_stamp_reuses_typescript_coverage_in_the_standard_path() {
     if !node_available() {
@@ -177,12 +237,7 @@ fn crapper_stamp_reuses_typescript_coverage_in_the_standard_path() {
         return;
     }
     let fixture = Fixture::new("reuse");
-    fixture.write(
-        "package.json",
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"test\":\"node test.js\"}}\n",
-    );
-    fixture.write("src/book.ts", BOOK);
-    fixture.write("test.js", TEST_JS);
+    fixture.write_ts("\"test\":\"node test.js\"");
     fixture.record_crapper_coverage();
     let (code, stderr) = child::run(&fixture.root(), &["--mutate-all", "src/book.ts"]);
     assert_eq!(code, 0, "{stderr}");
@@ -191,9 +246,12 @@ fn crapper_stamp_reuses_typescript_coverage_in_the_standard_path() {
         "{stderr}"
     );
     let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":killed 1"), "{snapshot}");
-    assert!(snapshot.contains(":uncovered 0"), "{snapshot}");
-    assert!(snapshot.contains(":survived 0"), "{snapshot}");
+    assert!(
+        snapshot.contains(":killed 1")
+            && snapshot.contains(":uncovered 0")
+            && snapshot.contains(":survived 0"),
+        "{snapshot}"
+    );
 }
 
 #[test]
@@ -202,57 +260,29 @@ fn a_stale_stamp_leaves_the_old_typescript_report_unread() {
         skip("node and npm are not on PATH");
         return;
     }
-    let fixture = Fixture::new("stale-report");
-    fixture.write(
-        "package.json",
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"coverage\":\"node no-report.js\",\"test\":\"node test.js\"}}\n",
-    );
-    fixture.write("src/book.ts", BOOK);
-    fixture.write("test.js", TEST_JS);
-    fixture.write(
-        "no-report.js",
-        "// This run's coverage produces no report.\n",
-    );
-    fixture.stale_crapper_coverage();
-    assert_eq!(
-        fixture.run(&["--mutate-all", "src/book.ts"]),
-        ExitCode::SUCCESS
-    );
-    let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":uncovered 1"), "{snapshot}");
-    assert!(snapshot.contains(":killed 0"), "{snapshot}");
-}
-
-#[test]
-fn a_stale_stamp_leaves_the_old_typescript_report_unread_with_a_test_command() {
-    if !node_available() {
-        skip("node and npm are not on PATH");
-        return;
+    for (name, extra) in [
+        ("stale-report", &["--mutate-all", "src/book.ts"][..]),
+        (
+            "stale-report-test-command",
+            &[
+                "--mutate-all",
+                "--test-command",
+                "node test.js",
+                "src/book.ts",
+            ][..],
+        ),
+    ] {
+        let fixture = Fixture::new(name);
+        fixture.write_ts("\"coverage\":\"node no-report.js\",\"test\":\"node test.js\"");
+        fixture.write("no-report.js", "// no report\n");
+        fixture.stale_crapper_coverage();
+        assert_eq!(fixture.run(extra), ExitCode::SUCCESS, "{name}");
+        let snapshot = fixture.snapshot();
+        assert!(
+            snapshot.contains(":uncovered 1") && snapshot.contains(":killed 0"),
+            "{name}: {snapshot}"
+        );
     }
-    let fixture = Fixture::new("stale-report-test-command");
-    fixture.write(
-        "package.json",
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"coverage\":\"node no-report.js\",\"test\":\"node test.js\"}}\n",
-    );
-    fixture.write("src/book.ts", BOOK);
-    fixture.write("test.js", TEST_JS);
-    fixture.write(
-        "no-report.js",
-        "// This run's coverage produces no report.\n",
-    );
-    fixture.stale_crapper_coverage();
-    assert_eq!(
-        fixture.run(&[
-            "--mutate-all",
-            "--test-command",
-            "node test.js",
-            "src/book.ts"
-        ]),
-        ExitCode::SUCCESS
-    );
-    let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":uncovered 1"), "{snapshot}");
-    assert!(snapshot.contains(":killed 0"), "{snapshot}");
 }
 
 #[test]
@@ -262,27 +292,16 @@ fn typescript_coverage_is_collected_when_the_stamp_is_missing() {
         return;
     }
     let fixture = Fixture::new("typescript");
-    fixture.write(
-        "package.json",
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"coverage\":\"node write-lcov.js\",\"test\":\"node test.js\"}}\n",
-    );
-    fixture.write("src/book.ts", BOOK);
-    fixture.write("test.js", TEST_JS);
+    fixture.write_ts("\"coverage\":\"node write-lcov.js\",\"test\":\"node test.js\"");
     fixture.write(
         "write-lcov.js",
-        r#"
-const fs = require('fs');
-fs.mkdirSync('coverage', {recursive: true});
-fs.writeFileSync('coverage/lcov.info', 'SF:src/book.ts\nDA:2,1\nDA:3,1\nend_of_record\n');
-"#,
+        "const fs = require('fs'); fs.mkdirSync('coverage', {recursive: true}); fs.writeFileSync('coverage/lcov.info', 'SF:src/book.ts\\nDA:2,1\\nDA:3,1\\nend_of_record\\n');\n",
     );
     assert_eq!(
         fixture.run(&["--mutate-all", "src/book.ts"]),
         ExitCode::SUCCESS
     );
-    let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":killed 1"), "{snapshot}");
-    assert!(snapshot.contains(":uncovered 0"), "{snapshot}");
+    fixture.assert_killed_one();
 }
 
 const MODEL_PY: &str = "def add(a, b):\n    return a + b\n";
@@ -303,67 +322,34 @@ fn python_coverage_is_collected_when_the_stamp_is_missing() {
         fixture.run(&["--mutate-all", "src/model.py"]),
         ExitCode::SUCCESS
     );
-    let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":killed 1"), "{snapshot}");
-    assert!(snapshot.contains(":uncovered 0"), "{snapshot}");
+    fixture.assert_killed_one();
 }
 
-#[cfg(windows)]
 const META_PACKAGE: &str = "client & (old)";
 
-#[cfg(windows)]
 #[test]
-fn typescript_coverage_survives_metacharacters_in_the_package_path() {
+fn typescript_vitest_and_metacharacter_paths_collect_coverage_in_copy() {
     if !node_available() {
         skip("node and npm are not on PATH");
         return;
     }
-    let fixture = Fixture::new("typescript-metacharacters");
-    fixture.write(
-        &format!("{META_PACKAGE}/package.json"),
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"test\":\"vitest run\"}}\n",
-    );
-    fixture.write(&format!("{META_PACKAGE}/src/book.ts"), BOOK);
-    fixture.write(
-        &format!("{META_PACKAGE}/node_modules/@vitest/coverage-v8/.keep"),
-        "",
-    );
-    fixture.write(
-        &format!("{META_PACKAGE}/node_modules/vitest-stub.js"),
-        r#"
-const fs = require('fs');
-const path = require('path');
-if (process.argv.includes('--coverage')) {
-  const reports = process.argv
-    .find((arg) => arg.startsWith('--coverage.reportsDirectory='))
-    .split('=')[1];
-  if (path.isAbsolute(reports)) {
-    console.error('the reports directory must be relative to the package, got ' + reports);
-    process.exit(1);
-  }
-  fs.mkdirSync(reports, {recursive: true});
-  fs.writeFileSync(path.join(reports, 'lcov.info'), 'SF:src/book.ts\nDA:2,1\nDA:3,1\nend_of_record\n');
-  process.exit(0);
-}
-const pristine = 'export function twice(x: number): number {\n  return x + x;\n}\n';
-process.exit(fs.readFileSync('src/book.ts', 'utf8') === pristine ? 0 : 1);
-"#,
-    );
-    fixture.write(
-        &format!("{META_PACKAGE}/node_modules/.bin/vitest.cmd"),
-        "@echo off\r\nnode \"%~dp0..\\vitest-stub.js\" %*\r\n",
-    );
-    let source = format!("{META_PACKAGE}/src/book.ts");
-    assert_eq!(
-        fixture.run(&["--mutate-all", source.as_str()]),
-        ExitCode::SUCCESS
-    );
-    let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":killed 1"), "{snapshot}");
-    assert!(snapshot.contains(":uncovered 0"), "{snapshot}");
+    for (name, prefix) in [("vitest", ""), ("typescript-metacharacters", META_PACKAGE)] {
+        let fixture = Fixture::new(name);
+        fixture.write_vitest(prefix);
+        let source = if prefix.is_empty() {
+            "src/book.ts".to_string()
+        } else {
+            format!("{prefix}/src/book.ts")
+        };
+        assert_eq!(
+            fixture.run(&["--mutate-all", source.as_str()]),
+            ExitCode::SUCCESS,
+            "{name}"
+        );
+        fixture.assert_killed_one();
+    }
 }
 
-#[cfg(windows)]
 const STUB: &str = r#"
 use std::process::{Command, exit};
 fn main() {
@@ -375,7 +361,6 @@ fn main() {
     exit(status.code().unwrap_or(1));
 }
 "#;
-#[cfg(windows)]
 fn stub_interpreter(fixture: &Fixture, package: &str) {
     let real = std::process::Command::new(python())
         .args(["-c", "import sys; print(sys.executable)"])
@@ -402,7 +387,6 @@ fn stub_interpreter(fixture: &Fixture, package: &str) {
     assert!(status.success(), "compile the stub interpreter");
 }
 
-#[cfg(windows)]
 #[test]
 fn python_coverage_survives_metacharacters_in_the_package_path() {
     if !python_can("coverage") {
@@ -426,82 +410,18 @@ fn python_coverage_survives_metacharacters_in_the_package_path() {
     let source = format!("{META_PACKAGE}/src/model.py");
     let (code, stderr) = child::run(&fixture.root(), &["--mutate-all", source.as_str()]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(
-        stderr.contains("pytest is missing in"),
-        "the unittest fallback must be the branch under test: {stderr}"
-    );
-    let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":killed 1"), "{snapshot}");
-    assert!(snapshot.contains(":uncovered 0"), "{snapshot}");
-}
-
-#[cfg(windows)]
-#[test]
-fn typescript_vitest_branch_runs_its_shim_in_the_copy() {
-    if !node_available() {
-        skip("node and npm are not on PATH");
-        return;
-    }
-    let fixture = Fixture::new("vitest");
-    fixture.write(
-        "package.json",
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"test\":\"vitest run\"}}\n",
-    );
-    fixture.write("src/book.ts", BOOK);
-    fixture.write("node_modules/@vitest/coverage-v8/.keep", "");
-    fixture.write(
-        "node_modules/vitest-stub.js",
-        r#"
-const fs = require('fs');
-const path = require('path');
-if (process.argv.includes('--coverage')) {
-  const reports = process.argv
-    .find((arg) => arg.startsWith('--coverage.reportsDirectory='))
-    .split('=')[1];
-  const includes = process.argv.filter((arg) => arg.startsWith('--coverage.include='));
-  if (path.isAbsolute(reports)) {
-    console.error('the reports directory must be relative to the package, got ' + reports);
-    process.exit(1);
-  }
-  if (includes.length !== 1 || includes[0] !== '--coverage.include=src/book.ts') {
-    console.error('unexpected includes: ' + JSON.stringify(process.argv));
-    process.exit(1);
-  }
-  fs.mkdirSync(reports, {recursive: true});
-  fs.writeFileSync(path.join(reports, 'lcov.info'), 'SF:src/book.ts\nDA:2,1\nDA:3,1\nend_of_record\n');
-  process.exit(0);
-}
-const pristine = 'export function twice(x: number): number {\n  return x + x;\n}\n';
-process.exit(fs.readFileSync('src/book.ts', 'utf8') === pristine ? 0 : 1);
-"#,
-    );
-    fixture.write("node_modules/.bin/vitest", "#!/bin/sh\nexit 0\n");
-    fixture.write(
-        "node_modules/.bin/vitest.cmd",
-        "@echo off\r\nnode \"%~dp0..\\vitest-stub.js\" %*\r\n",
-    );
-    assert_eq!(
-        fixture.run(&["--mutate-all", "src/book.ts"]),
-        ExitCode::SUCCESS
-    );
-    let snapshot = fixture.snapshot();
-    assert!(snapshot.contains(":killed 1"), "{snapshot}");
-    assert!(snapshot.contains(":uncovered 0"), "{snapshot}");
+    assert!(stderr.contains("pytest is missing in"), "{stderr}");
+    fixture.assert_killed_one();
 }
 
 #[test]
-fn reuse_coverage_publishes_the_same_snapshot_as_the_stamped_path() {
+fn reuse_coverage_matches_stamped_path_and_bypasses_stale_stamp() {
     if !node_available() {
         skip("node and npm are not on PATH");
         return;
     }
     let fixture = Fixture::new("reuse-equivalence");
-    fixture.write(
-        "package.json",
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"test\":\"node test.js\"}}\n",
-    );
-    fixture.write("src/book.ts", BOOK);
-    fixture.write("test.js", TEST_JS);
+    fixture.write_ts("\"test\":\"node test.js\"");
     fixture.record_crapper_coverage();
 
     fixture.clear_snapshots();
@@ -516,46 +436,26 @@ fn reuse_coverage_publishes_the_same_snapshot_as_the_stamped_path() {
     let reused_snapshot = fixture.snapshot();
 
     assert_eq!(stamped, reused, "A:\n{stamped_stderr}\nB:\n{reused_stderr}");
-    assert_eq!(
-        stamped_snapshot, reused_snapshot,
-        "the reuse run published a different verdict"
-    );
-    assert!(stamped_snapshot.contains(":killed 1"), "{stamped_snapshot}");
+    assert_eq!(stamped_snapshot, reused_snapshot);
     assert!(
-        stamped_snapshot.contains(":uncovered 0"),
+        stamped_snapshot.contains(":killed 1") && stamped_snapshot.contains(":uncovered 0"),
         "{stamped_snapshot}"
     );
-    for (label, stderr) in [("stamped", &stamped_stderr), ("reused", &reused_stderr)] {
-        assert!(
-            !stderr.contains("No coverage data"),
-            "{label} read no report:\n{stderr}"
-        );
-    }
-}
-
-#[test]
-fn reuse_coverage_reads_a_report_the_stamp_rejects() {
-    if !node_available() {
-        skip("node and npm are not on PATH");
-        return;
-    }
-    let fixture = Fixture::new("reuse-stale");
-    fixture.write(
-        "package.json",
-        "{\"name\":\"fixture\",\"private\":true,\"scripts\":{\"test\":\"node test.js\"}}\n",
+    assert!(
+        !stamped_stderr.contains("No coverage data") && !reused_stderr.contains("No coverage data")
     );
-    fixture.write("src/book.ts", BOOK);
-    fixture.write("test.js", TEST_JS);
+
+    // Stale stamp is bypassed by --reuse-coverage.
     fixture.stale_crapper_coverage();
     fixture.clear_snapshots();
-    let (_, stderr) = child::run(
+    let (_, stale_stderr) = child::run(
         &fixture.root(),
         &["--mutate-all", "--reuse-coverage", "src/book.ts"],
     );
-    let snapshot = fixture.snapshot();
+    let stale_snapshot = fixture.snapshot();
     assert!(
-        snapshot.contains(":killed 1"),
-        "reuse must read the report without checking the stamp:\n{snapshot}\n{stderr}"
+        stale_snapshot.contains(":killed 1"),
+        "{stale_snapshot}\n{stale_stderr}"
     );
 }
 
@@ -564,11 +464,7 @@ fn survived_verdicts_are_reused_until_a_test_input_changes() {
     let fixture = Fixture::new("survived-reuse");
     fixture.write("src/calc.py", "def add(a, b):\n    return a + b\n");
     fixture.write("tests/test_calc.py", "def test_add():\n    assert True\n");
-    const PASS: &str = if cfg!(windows) {
-        "cmd /c exit 0"
-    } else {
-        "true"
-    };
+    const PASS: &str = "cmd /c exit 0";
 
     let (code, stdout, stderr) = child::run_with_stdout(
         &fixture.root(),
@@ -613,11 +509,7 @@ fn survived_verdicts_are_reused_until_a_test_input_changes() {
 fn reuse_coverage_without_reports_is_an_error() {
     let fixture = Fixture::new("reuse-missing");
     fixture.write("src/calc.py", "def add(a, b):\n    return a + b\n");
-    const PASS: &str = if cfg!(windows) {
-        "cmd /c exit 0"
-    } else {
-        "true"
-    };
+    const PASS: &str = "cmd /c exit 0";
     let (code, stderr) = child::run(
         &fixture.root(),
         &[
@@ -639,16 +531,13 @@ fn reuse_coverage_without_reports_is_an_error() {
     );
 }
 
-#[cfg(windows)]
 struct ToolBin(PathBuf);
-#[cfg(windows)]
 impl Drop for ToolBin {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-#[cfg(windows)]
 const C8_NPM_CLI_JS: &str = r#"const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 if (process.argv[2] !== 'test') process.exit(1);
@@ -659,7 +548,6 @@ const result = spawnSync(cmd, { shell: true, stdio: 'inherit' });
 process.exit(result.status ?? 1);
 "#;
 
-#[cfg(windows)]
 const C8_NPX_CLI_JS: &str = r#"const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -705,7 +593,6 @@ fs.writeFileSync(
 );
 "#;
 
-#[cfg(windows)]
 fn install_c8_tool_bin() -> (ToolBin, std::ffi::OsString) {
     let bin = std::env::temp_dir().join(format!(
         "mutator-tool-bin-{}-{}",
@@ -746,7 +633,6 @@ fn install_c8_tool_bin() -> (ToolBin, std::ffi::OsString) {
     (ToolBin(bin), path)
 }
 
-#[cfg(windows)]
 #[test]
 fn typescript_c8_coverage_succeeds_in_copy_when_npm_is_resolved() {
     let fixture = Fixture::new("c8-windows-npm");

@@ -74,23 +74,7 @@ impl Drop for Root {
 
 fn claim(directory: &Path) -> io::Result<fs::File> {
     let owner = private_file(&directory.join("owner"))?;
-    #[cfg(windows)]
-    {
-        lock_file(&owner)?;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::io::AsRawFd;
-        let locked = unsafe {
-            quality_core::libc::flock(
-                owner.as_raw_fd(),
-                quality_core::libc::LOCK_EX | quality_core::libc::LOCK_NB,
-            )
-        };
-        if locked != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
+    lock_file(&owner)?;
     Ok(owner)
 }
 
@@ -139,7 +123,7 @@ pub fn sweep(project: &Path) -> io::Result<()> {
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() || !owned_by_me(&metadata) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
             continue;
         }
         reclaim(&path, &name);
@@ -184,14 +168,12 @@ fn reclaim(directory: &Path, name: &str) {
     }
 }
 
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 enum Owner {
     Gone(fs::File),
     Live,
     Foreign,
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn owner_state(directory: &Path) -> Owner {
     let Ok(owner) = fs::OpenOptions::new()
         .read(true)
@@ -200,32 +182,11 @@ fn owner_state(directory: &Path) -> Owner {
     else {
         return Owner::Foreign;
     };
-    if take_lock(&owner) {
+    if lock_file(&owner).is_ok() {
         Owner::Gone(owner)
     } else {
         Owner::Live
     }
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-fn owner_state(_directory: &Path) -> Owner {
-    Owner::Foreign
-}
-
-#[cfg(target_os = "linux")]
-fn take_lock(owner: &fs::File) -> bool {
-    use std::os::unix::io::AsRawFd;
-    unsafe {
-        quality_core::libc::flock(
-            owner.as_raw_fd(),
-            quality_core::libc::LOCK_EX | quality_core::libc::LOCK_NB,
-        ) == 0
-    }
-}
-
-#[cfg(windows)]
-fn take_lock(owner: &fs::File) -> bool {
-    lock_file(owner).is_ok()
 }
 
 fn clear_children(directory: &Path) -> io::Result<()> {
@@ -247,7 +208,6 @@ fn name_pid(name: &str) -> Option<u32> {
         .ok()
 }
 
-#[cfg(windows)]
 fn running(pid: u32) -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -255,12 +215,8 @@ fn running(pid: u32) -> bool {
         fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
         fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
-    // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
     let handle = unsafe { OpenProcess(0x0010_0000 | 0x0000_1000, 0, pid) };
     if handle.is_null() {
-        // ERROR_INVALID_PARAMETER is "no such process". Access denied, and any
-        // other failure, are read as running: waiting costs time, guessing
-        // wrong removes a live run's root.
         return io::Error::last_os_error().raw_os_error() != Some(87);
     }
     let running = unsafe { WaitForSingleObject(handle, 0) } != 0;
@@ -268,18 +224,6 @@ fn running(pid: u32) -> bool {
     running
 }
 
-#[cfg(target_os = "linux")]
-fn running(pid: u32) -> bool {
-    let sent = unsafe { quality_core::libc::kill(pid as i32, 0) };
-    sent == 0 || io::Error::last_os_error().raw_os_error() != Some(quality_core::libc::ESRCH)
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-fn running(_pid: u32) -> bool {
-    true
-}
-
-#[cfg(windows)]
 fn lock_file(owner: &fs::File) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     #[repr(C)]
@@ -308,11 +252,16 @@ fn lock_file(owner: &fs::File) -> io::Result<()> {
         offset_high: 0,
         event: std::ptr::null_mut(),
     };
-    let handle = owner.as_raw_handle();
-    // LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY. The lock lives as
-    // long as the handle: closing the file releases it, which is what dropping
-    // the guard or the probed owner does.
-    let result = unsafe { LockFileEx(handle, 0x0000_0002 | 0x0000_0001, 0, 1, 0, &mut overlapped) };
+    let result = unsafe {
+        LockFileEx(
+            owner.as_raw_handle(),
+            0x0000_0002 | 0x0000_0001,
+            0,
+            1,
+            0,
+            &mut overlapped,
+        )
+    };
     if result == 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -320,77 +269,19 @@ fn lock_file(owner: &fs::File) -> io::Result<()> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
-fn abandoned(_directory: &Path) -> bool {
-    false
-}
-
-#[cfg(unix)]
-fn owned_by_me(metadata: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    metadata.uid() == unsafe { quality_core::libc::geteuid() }
-}
-
-#[cfg(not(unix))]
-fn owned_by_me(_metadata: &fs::Metadata) -> bool {
-    true
-}
-
 /// The temporary directory, refused while it is inside the project.
-///
-/// The path comes back as the system gave it, not resolved. A temporary
-/// directory that is a junction — a sandbox redirect is one — is writable under
-/// the name it was granted by, while its resolved target can be a directory this
-/// process may not create in; resolving it here would move the scratch tree to
-/// that target and fail. The refusal below still compares resolved forms, so a
-/// junction that hides the temporary directory inside the project is still
-/// caught.
 pub fn temporary(project: &Path) -> io::Result<PathBuf> {
-    let given = environment_temporary();
+    let given = std::env::temp_dir();
     let resolved = quality_core::paths::resolve(&given);
     let project = quality_core::paths::resolve(project);
     if resolved.starts_with(&project) {
         return Err(io::Error::other(format!(
-            "the temporary directory {} is inside the project {}; point {} at a writable directory outside the project",
+            "the temporary directory {} is inside the project {}; point TMP at a writable directory outside the project",
             given.display(),
             project.display(),
-            TEMPORARY_VARIABLE
         )));
     }
     Ok(if given.is_absolute() { given } else { resolved })
-}
-
-/// The variable a caller sets to choose the temporary directory.
-#[cfg(windows)]
-const TEMPORARY_VARIABLE: &str = "TMP";
-
-#[cfg(not(windows))]
-const TEMPORARY_VARIABLE: &str = "TMPDIR";
-
-/// The directory the platform's own tools read, so one setting covers the
-/// scratch root and the linker a run's build starts.
-///
-/// Windows: `TMP`, then `TEMP` — the order `GetTempPath`, and with it the MSVC
-/// linker, reads them. The linker never looks at `TMPDIR`, so a scratch root
-/// taken from `TMPDIR` while `TMP` stayed at an unwritable directory let the
-/// run's own build fail with `LNK1104: cannot open file ...\lnk{...}.tmp`
-/// (#88). `std::env::temp_dir` is exactly that chain, so naming the scratch
-/// through it makes `TMP` place both the root and the link's temporary files.
-///
-/// Unix: `TMPDIR`, then the system temporary directory. The C toolchain reads
-/// `TMPDIR` too, so there one name again covers both.
-fn environment_temporary() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::temp_dir()
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("TMPDIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-    }
 }
 
 #[cfg(test)]
@@ -428,28 +319,10 @@ fn report_creation(path: &Path, result: io::Result<()>) -> io::Result<()> {
     })
 }
 
-#[cfg(unix)]
-pub fn private_directory(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    report_creation(path, fs::DirBuilder::new().mode(0o700).create(path))
-}
-
-#[cfg(not(unix))]
 pub fn private_directory(path: &Path) -> io::Result<()> {
     report_creation(path, fs::create_dir(path))
 }
 
-#[cfg(unix)]
-pub fn private_file(path: &Path) -> io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-}
-
-#[cfg(not(unix))]
 pub fn private_file(path: &Path) -> io::Result<fs::File> {
     fs::OpenOptions::new()
         .write(true)
@@ -457,8 +330,7 @@ pub fn private_file(path: &Path) -> io::Result<fs::File> {
         .open(path)
 }
 
-/// Remove a tree without following links, restoring the permissions overlayfs
-/// leaves at zero, and reporting the first failure instead of ignoring it.
+/// Remove a tree without following links, reporting the first failure.
 pub fn force_remove(path: &Path) -> io::Result<()> {
     force_remove_inner(path, None, 0)
 }
@@ -477,37 +349,17 @@ fn force_remove_inner(
         },
     };
     if file_type.is_symlink() || !file_type.is_dir() {
-        // A Windows directory junction, and a directory symlink with it, is a
-        // reparse point: `symlink_metadata` reports it as a link, so
-        // `remove_file` refuses it with ERROR_ACCESS_DENIED (os error 5, #105).
-        // `remove_dir` takes the link itself and never follows it into the
-        // target, which is what removing a tree means here.
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileTypeExt;
-            if file_type.is_symlink_dir() {
-                return match fs::remove_dir(path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                    result => result,
-                };
-            }
+        use std::os::windows::fs::FileTypeExt;
+        if file_type.is_symlink_dir() {
+            return match fs::remove_dir(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            };
         }
         return match fs::remove_file(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         };
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Overlayfs leaves its work directory without any permissions.
-        let metadata = match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            result => result?,
-        };
-        if metadata.permissions().mode() & 0o700 != 0o700 {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-        }
     }
     let mut failure = None;
     let read_dir = match fs::read_dir(path) {
@@ -633,14 +485,7 @@ where
 /// the other side: Windows refuses the removal of a directory that is another
 /// process's current directory. The numbers are Windows' own.
 fn a_handle_held_it(error: &io::Error) -> bool {
-    #[cfg(windows)]
-    let held = matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33));
-    #[cfg(not(windows))]
-    let held = {
-        let _ = error;
-        false
-    };
-    held
+    matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33))
 }
 
 #[cfg(test)]
@@ -676,7 +521,6 @@ mod tests {
         base
     }
 
-    #[cfg(windows)]
     fn directory_link(link: &Path, target: &Path) {
         let status = Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -692,11 +536,6 @@ mod tests {
             link.display(),
             target.display()
         );
-    }
-
-    #[cfg(unix)]
-    fn directory_link(link: &Path, target: &Path) {
-        std::os::unix::fs::symlink(target, link).expect("create a directory symlink");
     }
 
     #[test]
@@ -719,7 +558,6 @@ mod tests {
         let _ = fs::remove_dir_all(&target);
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_held_handle_is_waited_for_until_the_removal_succeeds() {
         let attempts = std::cell::Cell::new(0);
@@ -735,7 +573,6 @@ mod tests {
         assert_eq!(attempts.get(), 3, "it waited out the two refused attempts");
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_handle_that_never_clears_is_reported_at_the_end_of_the_window() {
         let attempts = std::cell::Cell::new(0);
@@ -781,7 +618,6 @@ mod tests {
             .args(["--exact", &format!("scratch::tests::{test}"), "--nocapture"])
             .env(CHILD, test)
             .env(BASE, base)
-            .env("TMPDIR", tmpdir)
             .env("TMP", tmpdir)
             .env("TEMP", tmpdir)
             .stdout(Stdio::from(log.try_clone().expect("clone the child log")))
@@ -874,48 +710,37 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    #[cfg(windows)]
     #[test]
     fn root_drop_waits_for_a_transient_file_handle() {
-        let base = base("discard-all");
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = base("drop-root");
         let project = base.join("project");
         fs::create_dir_all(&project).unwrap();
         let root = Root::new(&project).expect("create a registered root");
         let path = root.path().to_path_buf();
         let held = path.join("held.txt");
         fs::write(&held, "held").unwrap();
-        #[cfg(windows)]
-        let file = {
-            use std::os::windows::fs::OpenOptionsExt;
-            fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(&held)
-                .expect("hold a file in the root")
-        };
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&held)
+            .expect("hold a file in the root");
         let start = Instant::now();
         let dropper = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(500));
             drop(file);
         });
-        // Dropping this root must wait for its own held file. Calling the
-        // process-global `discard_all` here deleted other tests' live roots
-        // (#144), including an in-progress Lua collection scratch.
         drop(root);
         let waited = start.elapsed();
         dropper.join().expect("the file holder ended");
         assert!(
             !path.exists(),
-            "the dropped root survived a released file handle"
+            "dropped root survived a released file handle"
         );
-        assert!(
-            waited >= Duration::from_millis(300),
-            "the root was removed while a file was held: {waited:?}"
-        );
+        assert!(waited >= Duration::from_millis(300));
         let _ = fs::remove_dir_all(&base);
     }
 
-    #[cfg(windows)]
     #[test]
     fn the_scratch_fixture_does_not_delete_another_live_root() {
         let base = base("scratch-fixture-isolation");
@@ -924,50 +749,8 @@ mod tests {
         let root = Root::new(&project).expect("create a registered root");
         let path = root.path().to_path_buf();
         let _ = fs::remove_dir_all(&base);
-        assert!(
-            path.exists(),
-            "a scratch fixture removed another live root: {}",
-            path.display()
-        );
+        assert!(path.exists());
         drop(root);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_dropped_root_waits_for_a_transient_file_handle() {
-        let base = base("drop-root");
-        let project = base.join("project");
-        fs::create_dir_all(&project).unwrap();
-        let root = Root::new(&project).expect("create a registered root");
-        let held = root.path().join("held.txt");
-        fs::write(&held, "held").unwrap();
-        let path = root.path().to_path_buf();
-        #[cfg(windows)]
-        let file = {
-            use std::os::windows::fs::OpenOptionsExt;
-            fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(&held)
-                .expect("hold a file in the root")
-        };
-        let dropper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
-            drop(file);
-        });
-        let start = Instant::now();
-        drop(root);
-        let waited = start.elapsed();
-        dropper.join().expect("the file holder ended");
-        assert!(
-            !path.exists(),
-            "the dropped root survived a held file handle"
-        );
-        assert!(
-            waited >= Duration::from_millis(300),
-            "the dropped root was removed while a file was held: {waited:?}"
-        );
-        let _ = fs::remove_dir_all(&base);
     }
 
     const HOLD: &str = "MUTATOR_SCRATCH_HOLD";

@@ -101,11 +101,7 @@ fn a_new_file_during_coverage_is_not_stamped() {
 fn command() -> String {
     let exe = std::env::current_exe().unwrap();
     let path = super::crap::canonical(&exe).to_str().unwrap().to_owned();
-    let quoted = if cfg!(windows) {
-        format!("\"{path}\"")
-    } else {
-        format!("'{}'", path.replace('\'', "'\"'\"'"))
-    };
+    let quoted = format!("\"{path}\"");
     format!("{quoted} --exact crap_stamp::coverage_fixture_command --nocapture")
 }
 

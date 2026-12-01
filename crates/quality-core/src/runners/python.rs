@@ -37,16 +37,12 @@ fn roots(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
 
 fn executable(package: &Path) -> String {
     for venv in [".venv", "venv"] {
-        let candidate = package.join(venv).join(if cfg!(windows) {
-            "Scripts/python.exe"
-        } else {
-            "bin/python"
-        });
+        let candidate = package.join(venv).join("Scripts/python.exe");
         if candidate.is_file() {
             return candidate.to_string_lossy().into_owned();
         }
     }
-    if cfg!(windows) { "python" } else { "python3" }.into()
+    "python".into()
 }
 
 fn uses_pytest(package: &Path) -> bool {

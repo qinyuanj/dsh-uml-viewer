@@ -17,10 +17,6 @@ pub(crate) fn inherited_removals() -> Vec<OsString> {
 }
 
 fn is_outer_setting(name: &OsStr) -> bool {
-    let name = name.to_string_lossy();
-    // Windows environment names are case-insensitive; Unix names are not.
-    #[cfg(windows)]
-    let name = name.to_ascii_uppercase();
-    let name: &str = &name;
-    OUTER_SETTINGS.contains(&name) || name.starts_with("CARGO_LLVM_COV")
+    let name = name.to_string_lossy().to_ascii_uppercase();
+    OUTER_SETTINGS.contains(&name.as_str()) || name.starts_with("CARGO_LLVM_COV")
 }

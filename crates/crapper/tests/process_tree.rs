@@ -1,8 +1,6 @@
-#![cfg(any(windows, unix))]
 #![allow(clippy::disallowed_methods)]
 
 use quality_core::process::{Program, output};
-#[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
 use std::path::PathBuf;
@@ -20,41 +18,6 @@ fn directory() -> PathBuf {
     root
 }
 
-#[cfg(unix)]
-#[test]
-fn posix_normal_exit_ends_process_group_and_inherited_pipes() {
-    let root = directory();
-    let command = "sleep 120 & echo $! > descendant.pid; printf leader-output; printf leader-error >&2; exit 7";
-    let start = std::time::Instant::now();
-    let output = output(&Program::Shell(command), &root).unwrap();
-    assert_eq!(Some(7), output.status.code());
-    assert_eq!(b"leader-output", output.stdout.as_slice());
-    assert_eq!(b"leader-error", output.stderr.as_slice());
-    assert!(start.elapsed() < std::time::Duration::from_secs(5));
-    let pid: i32 = fs::read_to_string(root.join("descendant.pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    unsafe extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
-    let gone = unsafe { kill(pid, 0) } != 0;
-    // A reparented descendant can briefly remain a zombie until init reaps it.
-    let zombie = cfg!(target_os = "linux")
-        && fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.split(") ")
-                .nth(1)
-                .is_some_and(|state| state.starts_with('Z'))
-        });
-    assert!(
-        gone || zombie,
-        "descendant survived POSIX process-group cleanup"
-    );
-    let _ = fs::remove_dir_all(root);
-}
-
-#[cfg(windows)]
 #[test]
 fn explicit_extensionless_executable_and_native_arguments_survive_launch() {
     let root = directory();
@@ -115,7 +78,6 @@ fn main() {
     let _ = fs::remove_dir_all(root);
 }
 
-#[cfg(windows)]
 #[test]
 fn batch_arguments_are_literal_through_percent_star() {
     let root = directory();
@@ -158,7 +120,6 @@ fn batch_arguments_are_literal_through_percent_star() {
     let _ = fs::remove_dir_all(root);
 }
 
-#[cfg(windows)]
 #[test]
 fn explicit_extensionless_batch_path_uses_its_launcher() {
     let root = directory();
@@ -173,7 +134,6 @@ fn explicit_extensionless_batch_path_uses_its_launcher() {
     let _ = fs::remove_dir_all(root);
 }
 
-#[cfg(windows)]
 #[test]
 fn installed_vitest_uses_its_native_node_entry_and_literal_argv() {
     if quality_core::process::which("node").is_none() {
@@ -216,7 +176,6 @@ fn installed_vitest_uses_its_native_node_entry_and_literal_argv() {
 /// quoting the switch (`"/c" "set"`) leaves a stray quote after it, so cmd runs
 /// `"set` and exits 1. Mutator's environment probe reaches cmd through this
 /// boundary, so quoting an argument that needs no quotes broke that probe.
-#[cfg(windows)]
 #[test]
 fn cmd_slash_c_switch_reaches_cmd_unquoted() {
     capture_with_watchdog("cmd_slash_c_switch_reaches_cmd_unquoted", |root| {
@@ -239,7 +198,6 @@ fn cmd_slash_c_switch_reaches_cmd_unquoted() {
     });
 }
 
-#[cfg(windows)]
 #[test]
 fn windows_capture_drains_large_stdout_and_stderr_before_waiting() {
     capture_with_watchdog(
@@ -257,7 +215,6 @@ fn windows_capture_drains_large_stdout_and_stderr_before_waiting() {
     );
 }
 
-#[cfg(windows)]
 fn capture_with_watchdog(name: &str, check: impl FnOnce(&std::path::Path)) {
     const CHILD: &str = "CRAPPER_CAPTURE_WATCHDOG_CHILD";
     if let Some(root) = std::env::var_os(CHILD) {
@@ -293,7 +250,6 @@ fn capture_with_watchdog(name: &str, check: impl FnOnce(&std::path::Path)) {
     assert!(status.unwrap().success(), "captured-output helper failed");
 }
 
-#[cfg(windows)]
 fn ended(pid: u32) -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {

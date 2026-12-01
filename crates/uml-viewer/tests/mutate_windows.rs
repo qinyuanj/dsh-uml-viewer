@@ -1,4 +1,3 @@
-#![cfg(windows)]
 #![allow(clippy::disallowed_methods)]
 
 use std::{
@@ -142,8 +141,7 @@ impl Fixture {
             .stdout(stdout)
             .stderr(stderr)
             .env("TMP", &self.temporary)
-            .env("TEMP", &self.temporary)
-            .env("TMPDIR", &self.temporary);
+            .env("TEMP", &self.temporary);
         if new_group {
             command.creation_flags(0x0000_0200);
         }

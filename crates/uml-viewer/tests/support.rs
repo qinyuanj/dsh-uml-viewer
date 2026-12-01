@@ -30,8 +30,6 @@ where
     let output = Command::new(env!("CARGO_BIN_EXE_uml-viewer"))
         .args(args)
         .current_dir(&scratch)
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
         .envs(environment.iter().copied())
         .output()
         .unwrap();
@@ -125,8 +123,6 @@ pub fn crap_in(cwd: &Path, root: &Path, args: &[&str]) -> Output {
         .arg(root)
         .args(args)
         .current_dir(cwd)
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
         .output()
         .unwrap()
 }

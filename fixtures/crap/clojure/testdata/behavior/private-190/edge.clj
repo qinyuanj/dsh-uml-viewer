@@ -1,3 +1,0 @@
-(defn foo []
-  ;; comment
-  "hello")

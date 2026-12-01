@@ -1,3 +1,0 @@
-{:entries [
-  {:name "bar", :namespace "testdata.behavior.extract-143.edge", :complexity 1, :coverage nil, :crap nil}
-]}

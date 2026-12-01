@@ -25,11 +25,6 @@ pub(crate) const DISCOVERY: Discovery = Discovery {
     is_source: is_source_file,
 };
 
-#[cfg(test)]
-pub(crate) fn iter_source_files(roots: &[PathBuf]) -> Vec<PathBuf> {
-    quality_core::select::iter_source_files_with(roots, DISCOVERY)
-}
-
 pub(crate) fn select(scope: &Scope, positionals: &[String], notes: &mut dyn Write) -> Vec<PathBuf> {
     scope.select_with(positionals, notes, DISCOVERY)
 }

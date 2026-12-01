@@ -17,7 +17,6 @@ use std::process::ExitCode;
 use quality_core::coverage::load_bundle;
 use quality_core::functions::supported;
 use quality_core::language::language_of;
-use quality_core::platform;
 use quality_core::runner::run_coverage_with_lua_shards;
 use quality_core::select::Scope;
 
@@ -25,19 +24,11 @@ use crate::cli::{HELP, Options, Parsed};
 use crate::crap::{Entry, analyze, format_report, metrics_path, render_edn};
 
 pub fn run(args: &[OsString]) -> ExitCode {
-    run_on(platform::Host::current(), args)
-}
-
-fn run_on(host: platform::Host, args: &[OsString]) -> ExitCode {
     let args: Vec<String> = args
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    ExitCode::from(status_on(host, &args))
-}
-
-fn status_on(host: platform::Host, args: &[String]) -> u8 {
-    match cli::parse(args) {
+    let code = match cli::parse(&args) {
         Parsed::Help => {
             print!("{HELP}");
             0
@@ -46,20 +37,18 @@ fn status_on(host: platform::Host, args: &[String]) -> u8 {
             eprint!("{message}\n\n{HELP}");
             1
         }
-        Parsed::Analyze(options) => analyze_project(host, &options),
-    }
+        Parsed::Analyze(options) => analyze_project(&options),
+    };
+    ExitCode::from(code)
 }
 
-fn analyze_project(host: platform::Host, options: &Options) -> u8 {
+fn analyze_project(options: &Options) -> u8 {
     let scope = Scope {
         root: options.project_root.clone(),
         source_roots: options.source_roots.clone(),
         exclusions: options.exclusions.clone(),
     };
     let root = scope.project_root();
-    if let Some(warning) = platform::warning(host, &root) {
-        eprintln!("{warning}");
-    }
     if options.full_tree
         && let Err(message) = scope.check_whole_tree()
     {
@@ -218,7 +207,7 @@ mod tests {
             root.as_os_str().to_owned(),
             OsString::from("--no-coverage"),
         ];
-        assert_eq!(ExitCode::SUCCESS, run_on(platform::Host::Windows, &args));
+        assert_eq!(ExitCode::SUCCESS, run(&args));
         assert!(!root.join(".metrics").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }

@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", windows))]
 #![allow(clippy::disallowed_methods)]
 use std::{
     collections::BTreeMap,
@@ -43,38 +42,15 @@ fn imports_coverage_and_pytest(interpreter: &Path) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-const LEVEL: &str = if cfg!(windows) {
-    "copy"
-} else {
-    "namespace-view"
-};
+const LEVEL: &str = "copy";
 
 fn python_interpreter() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let interpreter = PathBuf::from("python");
-        if !imports_coverage_and_pytest(&interpreter) {
-            skip("python on PATH cannot import coverage and pytest");
-            return None;
-        }
-        Some(interpreter)
+    let interpreter = PathBuf::from("python");
+    if !imports_coverage_and_pytest(&interpreter) {
+        skip("python on PATH cannot import coverage and pytest");
+        return None;
     }
-    #[cfg(not(windows))]
-    {
-        let Some(venv) = std::env::var_os("MUTATOR_TEST_PYTHON_VENV").map(PathBuf::from) else {
-            skip("MUTATOR_TEST_PYTHON_VENV is not set (no isolated coverage.py/pytest venv)");
-            return None;
-        };
-        let interpreter = venv.join("bin/python");
-        if !imports_coverage_and_pytest(&interpreter) {
-            skip(&format!(
-                "{} cannot import coverage and pytest",
-                interpreter.display()
-            ));
-            return None;
-        }
-        Some(venv)
-    }
+    Some(interpreter)
 }
 
 fn node_available() -> bool {
@@ -84,7 +60,7 @@ fn node_available() -> bool {
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|status| status.success());
-    let npm = std::process::Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
+    let npm = std::process::Command::new("npm.cmd")
         .arg("--version")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -156,13 +132,6 @@ impl Fixture {
         ));
         let project = directory.join("project");
         copy(&fixture_dir().join(language).join("project"), &project);
-        #[cfg(not(windows))]
-        if language == "python" {
-            let venv = PathBuf::from(std::env::var_os("MUTATOR_TEST_PYTHON_VENV")?);
-            for package in [PathBuf::from("."), PathBuf::from("legacy")] {
-                std::os::unix::fs::symlink(&venv, project.join(package).join(".venv")).unwrap();
-            }
-        }
         Some(Self {
             directory,
             project,
@@ -381,11 +350,9 @@ fn python_and_typescript_scan_writes_no_metrics() {
 
 #[test]
 fn python_unittest_discovery_with_no_tests_fails_the_baseline() {
-    let Some(venv) = python_interpreter() else {
+    let Some(_venv) = python_interpreter() else {
         return;
     };
-    #[cfg(windows)]
-    let _ = &venv;
     let directory = std::env::temp_dir().join(format!(
         "mutator-python-ts-{}-{}",
         std::process::id(),
@@ -403,8 +370,6 @@ fn python_unittest_discovery_with_no_tests_fails_the_baseline() {
         "def add(a, b):\n    return a + b\n",
     )
     .unwrap();
-    #[cfg(not(windows))]
-    std::os::unix::fs::symlink(&venv, project.join(".venv")).unwrap();
     let code = mutator::run_with_clock(
         &[
             OsString::from("--root"),
@@ -423,11 +388,7 @@ fn python_unittest_discovery_with_no_tests_fails_the_baseline() {
         fs::read_to_string(project.join("src/demo.py")).unwrap(),
         "def add(a, b):\n    return a + b\n"
     );
-    const EMPTY_SUITE: &str = if cfg!(windows) {
-        "echo Ran 0 tests in 0.000s & exit 0"
-    } else {
-        "printf 'Ran 0 tests in 0.000s\\n'; exit 0"
-    };
+    const EMPTY_SUITE: &str = "echo Ran 0 tests in 0.000s & exit 0";
     let code = mutator::run_with_clock(
         &[
             OsString::from("--root"),
@@ -453,12 +414,8 @@ fn python_unittest_discovery_with_no_tests_fails_the_baseline() {
 
 #[test]
 fn a_single_python_file_publishes_the_original_snapshot_bytes() {
-    const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
-    const TEST_COMMAND: &str = if cfg!(windows) {
-        "python -c \"from calc import add; assert add(2, 1) == 3\""
-    } else {
-        "python3 -c 'from calc import add; assert add(2, 1) == 3'"
-    };
+    const PYTHON: &str = "python";
+    const TEST_COMMAND: &str = "python -c \"from calc import add; assert add(2, 1) == 3\"";
     let available = std::process::Command::new(PYTHON)
         .arg("--version")
         .stdout(std::process::Stdio::null())

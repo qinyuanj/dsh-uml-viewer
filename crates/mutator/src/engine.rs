@@ -1,8 +1,8 @@
 use crate::{
     cli::Options,
-    clojure, golang, interrupts,
-    isolation::{self, Failure, View},
-    java,
+    clojure,
+    copies::{self, Failure, View},
+    golang, interrupts, java,
     lua::{self, Index},
     metrics::{self, DecideContext, Decision, PublishRequest, TestInputScope},
     python,
@@ -199,14 +199,10 @@ pub(crate) fn relative_from(base: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 pub(crate) fn command_path(directory: &Path, path: &Path) -> String {
-    if cfg!(windows) {
-        relative_from(&resolve(directory), &resolve(path))
-            .unwrap_or_else(|| resolve(path))
-            .display()
-            .to_string()
-    } else {
-        path.to_string_lossy().into_owned()
-    }
+    relative_from(&resolve(directory), &resolve(path))
+        .unwrap_or_else(|| resolve(path))
+        .display()
+        .to_string()
 }
 
 pub(crate) fn diagnostic_label(root: &Path, package: &Path) -> String {
@@ -219,10 +215,6 @@ pub(crate) fn diagnostic_label(root: &Path, package: &Path) -> String {
         relative
     };
     quality_core::process::cmd_quote(&label.display().to_string())
-}
-
-fn quote(path: &Path) -> String {
-    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
 fn collect_reports(directory: &Path, records: &mut Records) {
@@ -326,11 +318,8 @@ fn coverage(root: &Path, options: &Options, files: &[PathBuf]) -> Result<Coverag
             collect_native(root, files, Some(&stale), &mut coverage)?;
             return Ok(coverage);
         };
-        let removal = if cfg!(windows) {
-            "del /f /q coverage\\lcov.info coverage\\luacov.stats.out luacov.stats.out 2>nul & "
-        } else {
-            "rm -f coverage/lcov.info coverage/luacov.stats.out luacov.stats.out\n"
-        };
+        let removal =
+            "del /f /q coverage\\lcov.info coverage\\luacov.stats.out luacov.stats.out 2>nul & ";
         let job = (
             root.to_path_buf(),
             format!("{removal}{command}"),
@@ -351,7 +340,7 @@ fn coverage(root: &Path, options: &Options, files: &[PathBuf]) -> Result<Coverag
             eprintln!("Coverage command exited {}.", result.code);
             return Err(2);
         }
-        let report = isolation::report_path(&view, &job.2);
+        let report = copies::report_path(&view, &job.2);
         let fresh = quality_core::coverage::read_fresh_lcov(&report, root).map_err(|error| {
             eprintln!("Required LCOV report invalid or unavailable: {error}");
             2
@@ -436,22 +425,14 @@ fn rust_coverage(root: &Path, files: &[PathBuf], records: &mut Records) -> Resul
             .map(|module| {
                 let report = quality_core::runner::coverage_report(root, &module, "rust");
                 let relative = report.strip_prefix(root).unwrap_or(&report).to_path_buf();
-                let command = if cfg!(windows) {
-                    let parent = relative_from(&module, report.parent().unwrap())
-                        .unwrap_or_else(|| report.parent().unwrap().to_path_buf());
-                    let report = relative_from(&module, &report).unwrap_or_else(|| report.clone());
-                    format!(
-                        "mkdir \"{}\" 2>nul & cargo llvm-cov --lcov --output-path \"{}\"",
-                        parent.display(),
-                        report.display()
-                    )
-                } else {
-                    format!(
-                        "mkdir -p {}\ncargo llvm-cov --lcov --output-path {}",
-                        quote(report.parent().unwrap()),
-                        quote(&report)
-                    )
-                };
+                let parent = relative_from(&module, report.parent().unwrap())
+                    .unwrap_or_else(|| report.parent().unwrap().to_path_buf());
+                let report = relative_from(&module, &report).unwrap_or_else(|| report.clone());
+                let command = format!(
+                    "mkdir \"{}\" 2>nul & cargo llvm-cov --lcov --output-path \"{}\"",
+                    parent.display(),
+                    report.display()
+                );
                 (module, command, relative)
             })
             .collect();
@@ -474,7 +455,7 @@ fn rust_coverage(root: &Path, files: &[PathBuf], records: &mut Records) -> Resul
             eprintln!("Coverage command exited {}.", result.code);
             return Err(2);
         }
-        let report = isolation::report_path(&view, &class);
+        let report = copies::report_path(&view, &class);
         let text = fs::read_to_string(report).map_err(|error| {
             eprintln!("Coverage report unavailable: {error}");
             2
@@ -498,7 +479,7 @@ fn view_step(view: &View, root: &Path, cwd: &Path, script: &str) -> Result<(i32,
 }
 
 fn merge_report(records: &mut Records, view: &View, report: &Path, package: &Path, anchor: bool) {
-    let path = isolation::report_path(view, report);
+    let path = copies::report_path(view, report);
     let Ok(text) = fs::read_to_string(&path) else {
         return;
     };
@@ -620,9 +601,8 @@ fn collect_custom_native(
     }) {
         return Ok(());
     }
-    let base = isolation::report_path(view, Path::new(""));
-    let lower = quality_core::paths::resolve(root);
-    let tree = isolation::report_tree(&base, &lower);
+    let base = copies::report_path(view, Path::new(""));
+    let tree = quality_core::ReportTree::plain(&base);
     coverage.java = Some(quality_core::native_coverage::jacoco_lines_tree(tree));
     let mut native = if files
         .iter()
@@ -678,7 +658,7 @@ fn collect_custom_native(
 }
 
 fn merge_root_native(coverage: &mut Coverage, view: &View) -> Result<(), i32> {
-    let base = isolation::report_path(view, Path::new(""));
+    let base = copies::report_path(view, Path::new(""));
     let mut reports =
         quality_core::native_coverage::NativeReports::load(&base).map_err(|error| {
             eprintln!("{error}");
@@ -752,12 +732,12 @@ fn merge_module_native(
     module: &Path,
     language: Language,
 ) -> Result<(), i32> {
-    let base = isolation::report_path(view, Path::new(""));
+    let base = copies::report_path(view, Path::new(""));
     let mut native = Default::default();
     let mut java = Vec::new();
     match language {
         Language::Go => {
-            let report = isolation::report_path(
+            let report = copies::report_path(
                 view,
                 &relative(root, &module.join("target/coverage/go/coverage.out")),
             );
@@ -773,7 +753,7 @@ fn merge_module_native(
             native.rebase(&base, root);
         }
         Language::Java => {
-            java = quality_core::native_coverage::jacoco_report(&isolation::report_path(
+            java = quality_core::native_coverage::jacoco_report(&copies::report_path(
                 view,
                 &relative(root, &module.join("target/site/jacoco/jacoco.xml")),
             ));
@@ -816,7 +796,7 @@ fn go_coverage(root: &Path, files: &[PathBuf], coverage: &mut Coverage) -> Resul
             );
             continue;
         }
-        let generated = isolation::report_path(&view, &relative(root, &report));
+        let generated = copies::report_path(&view, &relative(root, &report));
         if !generated.is_file() {
             eprintln!(
                 "Go coverage wrote no {}. Go coverage will be N/A.",
@@ -841,17 +821,10 @@ fn java_coverage(root: &Path, files: &[PathBuf], coverage: &mut Coverage) -> Res
         eprintln!("No pom.xml; skipping Java coverage.");
         return Ok(());
     }
-    let script = if cfg!(windows) {
-        format!(
-            "rmdir /s /q target\\site\\jacoco 2>nul & del /f /q target\\jacoco.exec 2>nul & {}",
-            quality_core::runner::JACOCO_MAVEN.join(" ")
-        )
-    } else {
-        format!(
-            "rm -rf target/site/jacoco target/jacoco.exec\n{}",
-            quality_core::runner::JACOCO_MAVEN.join(" ")
-        )
-    };
+    let script = format!(
+        "rmdir /s /q target\\site\\jacoco 2>nul & del /f /q target\\jacoco.exec 2>nul & {}",
+        quality_core::runner::JACOCO_MAVEN.join(" ")
+    );
     for module in modules {
         let view = View::new(root).map_err(|error| {
             eprintln!("Cannot create a mutation view: {error}");
@@ -867,7 +840,7 @@ fn java_coverage(root: &Path, files: &[PathBuf], coverage: &mut Coverage) -> Res
             );
             continue;
         }
-        if !isolation::report_path(&view, &relative(root, &report)).is_file() {
+        if !copies::report_path(&view, &relative(root, &report)).is_file() {
             eprintln!(
                 "Java coverage wrote no {}. Java coverage will be N/A.",
                 report.display()
@@ -887,16 +860,8 @@ fn clojure_coverage(root: &Path, coverage: &mut Coverage) -> Result<(), i32> {
         eprintln!("Cannot create a mutation view: {error}");
         1
     })?;
-    let script: String = if cfg!(windows) {
-        "clj -M:cov --lcov || (echo clj -M:cov --lcov failed; retrying without --lcov. 1>&2 & clj -M:cov) || (echo Clojure coverage exited non-zero. Clojure coverage will be N/A. 1>&2) & exit /b 0".into()
-    } else {
-        "clj -M:cov --lcov\ncode=$?\nif [ $code -ne 0 ]; then echo 'clj -M:cov --lcov failed; retrying without --lcov.' >&2; clj -M:cov; code=$?; fi\nif [ $code -ne 0 ]; then echo \"Clojure coverage exited $code. Clojure coverage will be N/A.\" >&2; fi\nexit 0".into()
-    };
-    let cleanup = if cfg!(windows) {
-        "(for /d %D in (target\\coverage\\*) do @if not \"%~nxD\"==\"go\" if not \"%~nxD\"==\"java\" if not \"%~nxD\"==\"rust\" if not \"%~nxD\"==\"python\" if not \"%~nxD\"==\"typescript\" if not \"%~nxD\"==\"lua\" rmdir /s /q \"%D\") & (for %F in (target\\coverage\\*) do @if not \"%~nxF\"==\"crapper-stamp.json\" del /f /q \"%F\" 2>nul) & "
-    } else {
-        "for entry in target/coverage/* target/coverage/.[!.]* target/coverage/..?*; do\n  if [ ! -e \"$entry\" ] && [ ! -L \"$entry\" ]; then continue; fi\n  case \"${entry##*/}\" in typescript|rust|go|python|lua|crapper-stamp.json) ;; *) rm -rf -- \"$entry\" || exit 1;; esac\ndone\n"
-    };
+    let script = "clj -M:cov --lcov || (echo clj -M:cov --lcov failed; retrying without --lcov. 1>&2 & clj -M:cov) || (echo Clojure coverage exited non-zero. Clojure coverage will be N/A. 1>&2) & exit /b 0";
+    let cleanup = "(for /d %D in (target\\coverage\\*) do @if not \"%~nxD\"==\"go\" if not \"%~nxD\"==\"java\" if not \"%~nxD\"==\"rust\" if not \"%~nxD\"==\"python\" if not \"%~nxD\"==\"typescript\" if not \"%~nxD\"==\"lua\" rmdir /s /q \"%D\") & (for %F in (target\\coverage\\*) do @if not \"%~nxF\"==\"crapper-stamp.json\" del /f /q \"%F\" 2>nul) & ";
     view_step(&view, root, root, &format!("{cleanup}{script}"))?;
     merge_root_native(coverage, &view)?;
     Ok(())
@@ -1272,7 +1237,7 @@ struct Published {
 #[allow(clippy::too_many_arguments)]
 fn pristine(
     workers: &Workers,
-    #[cfg(windows)] lua_workers: Option<&crate::lua_worker::LuaWorkerPool>,
+    lua_workers: Option<&crate::lua_worker::LuaWorkerPool>,
     root: &Path,
     timings: &mut Timings,
     baselines: &mut Baselines,
@@ -1299,7 +1264,6 @@ fn pristine(
                     return Ok(built);
                 }
             }
-            #[cfg(windows)]
             if let Some(lua_workers) = lua_workers
                 && crate::lua_worker::supports(command)
             {
@@ -1413,7 +1377,7 @@ fn publish(
             test_input: item.test_input.as_deref(),
             test_input_scope: scope_tag.as_deref(),
             tested_at: &clock(),
-            isolation: isolation::level(),
+            isolation: copies::level(),
         },
     ) {
         return Err(Failure::Message(format!(
@@ -1465,7 +1429,7 @@ fn mutate_queued(
     options: &Options,
     files: Vec<Prepared>,
     workers: &Workers,
-    #[cfg(windows)] lua_workers: Option<&crate::lua_worker::LuaWorkerPool>,
+    lua_workers: Option<&crate::lua_worker::LuaWorkerPool>,
     baselines: &mut Baselines,
     clock: &(impl Fn() -> String + Sync),
     timings: &mut Timings,
@@ -1492,7 +1456,6 @@ fn mutate_queued(
         }
         let seconds = match pristine(
             workers,
-            #[cfg(windows)]
             lua_workers,
             root,
             timings,
@@ -1557,7 +1520,6 @@ fn mutate_queued(
             let job = &jobs[lookup[site.file.as_str()]];
             let mutated = sites::apply_site(&job.source, site);
             let view = workers.view(slot);
-            #[cfg(windows)]
             if let Some(lua_workers) = lua_workers {
                 return lua_workers
                     .run_slot(
@@ -1715,9 +1677,7 @@ pub fn mutate(
         }
     }
     let limit = workers::worker_count(usize::MAX, options.max_workers);
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut pool_size = limit.min(queued_sites.max(single_sites));
-    #[cfg(windows)]
     if options.max_workers.is_none()
         && options.value("--test-command").is_none()
         && !crate::lua_worker::persistent_disabled()
@@ -1747,7 +1707,6 @@ pub fn mutate(
     };
     // Declared after `pool` so persistent Lua workers kill and drain their
     // child jobs before `Workers`'s scratch root removes the worker directories.
-    #[cfg(windows)]
     let lua_workers = pool.as_ref().map(crate::lua_worker::LuaWorkerPool::new);
     let mut baselines = Baselines::new();
     let mut changed_any = false;
@@ -1778,7 +1737,6 @@ pub fn mutate(
             options,
             queue,
             workers,
-            #[cfg(windows)]
             lua_workers.as_ref(),
             &mut baselines,
             &clock,
@@ -1799,7 +1757,6 @@ pub fn mutate(
             let workers = pool.as_ref().expect("a selected site needs a worker");
             let standard_lua = language_of(&item.file) == Some(Language::Lua)
                 && options.value("--test-command").is_none();
-            #[cfg(windows)]
             let item_lua_workers = standard_lua.then_some(lua_workers.as_ref()).flatten();
             let mut command = command;
             if standard_lua && let Some(index) = &item.index {
@@ -1827,7 +1784,6 @@ pub fn mutate(
              -> Result<f64, Failure> {
                 pristine(
                     workers,
-                    #[cfg(windows)]
                     item_lua_workers,
                     root,
                     timings,
@@ -1892,7 +1848,6 @@ pub fn mutate(
                                mutated: &str,
                                site_timeout: f64|
              -> Result<i32, Failure> {
-                #[cfg(windows)]
                 if let Some(lua_workers) = item_lua_workers {
                     return lua_workers
                         .run_view(

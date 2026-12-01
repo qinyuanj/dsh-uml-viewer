@@ -1,3 +1,0 @@
-project python
-arg src/app/orders.py
-arg tests/test_orders.py

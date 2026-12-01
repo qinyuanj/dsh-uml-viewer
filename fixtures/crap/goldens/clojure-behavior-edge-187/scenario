@@ -1,4 +1,0 @@
-project clojure
-arg -s
-arg testdata/behavior/edge-187/.
-arg --no-coverage

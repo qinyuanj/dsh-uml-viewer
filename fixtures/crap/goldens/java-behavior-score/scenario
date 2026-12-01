@@ -1,4 +1,0 @@
-project java
-arg -s
-arg testdata/behavior/score/.
-arg --no-coverage

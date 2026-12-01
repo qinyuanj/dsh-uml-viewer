@@ -1,4 +1,3 @@
-#![cfg(windows)]
 #![allow(clippy::disallowed_methods)]
 use crate::support::{child, serial};
 use std::{
@@ -417,6 +416,18 @@ fn scratch_assertion_ignores_other_owners_but_detects_new_fixture_roots() {
     );
 }
 
+fn assert_golden_copies(fixture: &Fixture) {
+    for file in ["app.edn", "app/more.edn", "util.edn"] {
+        assert_eq!(
+            without_test_input(
+                &fs::read(fixture.root().join(".metrics/mutate").join(file)).unwrap()
+            ),
+            without_test_input(&golden_copy(file)),
+            "{file}"
+        );
+    }
+}
+
 #[test]
 fn real_cargo_in_copies_publishes_the_original_bytes() {
     let _serial = serial();
@@ -434,15 +445,7 @@ fn real_cargo_in_copies_publishes_the_original_bytes() {
         "app/src/more.rs",
     ];
     assert_eq!(fixture.run(&targets), ExitCode::SUCCESS);
-    for file in ["app.edn", "app/more.edn", "util.edn"] {
-        assert_eq!(
-            without_test_input(
-                &fs::read(fixture.root().join(".metrics/mutate").join(file)).unwrap()
-            ),
-            without_test_input(&golden_copy(file)),
-            "{file}"
-        );
-    }
+    assert_golden_copies(&fixture);
     let rerun = [
         "--coverage-command",
         &coverage,
@@ -453,15 +456,7 @@ fn real_cargo_in_copies_publishes_the_original_bytes() {
         "app/src/more.rs",
     ];
     assert_eq!(fixture.run(&rerun), ExitCode::SUCCESS);
-    for file in ["app.edn", "app/more.edn", "util.edn"] {
-        assert_eq!(
-            without_test_input(
-                &fs::read(fixture.root().join(".metrics/mutate").join(file)).unwrap()
-            ),
-            without_test_input(&golden_copy(file)),
-            "{file}"
-        );
-    }
+    assert_golden_copies(&fixture);
     assert!(
         !fixture.root().join("target").exists(),
         "all Cargo/test artifacts belong to copies"
@@ -505,25 +500,9 @@ fn windows_copies_publish_the_original_bytes_with_copy_isolation() {
         "app/src/more.rs",
     ];
     assert_eq!(fixture.run(&targets), ExitCode::SUCCESS);
-    for file in ["app.edn", "app/more.edn", "util.edn"] {
-        assert_eq!(
-            without_test_input(
-                &fs::read(fixture.root().join(".metrics/mutate").join(file)).unwrap()
-            ),
-            without_test_input(&golden_copy(file)),
-            "{file}"
-        );
-    }
+    assert_golden_copies(&fixture);
     assert_eq!(fixture.run(&targets[3..]), ExitCode::SUCCESS);
-    for file in ["app.edn", "app/more.edn", "util.edn"] {
-        assert_eq!(
-            without_test_input(
-                &fs::read(fixture.root().join(".metrics/mutate").join(file)).unwrap()
-            ),
-            without_test_input(&golden_copy(file)),
-            "{file}"
-        );
-    }
+    assert_golden_copies(&fixture);
     assert!(
         !fixture.root().join("target").exists(),
         "all Cargo/test artifacts belong to copies"
@@ -730,45 +709,31 @@ fn copy_brings_every_outside_path_beside_every_command_copy() {
 }
 
 #[test]
-fn a_copy_path_inside_the_project_is_refused_before_any_command() {
+fn invalid_copy_paths_are_refused_before_any_command() {
     let _serial = serial();
-    let fixture = Fixture::new();
-    let marker = fixture.directory.join("ran.txt");
-    let command = format!("echo ran > {}", quoted(&marker));
-    let refused = [
-        "--no-coverage",
-        "--mutate-all",
-        "--test-command",
-        &command,
-        "--copy",
-        "app/src",
-        "app/src/lib.rs",
-    ];
-    assert_eq!(fixture.run(&refused), ExitCode::from(1));
-    assert!(!marker.exists(), "no command may run");
-}
-
-#[test]
-fn a_copy_path_named_after_the_slots_output_is_refused_before_any_command() {
-    let _serial = serial();
-    let fixture = Fixture::new();
-    let output = fixture.directory.join("output");
-    fs::create_dir_all(&output).unwrap();
-    fs::write(output.join("bundle.txt"), "bundle\n").unwrap();
-    let marker = fixture.directory.join("ran.txt");
-    let command = format!("echo ran > {}", quoted(&marker));
-    let refused = [
-        "--no-coverage",
-        "--mutate-all",
-        "--test-command",
-        &command,
-        "--copy",
-        "../output",
-        "app/src/lib.rs",
-    ];
-    assert_eq!(fixture.run(&refused), ExitCode::from(1));
-    assert!(!marker.exists(), "no command may run");
-    assert!(!fixture.root().join(".metrics/mutate").exists());
+    for bad in ["app/src", "../output"] {
+        let fixture = Fixture::new();
+        let output = fixture.directory.join("output");
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join("bundle.txt"), "bundle\n").unwrap();
+        let marker = fixture.directory.join("ran.txt");
+        let command = format!("echo ran > {}", quoted(&marker));
+        assert_eq!(
+            fixture.run(&[
+                "--no-coverage",
+                "--mutate-all",
+                "--test-command",
+                &command,
+                "--copy",
+                bad,
+                "app/src/lib.rs",
+            ]),
+            ExitCode::from(1),
+            "{bad}"
+        );
+        assert!(!marker.exists(), "{bad}: no command may run");
+        assert!(!fixture.root().join(".metrics/mutate").exists(), "{bad}");
+    }
 }
 
 fn junction(link: &Path, target: &Path) {
@@ -1080,52 +1045,36 @@ fn assert_all_ended(pids: &[u32]) {
 use std::time::Duration;
 
 #[test]
-fn a_normal_exit_leaves_no_descendant_and_no_copy() {
+fn normal_and_timed_out_mutants_leave_no_descendant_or_copy() {
     let _serial = serial();
-    let fixture = Fixture::new();
-    let helper = helper(&fixture.directory);
-    let pids = fixture.directory.join("pids.txt");
-    let command = format!("{} daemon {}", quoted(&helper), quoted(&pids));
-    let (code, watched) = watching(
-        &fixture,
-        &pids,
-        &[
-            "--no-coverage",
-            "--mutate-all",
-            "--test-command",
-            &command,
-            "app/src/more.rs",
-        ],
-    );
-    assert_eq!(code, ExitCode::from(3), "the command exits 0: survived");
-    assert_all_ended(&watched);
-    fixture.assert_no_scratch();
-}
-
-#[test]
-fn a_timed_out_mutant_leaves_no_process_and_no_copy() {
-    let _serial = serial();
-    let fixture = Fixture::new();
-    let helper = helper(&fixture.directory);
-    let pids = fixture.directory.join("pids.txt");
-    let command = format!("{} hang {}", quoted(&helper), quoted(&pids));
-    let (code, watched) = watching(
-        &fixture,
-        &pids,
-        &[
-            "--no-coverage",
-            "--mutate-all",
-            "--test-command",
-            &command,
-            "app/src/more.rs",
-        ],
-    );
-    assert_eq!(code, ExitCode::SUCCESS, "the timed-out mutant is killed");
-    assert_all_ended(&watched);
-    let snapshot = fs::read_to_string(fixture.root().join(".metrics/mutate/app/more.edn")).unwrap();
-    assert!(snapshot.contains(":killed 1"), "{snapshot}");
-    assert!(snapshot.contains(":survived 0"), "{snapshot}");
-    fixture.assert_no_scratch();
+    for (mode, expected) in [("daemon", ExitCode::from(3)), ("hang", ExitCode::SUCCESS)] {
+        let fixture = Fixture::new();
+        let helper = helper(&fixture.directory);
+        let pids = fixture.directory.join("pids.txt");
+        let command = format!("{} {mode} {}", quoted(&helper), quoted(&pids));
+        let (code, watched) = watching(
+            &fixture,
+            &pids,
+            &[
+                "--no-coverage",
+                "--mutate-all",
+                "--test-command",
+                &command,
+                "app/src/more.rs",
+            ],
+        );
+        assert_eq!(code, expected, "{mode}");
+        assert_all_ended(&watched);
+        if mode == "hang" {
+            let snapshot =
+                fs::read_to_string(fixture.root().join(".metrics/mutate/app/more.edn")).unwrap();
+            assert!(
+                snapshot.contains(":killed 1") && snapshot.contains(":survived 0"),
+                "{snapshot}"
+            );
+        }
+        fixture.assert_no_scratch();
+    }
 }
 
 #[test]

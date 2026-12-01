@@ -30,11 +30,7 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 fn run(program: &str, args: &[&str], cwd: &Path, cache: &Path) -> std::io::Result<Output> {
-    let program = if cfg!(windows) && program == "npm" {
-        "npm.cmd"
-    } else {
-        program
-    };
+    let program = if program == "npm" { "npm.cmd" } else { program };
     Command::new(program)
         .args(args)
         .current_dir(cwd)
@@ -113,7 +109,7 @@ fn python_available(project: &Project) -> bool {
     available(
         std::env::var("CRAPPER_TEST_PYTHON")
             .as_deref()
-            .unwrap_or(if cfg!(windows) { "python" } else { "python3" }),
+            .unwrap_or("python"),
         &["-c", "import coverage; assert coverage.__version__ >= '7'"],
         project,
         "Python",

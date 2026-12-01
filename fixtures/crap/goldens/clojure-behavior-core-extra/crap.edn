@@ -1,3 +1,0 @@
-{:entries [
-  {:name "foo", :namespace "core-extra", :complexity 1, :coverage nil, :crap nil}
-]}

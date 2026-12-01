@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 edn = { path = "../edn" }
 chrono = "0.4"
-libc = "0.2"
 # Pinned to the grammar the Python tools parse with (tree-sitter-language-pack
 # 1.21.0 ships tree-sitter-rust 0.24.2 regenerated at ABI 14); a full node walk
 # is byte-identical across the workspace and the cargo registry sources.

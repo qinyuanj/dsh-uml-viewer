@@ -1,3 +1,0 @@
-{:entries [
-  {:name "Real", :namespace "example.com/quality/go/testdata/behavior/declarations", :complexity 1, :coverage nil, :crap nil}
-]}

@@ -1,3 +1,0 @@
-{:entries [
-  {:name "foo", :namespace "testdata.behavior.complexity-25.core", :complexity 3, :coverage nil, :crap nil}
-]}

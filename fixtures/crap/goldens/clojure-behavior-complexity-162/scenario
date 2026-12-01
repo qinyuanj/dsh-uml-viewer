@@ -1,4 +1,0 @@
-project clojure
-arg -s
-arg testdata/behavior/complexity-162/.
-arg --no-coverage

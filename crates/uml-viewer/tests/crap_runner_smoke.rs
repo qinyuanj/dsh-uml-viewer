@@ -50,11 +50,9 @@ fn on_path(program: &str) -> bool {
             if candidate.is_file() {
                 return true;
             }
-            if cfg!(windows) {
-                for extension in ["exe", "cmd", "bat"] {
-                    if directory.join(format!("{program}.{extension}")).is_file() {
-                        return true;
-                    }
+            for extension in ["exe", "cmd", "bat"] {
+                if directory.join(format!("{program}.{extension}")).is_file() {
+                    return true;
                 }
             }
         }
@@ -72,13 +70,9 @@ fn skip(language: &str, reason: &str) {
 }
 
 fn clj_version() -> std::io::Result<std::process::Output> {
-    if cfg!(windows) {
-        Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()))
-            .args(["/d", "/c", "clj --version"])
-            .output()
-    } else {
-        Command::new("clj").arg("--version").output()
-    }
+    Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()))
+        .args(["/d", "/c", "clj --version"])
+        .output()
 }
 
 fn clj_usable() -> Result<(), String> {

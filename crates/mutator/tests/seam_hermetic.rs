@@ -24,11 +24,7 @@ fn pristine_rejects_zero_discovered_tests_without_external_python() {
         "pub fn flag(x: bool) -> i32 { if x { 1 } else { 0 } }\n",
     )
     .unwrap();
-    let command = if cfg!(windows) {
-        "echo Ran 0 tests in 0.001s"
-    } else {
-        "printf 'Ran 0 tests in 0.001s\\n'"
-    };
+    let command = "echo Ran 0 tests in 0.001s";
     let args: Vec<OsString> = [
         "--root",
         &dir.to_string_lossy(),

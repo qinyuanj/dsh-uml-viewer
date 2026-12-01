@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", windows))]
 use std::{
     ffi::OsString,
     fs,
@@ -24,11 +23,7 @@ impl Project {
         fs::write(path, text).unwrap();
     }
     fn run(&self, file: &str) -> ExitCode {
-        let command = if cfg!(windows) {
-            "if exist \"%MUTATOR_VIEW%\\mutation\" (exit /b 1) else (exit /b 0)"
-        } else {
-            "test ! -f \"$MUTATOR_VIEW/mutation\""
-        };
+        let command = "if exist \"%MUTATOR_VIEW%\\mutation\" (exit /b 1) else (exit /b 0)";
         mutator::run_with_clock(
             &[
                 OsString::from("--root"),

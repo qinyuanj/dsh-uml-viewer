@@ -1,9 +1,8 @@
 use crate::{
+    copies::{Failure, View},
     copies::{PreparedSlot, Slot},
     engine::{self, Command},
-    interrupts,
-    isolation::{Failure, View},
-    scratch,
+    interrupts, scratch,
     workers::Workers,
 };
 use quality_core::{
@@ -951,192 +950,127 @@ mod tests {
         }
     }
 
-    #[test]
-    fn infinite_loop_mutant_times_out_kills_tree_and_recovers() {
-        if !lua_ready() {
-            return;
-        }
-        let _guard = env_lock();
-        unsafe { std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT") };
-        let (_root, project) = fixture_project();
-        let view = View::new(&project).unwrap();
-        let mut worker = LuaSlotWorker::new();
-        let mut argv = lua::plan(&project, None);
+    fn run_worker(
+        worker: &mut LuaSlotWorker,
+        view: &View,
+        project: &Path,
+        command: &Command,
+        mutant: Option<(&Path, &str)>,
+        timeout: Duration,
+    ) -> (i32, Duration) {
+        let (code, elapsed, _) =
+            unwrap_run(worker.run(view, project, project, command, mutant, Some(timeout)));
+        (code, elapsed)
+    }
+
+    fn lua_command(project: &Path) -> Command {
+        let mut argv = lua::plan(project, None);
         argv.push("--no-keep-going".into());
-        let command = Command::Argv(argv);
-        let calc = project.join("src/calc.lua");
-
-        // Warm baseline passes.
-        let (code, _, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            None,
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0);
-
-        // Mutate calc.add to an infinite loop -> must time out with 124.
-        let loop_source = "local M = {}\nfunction M.add(x) while true do end end\nfunction M.double(x) return x * 2 end\nreturn M\n";
-        let (code, elapsed, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&calc, loop_source)),
-            Some(Duration::from_millis(300)),
-        ));
-        assert_eq!(code, 124, "infinite loop must time out with 124");
-        assert!(
-            elapsed < Duration::from_secs(5),
-            "timeout must terminate promptly, took {elapsed:?}"
-        );
-        assert!(worker.slot_dirty, "timed-out slot must be marked dirty");
-
-        // Next run on pristine source must recover cleanly and pass.
-        let (code, _, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            None,
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0, "next run after timeout must recover cleanly");
+        Command::Argv(argv)
     }
 
     #[test]
-    fn dirty_file_write_and_os_exit_trigger_pristine_reset() {
+    fn worker_handles_timeout_dirty_write_exit_and_syntax_error() {
         if !lua_ready() {
             return;
         }
         let _guard = env_lock();
         unsafe { std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT") };
         let (_root, project) = fixture_project();
-        // Add a spec that runs first (alphabetically before add_spec.lua) and
-        // fails if a stray artifact file from an earlier mutant exists.
         fs::write(
             project.join("spec/a_clean_spec.lua"),
-            r#"describe("cleanliness", function()
-  it("has no leftover artifact", function()
-    local f = io.open("stray_artifact.txt", "r")
-    if f then f:close() end
-    assert.is_nil(f)
-  end)
-end)
-"#,
+            "describe('cleanliness', function()\n  it('has no leftover artifact', function()\n    local f = io.open('stray_artifact.txt', 'r')\n    if f then f:close() end\n    assert.is_nil(f)\n  end)\nend)\n",
         )
         .unwrap();
-
         let view = View::new(&project).unwrap();
         let mut worker = LuaSlotWorker::new();
-        let mut argv = lua::plan(&project, None);
-        argv.push("--no-keep-going".into());
-        let command = Command::Argv(argv);
+        let command = lua_command(&project);
         let calc = project.join("src/calc.lua");
+        let ten = Duration::from_secs(10);
 
-        // 1. Mutant writes a file inside the project copy -> dirty reset must wipe it.
-        let writer_source = r#"local M = {}
-function M.add(x)
-  local f = assert(io.open("stray_artifact.txt", "w"))
-  f:write("dirty")
-  f:close()
-  return x + 1
-end
-function M.double(x) return x * 2 end
-return M
-"#;
-        let (code, _, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&calc, writer_source)),
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0, "writer mutant satisfies assertions on its own run");
-        assert!(worker.slot_dirty, "file write must mark slot dirty");
-
-        // Next pristine run must NOT see stray_artifact.txt.
-        let (code, _, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            None,
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0, "pristine reset must remove stray_artifact.txt");
-
-        // 2. Mutant calls os.exit(1) -> must return 1 (killed) and trigger dirty reset.
-        let exit_source = r#"local M = {}
-function M.add(x) os.exit(1) end
-function M.double(x) return x * 2 end
-return M
-"#;
-        let (code, _, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&calc, exit_source)),
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 1, "os.exit(1) must return exit code 1");
-        assert!(worker.slot_dirty, "os.exit must mark slot dirty");
-
-        // Next pristine run must recover and pass.
-        let (code, _, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            None,
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0, "next run after os.exit(1) must pass cleanly");
-    }
-
-    #[test]
-    fn syntax_error_mutant_returns_killed_and_keeps_worker_warm() {
-        if !lua_ready() {
-            return;
-        }
-        let _guard = env_lock();
-        unsafe { std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT") };
-        let (_root, project) = fixture_project();
-        let view = View::new(&project).unwrap();
-        let mut worker = LuaSlotWorker::new();
-        let mut argv = lua::plan(&project, None);
-        argv.push("--no-keep-going".into());
-        let command = Command::Argv(argv);
-        let calc = project.join("src/calc.lua");
-
-        let broken_source = "local M = {\nfunction M.add(x) return x +* 1 end\n";
-        let (code, _, _) = unwrap_run(worker.run(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&calc, broken_source)),
-            Some(Duration::from_secs(10)),
-        ));
-        assert_ne!(code, 0, "syntax error must kill mutant");
-        assert!(
-            !worker.slot_dirty && worker.worker.is_some(),
-            "syntax error must keep the persistent worker warm"
+        // Warm baseline passes.
+        assert_eq!(
+            run_worker(&mut worker, &view, &project, &command, None, ten).0,
+            0
         );
 
-        let (code, _, _) = unwrap_run(worker.run(
+        // Syntax error kills mutant while keeping the worker warm.
+        let broken = "local M = {\nfunction M.add(x) return x +* 1 end\n";
+        assert_ne!(
+            run_worker(
+                &mut worker,
+                &view,
+                &project,
+                &command,
+                Some((&calc, broken)),
+                ten
+            )
+            .0,
+            0
+        );
+        assert!(!worker.slot_dirty && worker.worker.is_some());
+        assert_eq!(
+            run_worker(&mut worker, &view, &project, &command, None, ten).0,
+            0
+        );
+
+        // Infinite loop times out with 124, marks slot dirty, and recovers on pristine run.
+        let loop_src = "local M = {}\nfunction M.add(x) while true do end end\nfunction M.double(x) return x * 2 end\nreturn M\n";
+        let (code, elapsed) = run_worker(
+            &mut worker,
             &view,
             &project,
-            &project,
             &command,
-            None,
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0, "warm worker must pass on next pristine run");
+            Some((&calc, loop_src)),
+            Duration::from_millis(300),
+        );
+        assert_eq!(code, 124);
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+        assert!(worker.slot_dirty);
+        assert_eq!(
+            run_worker(&mut worker, &view, &project, &command, None, ten).0,
+            0
+        );
+
+        // Dirty file write marks slot dirty and is wiped before the next pristine run.
+        let writer = "local M = {}\nfunction M.add(x)\n  local f = assert(io.open('stray_artifact.txt', 'w'))\n  f:write('dirty'); f:close()\n  return x + 1\nend\nfunction M.double(x) return x * 2 end\nreturn M\n";
+        assert_eq!(
+            run_worker(
+                &mut worker,
+                &view,
+                &project,
+                &command,
+                Some((&calc, writer)),
+                ten
+            )
+            .0,
+            0
+        );
+        assert!(worker.slot_dirty);
+        assert_eq!(
+            run_worker(&mut worker, &view, &project, &command, None, ten).0,
+            0
+        );
+
+        // os.exit(1) kills mutant, marks slot dirty, and recovers cleanly.
+        let exit_src = "local M = {}\nfunction M.add(x) os.exit(1) end\nfunction M.double(x) return x * 2 end\nreturn M\n";
+        assert_eq!(
+            run_worker(
+                &mut worker,
+                &view,
+                &project,
+                &command,
+                Some((&calc, exit_src)),
+                ten
+            )
+            .0,
+            1
+        );
+        assert!(worker.slot_dirty);
+        assert_eq!(
+            run_worker(&mut worker, &view, &project, &command, None, ten).0,
+            0
+        );
     }
 
     #[test]
@@ -1231,7 +1165,7 @@ return M
     }
 
     #[test]
-    fn dep_pruning_tracks_dofile_io_open_and_lfs_dir_soundly() {
+    fn dep_pruning_soundness_covers_dynamic_reads_and_helpers() {
         if !lua_ready() {
             return;
         }
@@ -1241,6 +1175,9 @@ return M
             std::env::remove_var("MUTATOR_LUA_NO_DEP_PRUNE");
         }
         let root = scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let ten = Duration::from_secs(10);
+
+        // 1. dofile, io.open, and lfs.dir stay sound under dep pruning.
         let project = root.path().join("sound");
         fs::create_dir_all(project.join("src")).unwrap();
         fs::create_dir_all(project.join("spec")).unwrap();
@@ -1249,133 +1186,91 @@ return M
             "return { default = { ROOT = {'spec'}, lpath = 'src/?.lua' } }\n",
         )
         .unwrap();
-        fs::write(project.join("src/a.lua"), "return { v = 1 }\n").unwrap();
-        fs::write(project.join("src/b.lua"), "return { v = 2 }\n").unwrap();
-        fs::write(project.join("src/c.lua"), "return { v = 3 }\n").unwrap();
-        fs::write(
-            project.join("spec/dofile_spec.lua"),
-            "describe('dofile', function()\n  it('loads a', function()\n    assert.are.equal(1, dofile('src/a.lua').v)\n  end)\nend)\n",
-        )
-        .unwrap();
-        fs::write(
-            project.join("spec/read_spec.lua"),
-            "describe('read', function()\n  it('reads b', function()\n    local f = assert(io.open('src/b.lua', 'rb'))\n    local text = f:read('*a')\n    f:close()\n    assert.is_truthy(text:find('v = 2', 1, true))\n  end)\nend)\n",
-        )
-        .unwrap();
-        fs::write(
-            project.join("spec/dir_spec.lua"),
-            "local lfs = require('lfs')\ndescribe('dir', function()\n  it('scans src', function()\n    local count = 0\n    for name in lfs.dir('src') do\n      if name:sub(-4) == '.lua' then count = count + 1 end\n    end\n    assert.are.equal(3, count)\n    local c = dofile('src/c.lua')\n    assert.are.equal(3, c.v)\n  end)\nend)\n",
-        )
-        .unwrap();
-
+        for (f, c) in [
+            ("src/a.lua", "return { v = 1 }\n"),
+            ("src/b.lua", "return { v = 2 }\n"),
+            ("src/c.lua", "return { v = 3 }\n"),
+            (
+                "spec/dofile_spec.lua",
+                "describe('dofile', function() it('loads a', function() assert.are.equal(1, dofile('src/a.lua').v) end) end)\n",
+            ),
+            (
+                "spec/read_spec.lua",
+                "describe('read', function() it('reads b', function() local f = assert(io.open('src/b.lua', 'rb')); local t = f:read('*a'); f:close(); assert.is_truthy(t:find('v = 2', 1, true)) end) end)\n",
+            ),
+            (
+                "spec/dir_spec.lua",
+                "local lfs = require('lfs'); describe('dir', function() it('scans src', function() local n = 0; for name in lfs.dir('src') do if name:sub(-4) == '.lua' then n = n + 1 end end; assert.are.equal(3, n); assert.are.equal(3, dofile('src/c.lua').v) end) end)\n",
+            ),
+        ] {
+            fs::write(project.join(f), c).unwrap();
+        }
         let workers = Workers::new(&project, 1).unwrap();
         let pool = LuaWorkerPool::new(&workers);
         let view = workers.view(0);
-        let mut argv = lua::plan(&project, None);
-        argv.push("--no-keep-going".into());
-        let command = Command::Argv(argv);
-
-        // Baseline discovers deps cleanly.
-        let (code, _, _) = unwrap_run(pool.run_view(
-            &view,
-            &project,
-            &project,
-            &command,
-            None,
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0, "baseline must pass");
-
-        // Mutating a.lua must be killed by dofile_spec.lua.
-        let (code, _, _) = unwrap_run(pool.run_view(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&project.join("src/a.lua"), "return { v = 99 }\n")),
-            Some(Duration::from_secs(10)),
-        ));
-        assert_ne!(code, 0, "dofile dependency must not be pruned");
-
-        // Mutating b.lua must be killed by read_spec.lua.
-        let (code, _, _) = unwrap_run(pool.run_view(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&project.join("src/b.lua"), "return { v = 99 }\n")),
-            Some(Duration::from_secs(10)),
-        ));
-        assert_ne!(code, 0, "io.open read dependency must not be pruned");
-
-        // Mutating c.lua must be killed by dir_spec.lua (always_run via lfs.dir).
-        let (code, _, _) = unwrap_run(pool.run_view(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&project.join("src/c.lua"), "return { v = 99 }\n")),
-            Some(Duration::from_secs(10)),
-        ));
-        assert_ne!(code, 0, "lfs.dir spec must stay always_run");
-    }
-
-    #[test]
-    fn dep_pruning_keeps_all_specs_when_helper_loads_target() {
-        if !lua_ready() {
-            return;
+        let command = lua_command(&project);
+        assert_eq!(
+            unwrap_run(pool.run_view(&view, &project, &project, &command, None, Some(ten))).0,
+            0
+        );
+        for file in ["src/a.lua", "src/b.lua", "src/c.lua"] {
+            let mutant = project.join(file);
+            assert_ne!(
+                unwrap_run(pool.run_view(
+                    &view,
+                    &project,
+                    &project,
+                    &command,
+                    Some((&mutant, "return { v = 99 }\n")),
+                    Some(ten)
+                ))
+                .0,
+                0,
+                "{file} must not be pruned"
+            );
         }
-        let _guard = env_lock();
-        unsafe {
-            std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT");
-            std::env::remove_var("MUTATOR_LUA_NO_DEP_PRUNE");
-        }
-        let root = scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let project = root.path().join("helper");
-        fs::create_dir_all(project.join("src")).unwrap();
-        fs::create_dir_all(project.join("spec")).unwrap();
-        fs::write(
-            project.join(".busted"),
-            "return { default = { ROOT = {'spec'}, lpath = 'src/?.lua', helper = 'spec/helper.lua' } }\n",
-        )
-        .unwrap();
-        fs::write(project.join("src/shared.lua"), "return { ok = true }\n").unwrap();
-        fs::write(
-            project.join("spec/helper.lua"),
-            "_G.SHARED_OK = require('shared').ok\n",
-        )
-        .unwrap();
-        fs::write(
-            project.join("spec/check_spec.lua"),
-            "describe('check', function()\n  it('sees helper', function()\n    assert.is_true(_G.SHARED_OK)\n  end)\nend)\n",
-        )
-        .unwrap();
 
-        let workers = Workers::new(&project, 1).unwrap();
+        // 2. Helper loading a target keeps all specs running.
+        let helper_proj = root.path().join("helper");
+        fs::create_dir_all(helper_proj.join("src")).unwrap();
+        fs::create_dir_all(helper_proj.join("spec")).unwrap();
+        for (f, c) in [
+            (
+                ".busted",
+                "return { default = { ROOT = {'spec'}, lpath = 'src/?.lua', helper = 'spec/helper.lua' } }\n",
+            ),
+            ("src/shared.lua", "return { ok = true }\n"),
+            ("spec/helper.lua", "_G.SHARED_OK = require('shared').ok\n"),
+            (
+                "spec/check_spec.lua",
+                "describe('check', function() it('sees helper', function() assert.is_true(_G.SHARED_OK) end) end)\n",
+            ),
+        ] {
+            fs::write(helper_proj.join(f), c).unwrap();
+        }
+        let workers = Workers::new(&helper_proj, 1).unwrap();
         let pool = LuaWorkerPool::new(&workers);
         let view = workers.view(0);
-        let mut argv = lua::plan(&project, None);
-        argv.push("--no-keep-going".into());
-        let command = Command::Argv(argv);
-
-        let (code, _, _) = unwrap_run(pool.run_view(
-            &view,
-            &project,
-            &project,
-            &command,
-            None,
-            Some(Duration::from_secs(10)),
-        ));
-        assert_eq!(code, 0, "baseline with helper must pass");
-
-        let (code, _, _) = unwrap_run(pool.run_view(
-            &view,
-            &project,
-            &project,
-            &command,
-            Some((&project.join("src/shared.lua"), "return { ok = false }\n")),
-            Some(Duration::from_secs(10)),
-        ));
-        assert_ne!(code, 0, "helper dependency mutation must be killed");
+        let command = lua_command(&helper_proj);
+        assert_eq!(
+            unwrap_run(pool.run_view(&view, &helper_proj, &helper_proj, &command, None, Some(ten)))
+                .0,
+            0
+        );
+        assert_ne!(
+            unwrap_run(pool.run_view(
+                &view,
+                &helper_proj,
+                &helper_proj,
+                &command,
+                Some((
+                    &helper_proj.join("src/shared.lua"),
+                    "return { ok = false }\n"
+                )),
+                Some(ten)
+            ))
+            .0,
+            0
+        );
     }
 }

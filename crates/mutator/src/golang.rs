@@ -24,13 +24,8 @@ pub fn test_plan(root: &Path, source: &Path) -> (Vec<String>, PathBuf) {
 }
 
 pub fn coverage_script() -> String {
-    if cfg!(windows) {
-        "mkdir target\\coverage\\go 2>nul & del /f /q target\\coverage\\go\\coverage.out 2>nul & go test ./... -coverprofile=target/coverage/go/coverage.out"
-            .into()
-    } else {
-        "mkdir -p target/coverage/go\nrm -f target/coverage/go/coverage.out\nexec go test ./... -coverprofile=target/coverage/go/coverage.out"
-            .into()
-    }
+    "mkdir target\\coverage\\go 2>nul & del /f /q target\\coverage\\go\\coverage.out 2>nul & go test ./... -coverprofile=target/coverage/go/coverage.out"
+        .into()
 }
 
 #[cfg(test)]

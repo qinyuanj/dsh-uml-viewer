@@ -3,7 +3,7 @@ use quality_core::{
     grammar::{Grammar, Node},
     language::{Language, is_test_file, language_of},
     paths::{relative_posix, resolve},
-    process::{cmd_quote, shlex_quote},
+    process::cmd_quote,
     runner::{modules_with, nearest},
     serde_json::{self, Value},
 };
@@ -73,22 +73,10 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Option<Covera
     let scripts = data.get("scripts").and_then(Value::as_object);
     let report = quality_core::runner::coverage_report(root, package, "typescript");
     let directory = report.parent().expect("coverage report directory");
-    let quoted = |path: &Path| shlex_quote(&path.to_string_lossy());
     let custom = scripts.is_some_and(|scripts| scripts.contains_key("coverage"));
-    // A Windows command runs in a copy of the project, so every path it writes
-    // must be relative to the package it runs in: an absolute path would name
-    // the real project and write there. `engine::command_path` is the same rule
-    // the Python script follows; a Linux view is mounted at the real path, so
-    // its scripts keep absolute ones and the original's POSIX text.
     let reports = crate::engine::command_path(package, directory);
     let report_text = crate::engine::command_path(package, &report);
-    // `if ... (block)` before a `&` makes cmd read the rest of the line as the
-    // block's tail, so every `if` here is parenthesized and sits last.
-    let mut script = if cfg!(windows) {
-        format!("rmdir /s /q \"{reports}\" 2>nul & mkdir \"{reports}\" 2>nul")
-    } else {
-        format!("rm -rf -- {0} && mkdir -p {0}\n", quoted(directory))
-    };
+    let mut script = format!("rmdir /s /q \"{reports}\" 2>nul & mkdir \"{reports}\" 2>nul");
     let command = if custom {
         vec!["npm".into(), "run".into(), "coverage".into()]
     } else {
@@ -114,24 +102,11 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Option<Covera
                     || "@vitest/coverage-v8".into(),
                     |version| format!("@vitest/coverage-v8@{version}"),
                 );
-                if cfg!(windows) {
-                    script.push_str(&format!(
-                        " & echo Installing {spec} so Vitest can write LCOV. The install happens in the copy; package.json and the lockfile are never changed in the project. 1>&2 & npm install --no-save --no-package-lock {spec} || (exit /b 0)"
-                    ));
-                } else {
-                    script.push_str(&format!(
-                        "echo 'Installing {spec} so Vitest can write LCOV. The install happens in the view; package.json and the lockfile are never changed in the project.' >&2\n\
-                         npm install --no-save --no-package-lock {spec} || exit 0\n"
-                    ));
-                }
+                script.push_str(&format!(
+                    " & echo Installing {spec} so Vitest can write LCOV. The install happens in the copy; package.json and the lockfile are never changed in the project. 1>&2 & npm install --no-save --no-package-lock {spec} || (exit /b 0)"
+                ));
             }
-            // npm writes a `vitest.cmd` shim beside the POSIX one; cmd.exe can
-            // only run that one.
-            let binary = package.join("node_modules/.bin").join(if cfg!(windows) {
-                "vitest.cmd"
-            } else {
-                "vitest"
-            });
+            let binary = package.join("node_modules/.bin/vitest.cmd");
             let mut command = if binary.is_file() {
                 vec![binary.to_string_lossy().into_owned()]
             } else {
@@ -161,52 +136,24 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Option<Covera
             quality_core::runners::typescript::c8_command(&reports)
         }
     };
-    // cmd has no line separators inside one `/c` string, so the whole script is
-    // one `&` chain; each failure guard is a `||` block, which cmd keeps whole.
     let rendered = command
         .iter()
-        .map(|arg| {
-            if cfg!(windows) {
-                cmd_quote(arg)
-            } else {
-                shlex_quote(arg)
-            }
-        })
+        .map(|arg| cmd_quote(arg))
         .collect::<Vec<_>>()
         .join(" ");
-    if cfg!(windows) {
-        // cmd parses these diagnostics before it runs the coverage command, so
-        // both the package and the report path are quoted: see
-        // `engine::diagnostic_label`.
-        let package_label = crate::engine::diagnostic_label(root, package);
-        let report_echo = cmd_quote(&report_text);
+    let package_label = crate::engine::diagnostic_label(root, package);
+    let report_echo = cmd_quote(&report_text);
+    script.push_str(&format!(
+        " & {rendered} || (echo TypeScript coverage failed in {package_label}. TypeScript coverage will be N/A. 1>&2 & exit /b 0)"
+    ));
+    if !custom {
         script.push_str(&format!(
-            " & {rendered} || (echo TypeScript coverage failed in {package_label}. TypeScript coverage will be N/A. 1>&2 & exit /b 0)"
+            " & ( if not exist \"{report_text}\" (echo TypeScript coverage wrote no {report_echo}. TypeScript coverage will be N/A. 1>&2) )"
         ));
-        if !custom {
-            script.push_str(&format!(
-                " & ( if not exist \"{report_text}\" (echo TypeScript coverage wrote no {report_echo}. TypeScript coverage will be N/A. 1>&2) )"
-            ));
-        }
-        script.push_str(" & exit /b 0");
-    } else {
-        script.push_str(&format!(
-            "{rendered}\ncode=$?\n\
-             if [ \"$code\" != 0 ]; then echo \"TypeScript coverage exited $code in {}. TypeScript coverage will be N/A.\" >&2; exit 0; fi\n",
-            package.display()
-        ));
-        if !custom {
-            script.push_str(&format!(
-                "if [ ! -f {} ]; then echo 'TypeScript coverage wrote no {}. TypeScript coverage will be N/A.' >&2; fi\n",
-                quoted(&report),
-                report.display()
-            ));
-        }
     }
+    script.push_str(" & exit /b 0");
     Some(Coverage {
         script,
-        // `npm run coverage` writes the project's own report; the original
-        // reads coverage/lcov.info from the root without anchoring it.
         report: if custom {
             PathBuf::from("coverage/lcov.info")
         } else {

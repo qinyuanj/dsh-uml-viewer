@@ -1,5 +1,5 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
-use crate::{isolation::View, scratch::Root};
+use crate::{copies::View, scratch::Root};
 use std::{collections::BTreeMap, fs, process::Command, time::Duration};
 
 const POLLUTED: &[&str] = &[
@@ -16,12 +16,6 @@ const POLLUTED: &[&str] = &[
 
 #[test]
 fn isolated_commands_scrub_outer_coverage_environment() {
-    // An instrumented process keeps its raw LLVM profile out of the source
-    // tree: LLVM resolves a relative `LLVM_PROFILE_FILE` against the child's
-    // working directory, which is this crate, so the profraw would land in the
-    // tree the coverage fingerprint watches and every run would be judged
-    // stale (#88). An absolute path in scratch storage is still the outer
-    // setting the driver must not pass on; only where the bytes land changes.
     let profiles = Root::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", "child_env_tests::polluted_driver", "--nocapture"]);
@@ -35,7 +29,6 @@ fn isolated_commands_scrub_outer_coverage_environment() {
         };
         command.env(name, value);
     }
-    #[cfg(windows)]
     command.env("cargo_llvm_cov_mixed_case", "outer-contamination");
     let output = command.output().unwrap();
     assert!(
@@ -59,7 +52,6 @@ fn isolated_commands_scrub_outer_coverage_environment() {
 #[test]
 fn polluted_driver() {
     if std::env::var_os("MUTATOR_ENV_TEST_DRIVER").is_none() {
-        eprintln!("skipped: polluted_driver runs only inside its polluted driver process");
         return;
     }
     let fixture = Root::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -71,10 +63,7 @@ fn polluted_driver() {
     let slot = fixture.path().join("slot");
     fs::create_dir(&slot).unwrap();
     let view = View::reused(&slot);
-    #[cfg(windows)]
     let argv = vec!["cmd.exe".into(), "/d".into(), "/c".into(), "set".into()];
-    #[cfg(target_os = "linux")]
-    let argv = vec!["/usr/bin/env".into()];
     for mutation in [None, Some((source.as_path(), "mutant"))] {
         let result = view
             .run_argv(
@@ -86,12 +75,9 @@ fn polluted_driver() {
             )
             .unwrap_or_else(|error| panic!("production isolation unavailable or failed: {error}"));
         assert_eq!(result.code, 0, "{}", result.output);
-        assert_environment(&view, &project, &result.output, false);
+        assert_environment(&view, &result.output, false);
     }
-    #[cfg(windows)]
     let coverage = "(echo own-report)>coverage.txt&&set RUSTFLAGS=own-flags&&set LLVM_PROFILE_FILE=own-%p.profraw&&set";
-    #[cfg(target_os = "linux")]
-    let coverage = "printf 'own-report\\n' > coverage.txt; RUSTFLAGS=own-flags LLVM_PROFILE_FILE=own-%p.profraw env";
     let result = view
         .run(
             &project,
@@ -102,8 +88,8 @@ fn polluted_driver() {
         )
         .unwrap_or_else(|error| panic!("production isolation unavailable or failed: {error}"));
     assert_eq!(result.code, 0, "{}", result.output);
-    assert_environment(&view, &project, &result.output, true);
-    let report = crate::isolation::report_path(&view, std::path::Path::new("coverage.txt"));
+    assert_environment(&view, &result.output, true);
+    let report = crate::copies::report_path(&view, std::path::Path::new("coverage.txt"));
     assert_eq!(fs::read_to_string(report).unwrap().trim(), "own-report");
     assert!(!project.join("coverage.txt").exists());
     assert_eq!(fs::read_to_string(source).unwrap(), "baseline");
@@ -117,7 +103,7 @@ fn polluted_driver() {
     );
 }
 
-fn assert_environment(view: &View, project: &std::path::Path, output: &str, own_coverage: bool) {
+fn assert_environment(view: &View, output: &str, own_coverage: bool) {
     let vars: BTreeMap<String, String> = output
         .lines()
         .filter_map(|line| line.split_once('='))
@@ -142,19 +128,11 @@ fn assert_environment(view: &View, project: &std::path::Path, output: &str, own_
         vars.get("MUTATOR_ENV_KEEP").map(String::as_str),
         Some("keep-me")
     );
-    #[cfg(windows)]
     let target = view
         .directory
         .join("beside")
         .join("project")
         .join("target/mutator-build");
-    #[cfg(target_os = "linux")]
-    let target = {
-        let _ = view;
-        project.join("target/mutator-build")
-    };
-    #[cfg(windows)]
-    let _ = project;
     assert_eq!(
         vars.get("CARGO_TARGET_DIR"),
         Some(&target.to_string_lossy().into_owned())

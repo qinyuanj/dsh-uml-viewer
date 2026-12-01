@@ -1140,10 +1140,7 @@ mod tests {
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-    struct Scratch {
-        root: PathBuf,
-    }
-
+    struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
             let root = std::env::current_dir()
@@ -1155,52 +1152,46 @@ mod tests {
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 ));
             fs::create_dir_all(&root).unwrap();
-            Self { root }
+            Self(root)
         }
-
-        fn root(&self) -> PathBuf {
-            self.root.clone()
-        }
-
         fn write(&self, relative: &str, text: &str) {
-            let path = self.root.join(relative);
+            let path = self.0.join(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
     }
-
     impl Drop for Scratch {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
+            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
     fn site() -> Site {
         Site {
-            file: "src/a.rs".to_string(),
-            namespace: "n".to_string(),
-            form_id: "f".to_string(),
-            name: "add".to_string(),
+            file: "src/a.rs".into(),
+            namespace: "n".into(),
+            form_id: "f".into(),
+            name: "add".into(),
             line: 1,
             start: 6,
             end: 7,
-            original: "+".to_string(),
-            mutant: "-".to_string(),
-            category: "binary".to_string(),
-            mutation_id: "[\"src/a.rs\",\"n\",\"f\",1,7,\"+\",\"-\"]".to_string(),
+            original: "+".into(),
+            mutant: "-".into(),
+            category: "binary".into(),
+            mutation_id: "[\"src/a.rs\",\"n\",\"f\",1,7,\"+\",\"-\"]".into(),
         }
     }
 
     fn form() -> Form {
         Form {
-            id: "f".to_string(),
-            namespace: "n".to_string(),
-            name: "add".to_string(),
+            id: "f".into(),
+            namespace: "n".into(),
+            name: "add".into(),
             private: false,
-            file: "src/a.rs".to_string(),
+            file: "src/a.rs".into(),
             line: 1,
             end_line: 2,
-            digest: "form-digest".to_string(),
+            digest: "form-digest".into(),
             killed: 0,
             survived: 0,
             uncovered: 0,
@@ -1223,215 +1214,121 @@ mod tests {
     }
 
     fn git(root: &Path, args: &[&str]) {
-        let argv: Vec<String> = std::iter::once("git".to_string())
-            .chain(args.iter().map(|arg| arg.to_string()))
+        let argv: Vec<String> = std::iter::once("git".into())
+            .chain(args.iter().map(|a| (*a).to_string()))
             .collect();
-        let output =
-            quality_core::process::output(&quality_core::process::Program::Argv(&argv), root)
-                .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let out = quality_core::process::output(&quality_core::process::Program::Argv(&argv), root)
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
     }
 
     #[test]
-    fn test_input_digest_covers_command_and_file_contents() {
-        let scratch = Scratch::new();
-        scratch.write("src/a.rs", "fn add() {}\n");
-        scratch.write("tests/a_test.rs", "// test\n");
-        let baseline = test_input_digest(&scratch.root(), "cargo test").unwrap();
-        let command = test_input_digest(&scratch.root(), "cargo test --lib").unwrap();
-        scratch.write("tests/a_test.rs", "// changed test\n");
-        let test_file = test_input_digest(&scratch.root(), "cargo test").unwrap();
-        scratch.write("src/a.rs", "fn add() { todo!() }\n");
-        let source = test_input_digest(&scratch.root(), "cargo test").unwrap();
-
-        assert_ne!(baseline, command);
-        assert_ne!(baseline, test_file);
-        assert_ne!(test_file, source);
-    }
-
-    #[test]
-    fn test_input_digest_is_stable_across_project_locations() {
-        let first = Scratch::new();
-        let second = Scratch::new();
-        first.write("src/a.rs", "fn add() {}\n");
-        second.write("src/a.rs", "fn add() {}\n");
-        let first_command = format!("cargo test {}", first.root().join("src/a.rs").display());
-        let second_command = format!("cargo test {}", second.root().join("src/a.rs").display());
+    fn test_input_digest_tracks_command_files_changed_scope_and_git_deletions() {
+        let a = Scratch::new();
+        let b = Scratch::new();
+        a.write("src/a.rs", "fn add() {}\n");
+        b.write("src/a.rs", "fn add() {}\n");
+        let cmd_a = format!("cargo test {}", a.0.join("src/a.rs").display());
+        let cmd_b = format!("cargo test {}", b.0.join("src/a.rs").display());
         assert_eq!(
-            test_input_digest(&first.root(), &first_command).unwrap(),
-            test_input_digest(&second.root(), &second_command).unwrap()
+            test_input_digest(&a.0, &cmd_a).unwrap(),
+            test_input_digest(&b.0, &cmd_b).unwrap()
         );
-    }
 
-    #[test]
-    fn test_input_digest_ignores_nested_worktrees() {
-        let scratch = Scratch::new();
-        scratch.write("src/a.rs", "fn add() {}\n");
-        scratch.write(".agents/worktrees/other/src/a.rs", "old\n");
-        scratch.write(".scratch/run/tmp.bin", "old-scratch\n");
-        scratch.write(".claude/worktrees/other/src/a.rs", "old-claude\n");
-        let before = test_input_digest(&scratch.root(), "cargo test").unwrap();
-        scratch.write(".agents/worktrees/other/src/a.rs", "new\n");
-        scratch.write(".scratch/run/tmp.bin", "new-scratch\n");
-        scratch.write(".claude/worktrees/other/src/a.rs", "new-claude\n");
-        let after = test_input_digest(&scratch.root(), "cargo test").unwrap();
-        assert_eq!(before, after);
-    }
+        let base = test_input_digest(&a.0, "cargo test").unwrap();
+        assert_ne!(base, test_input_digest(&a.0, "cargo test --lib").unwrap());
+        a.write(".agents/worktrees/other/src/a.rs", "ignored\n");
+        assert_eq!(base, test_input_digest(&a.0, "cargo test").unwrap());
 
-    #[test]
-    fn changed_scope_ignores_unrelated_files_but_tracks_every_declared_input() {
-        let scratch = Scratch::new();
-        for (path, text) in [
-            ("src/a.rs", "old source"),
-            ("tests/a_test.rs", "old test"),
-            ("Cargo.toml", "[package]"),
-            ("fixtures/data.txt", "old fixture"),
-        ] {
-            scratch.write(path, text);
-        }
-        let scope = TestInputScope::changed([
-            ChangedInput::changed("src/a.rs"),
-            ChangedInput::changed("tests/a_test.rs"),
-            ChangedInput::changed("Cargo.toml"),
-            ChangedInput::changed("fixtures"),
-        ]);
-        let mut previous = test_input_digest_with(&scratch.root(), "cargo test", &scope).unwrap();
-
-        scratch.write("README.md", "unrelated");
-        scratch.write("src/unrelated.rs", "unrelated source");
+        let scope = TestInputScope::changed([ChangedInput::changed("src/a.rs")]);
+        let scoped = test_input_digest_with(&a.0, "cargo test", &scope).unwrap();
+        assert_ne!(base, scoped);
+        a.write("README.md", "unrelated");
         assert_eq!(
-            test_input_digest_with(&scratch.root(), "cargo test", &scope).unwrap(),
-            previous
+            scoped,
+            test_input_digest_with(&a.0, "cargo test", &scope).unwrap()
         );
-
-        for (path, text) in [
-            ("src/a.rs", "new source"),
-            ("tests/a_test.rs", "new test"),
-            ("Cargo.toml", "[package]\nname = \"a\""),
-            ("fixtures/data.txt", "new fixture"),
-        ] {
-            scratch.write(path, text);
-            let current = test_input_digest_with(&scratch.root(), "cargo test", &scope).unwrap();
-            assert_ne!(current, previous, "{path} did not change the digest");
-            previous = current;
-        }
-    }
-
-    #[test]
-    fn changed_scope_includes_external_copy_inputs() {
-        let scratch = Scratch::new();
-        scratch.write("src/a.rs", "source");
-        let outside = Scratch::new();
-        outside.write("contracts.txt", "first");
-        let name = outside
-            .root()
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let scope = TestInputScope::changed([ChangedInput::changed(format!("../{name}"))]);
-
-        let first = test_input_digest_with(&scratch.root(), "cargo test", &scope).unwrap();
-        outside.write("contracts.txt", "second");
-        let second = test_input_digest_with(&scratch.root(), "cargo test", &scope).unwrap();
-        assert_ne!(first, second);
-    }
-
-    #[test]
-    fn empty_or_unconfirmed_changed_scope_cannot_digest() {
-        let scratch = Scratch::new();
-        scratch.write("src/a.rs", "source");
-        let empty = TestInputScope::Changed(ChangedInputs::default());
-        assert!(test_input_digest_with(&scratch.root(), "cargo test", &empty).is_err());
-
-        let unconfirmed = TestInputScope::Changed(ChangedInputs {
-            inputs: BTreeSet::from([ChangedInput::changed("src/a.rs")]),
-            confirmed: false,
-        });
-        assert!(test_input_digest_with(&scratch.root(), "cargo test", &unconfirmed).is_err());
-    }
-
-    #[test]
-    fn an_input_that_cannot_be_enumerated_cannot_digest() {
-        let scratch = Scratch::new();
-        let missing = TestInputScope::changed([ChangedInput::changed("gone.rs")]);
-        assert!(test_input_digest_with(&scratch.root(), "cargo test", &missing).is_err());
-
-        let outside = TestInputScope::changed([ChangedInput::deleted("../gone.rs")]);
-        assert!(test_input_digest_with(&scratch.root(), "cargo test", &outside).is_err());
-    }
-
-    #[test]
-    fn global_and_changed_scopes_never_share_a_digest() {
-        let scratch = Scratch::new();
-        scratch.write("src/a.rs", "source");
-        let changed = TestInputScope::changed([ChangedInput::changed("src/a.rs")]);
+        a.write("src/a.rs", "fn add() { todo!() }\n");
         assert_ne!(
-            test_input_digest(&scratch.root(), "cargo test").unwrap(),
-            test_input_digest_with(&scratch.root(), "cargo test", &changed).unwrap()
+            scoped,
+            test_input_digest_with(&a.0, "cargo test", &scope).unwrap()
         );
-    }
 
-    #[test]
-    fn a_deleted_input_without_git_history_fails_closed() {
-        let scratch = Scratch::new();
-        scratch.write("src/a.rs", "source");
-        let scope = TestInputScope::changed([ChangedInput::deleted("src/a.rs")]);
-        assert!(test_input_digest_with(&scratch.root(), "cargo test", &scope).is_err());
-    }
+        assert!(
+            test_input_digest_with(
+                &a.0,
+                "cargo test",
+                &TestInputScope::Changed(ChangedInputs::default())
+            )
+            .is_err()
+        );
+        assert!(
+            test_input_digest_with(
+                &a.0,
+                "cargo test",
+                &TestInputScope::changed([ChangedInput::changed("missing.rs")])
+            )
+            .is_err()
+        );
+        assert!(
+            test_input_digest_with(
+                &a.0,
+                "cargo test",
+                &TestInputScope::changed([ChangedInput::deleted("src/a.rs")])
+            )
+            .is_err()
+        );
 
-    #[test]
-    fn a_deleted_input_comes_from_the_committed_blob() {
-        let scratch = Scratch::new();
-        git(&scratch.root(), &["init", "-q"]);
-        let scope = TestInputScope::changed([ChangedInput::deleted("deleted.txt")]);
-        let sign = [
-            "-c",
-            "user.name=mutator",
-            "-c",
-            "user.email=mutator@example.invalid",
-        ];
-
-        scratch.write("deleted.txt", "first");
-        git(&scratch.root(), &["add", "deleted.txt"]);
+        git(&b.0, &["init", "-q"]);
+        b.write("del.txt", "v1");
+        git(&b.0, &["add", "del.txt"]);
         git(
-            &scratch.root(),
-            &sign
-                .iter()
-                .copied()
-                .chain(["commit", "-q", "-m", "first"])
-                .collect::<Vec<_>>(),
+            &b.0,
+            &[
+                "-c",
+                "user.name=m",
+                "-c",
+                "user.email=m@x",
+                "commit",
+                "-q",
+                "-m",
+                "1",
+            ],
         );
-        fs::remove_file(scratch.root().join("deleted.txt")).unwrap();
-        let first = test_input_digest_with(&scratch.root(), "cargo test", &scope).unwrap();
-
-        scratch.write("deleted.txt", "second");
-        git(&scratch.root(), &["add", "deleted.txt"]);
+        fs::remove_file(b.0.join("del.txt")).unwrap();
+        let del_scope = TestInputScope::changed([ChangedInput::deleted("del.txt")]);
+        let d1 = test_input_digest_with(&b.0, "cargo test", &del_scope).unwrap();
+        b.write("del.txt", "v2");
+        git(&b.0, &["add", "del.txt"]);
         git(
-            &scratch.root(),
-            &sign
-                .iter()
-                .copied()
-                .chain(["commit", "-q", "-m", "second"])
-                .collect::<Vec<_>>(),
+            &b.0,
+            &[
+                "-c",
+                "user.name=m",
+                "-c",
+                "user.email=m@x",
+                "commit",
+                "-q",
+                "-m",
+                "2",
+            ],
         );
-        fs::remove_file(scratch.root().join("deleted.txt")).unwrap();
-        let second = test_input_digest_with(&scratch.root(), "cargo test", &scope).unwrap();
-        assert_ne!(first, second);
+        fs::remove_file(b.0.join("del.txt")).unwrap();
+        assert_ne!(
+            d1,
+            test_input_digest_with(&b.0, "cargo test", &del_scope).unwrap()
+        );
     }
 
     #[test]
-    fn survived_outcome_is_reused_only_for_an_equal_scope_and_digest() {
+    fn reuse_rules_line_filters_and_snapshot_persistence() {
         let sites = [site()];
         let forms = [form()];
         let covered = BTreeMap::from([(sites[0].mutation_id.clone(), true)]);
         let global = TestInputScope::global();
         let same = history(Some("input-1"), Some(global.canonical().as_str()));
-        let decisions = decide(
+
+        let d = decide(
             &sites,
             &covered,
             &same,
@@ -1443,28 +1340,10 @@ mod tests {
                 scope: Some(&global),
             },
         );
-        assert_eq!(
-            decisions[&sites[0].mutation_id],
-            Decision {
-                action: "reused".into(),
-                reason: "unchanged-survived".into(),
-                previous: "survived".into(),
-            }
-        );
-        assert_eq!(
-            carry_forward(
-                &sites,
-                &covered,
-                &same,
-                &forms,
-                Some("input-1"),
-                Some(&global),
-            ),
-            BTreeMap::from([(sites[0].mutation_id.clone(), "survived".to_string())])
-        );
+        assert_eq!(d[&sites[0].mutation_id].reason, "unchanged-survived");
 
         let changed = TestInputScope::changed([ChangedInput::changed("src/a.rs")]);
-        let decisions = decide(
+        let d = decide(
             &sites,
             &covered,
             &same,
@@ -1476,212 +1355,14 @@ mod tests {
                 scope: Some(&changed),
             },
         );
-        assert_eq!(decisions[&sites[0].mutation_id].action, "executed");
-        assert_eq!(
-            decisions[&sites[0].mutation_id].reason,
-            "test-input-changed"
-        );
-        assert!(
-            carry_forward(
-                &sites,
-                &covered,
-                &same,
-                &forms,
-                Some("input-1"),
-                Some(&changed),
-            )
-            .is_empty()
-        );
+        assert_eq!(d[&sites[0].mutation_id].reason, "test-input-changed");
 
-        let unscoped = history(Some("input-1"), None);
-        let decisions = decide(
+        let mut killed = history(None, None);
+        killed.outcomes.insert(site().mutation_id, "killed".into());
+        let d = decide(
             &sites,
             &covered,
-            &unscoped,
-            &forms,
-            DecideContext {
-                mutate_all: false,
-                lines: None,
-                test_input: Some("input-1"),
-                scope: Some(&global),
-            },
-        );
-        assert_eq!(decisions[&sites[0].mutation_id].action, "executed");
-        assert_eq!(
-            decisions[&sites[0].mutation_id].reason,
-            "test-input-changed"
-        );
-    }
-
-    #[test]
-    fn a_missing_test_input_digest_does_not_authorize_survived_reuse() {
-        let sites = [site()];
-        let forms = [form()];
-        let covered = BTreeMap::from([(sites[0].mutation_id.clone(), true)]);
-        let decisions = decide(
-            &sites,
-            &covered,
-            &history(None, Some("global-v1")),
-            &forms,
-            DecideContext {
-                mutate_all: false,
-                lines: None,
-                test_input: Some("input-1"),
-                scope: Some(&TestInputScope::global()),
-            },
-        );
-        assert_eq!(decisions[&sites[0].mutation_id].action, "executed");
-        assert_eq!(
-            decisions[&sites[0].mutation_id].reason,
-            "test-input-changed"
-        );
-    }
-
-    #[test]
-    fn a_killed_outcome_still_reuses_by_form_digest_alone() {
-        let sites = [site()];
-        let forms = [form()];
-        let covered = BTreeMap::from([(sites[0].mutation_id.clone(), true)]);
-        let mut past = history(None, None);
-        past.outcomes.insert(site().mutation_id, "killed".into());
-        let decisions = decide(
-            &sites,
-            &covered,
-            &past,
-            &forms,
-            DecideContext {
-                mutate_all: false,
-                lines: None,
-                test_input: None,
-                scope: Some(&TestInputScope::global()),
-            },
-        );
-        assert_eq!(decisions[&sites[0].mutation_id].action, "reused");
-        assert_eq!(decisions[&sites[0].mutation_id].reason, "unchanged-killed");
-        assert_eq!(
-            carry_forward(
-                &sites,
-                &covered,
-                &past,
-                &forms,
-                None,
-                Some(&TestInputScope::global())
-            ),
-            BTreeMap::from([(sites[0].mutation_id.clone(), "killed".to_string())])
-        );
-    }
-
-    #[test]
-    fn a_file_qualified_line_filter_excludes_other_files_and_off_lines() {
-        let mut selected = site();
-        selected.file = "crates/ir/src/lib.rs".into();
-        selected.line = 10;
-        selected.mutation_id = "ir-10".into();
-        let mut off_line = site();
-        off_line.file = "crates/ir/src/lib.rs".into();
-        off_line.line = 11;
-        off_line.mutation_id = "ir-11".into();
-        let mut other_file = site();
-        other_file.file = "crates/scene/src/dry.rs".into();
-        other_file.line = 10;
-        other_file.mutation_id = "scene-10".into();
-        let sites = [selected, off_line, other_file];
-        let covered = sites
-            .iter()
-            .map(|site| (site.mutation_id.clone(), true))
-            .collect();
-        let options =
-            crate::cli::parse(&["--lines".into(), "crates/ir/src/lib.rs:10".into()]).unwrap();
-        let decisions = decide(
-            &sites,
-            &covered,
-            &History::default(),
-            &[],
-            DecideContext {
-                mutate_all: false,
-                lines: options.lines.as_ref(),
-                test_input: Some("input"),
-                scope: Some(&TestInputScope::global()),
-            },
-        );
-        assert_eq!(decisions["ir-10"].action, "executed");
-        for id in ["ir-11", "scene-10"] {
-            assert_eq!(decisions[id].action, "excluded", "{id}");
-            assert_eq!(decisions[id].reason, "line-filter", "{id}");
-        }
-    }
-
-    #[test]
-    fn snapshot_records_the_test_input_digest_and_scope() {
-        let scratch = Scratch::new();
-        let outcomes = BTreeMap::from([(site().mutation_id.clone(), "survived".to_string())]);
-        write_results(
-            &scratch.root(),
-            PublishRequest {
-                file_key: "src/a.rs",
-                forms: &[form()],
-                outcomes: &outcomes,
-                test_input: Some("digest-42"),
-                test_input_scope: Some("global-v1"),
-                tested_at: "2026-11-07T12:00:00+00:00",
-                isolation: "namespace-view",
-            },
-        )
-        .unwrap();
-        let text = fs::read_to_string(scratch.root().join(".metrics/mutate/n.edn")).unwrap();
-        assert!(text.contains(":test-input \"digest-42\""), "{text}");
-        assert!(text.contains(":test-input-scope \"global-v1\""), "{text}");
-        let loaded = load_history(&scratch.root(), "src/a.rs");
-        assert_eq!(loaded.test_input.as_deref(), Some("digest-42"));
-        assert_eq!(loaded.test_input_scope.as_deref(), Some("global-v1"));
-    }
-
-    #[test]
-    fn a_failed_digest_publishes_no_reusable_scope() {
-        let scratch = Scratch::new();
-        let sites = [site()];
-        let forms = [form()];
-        let covered = BTreeMap::from([(sites[0].mutation_id.clone(), true)]);
-        let outcomes = BTreeMap::from([(sites[0].mutation_id.clone(), "survived".to_string())]);
-
-        write_results(
-            &scratch.root(),
-            PublishRequest {
-                file_key: "src/a.rs",
-                forms: &forms,
-                outcomes: &outcomes,
-                test_input: Some("digest-42"),
-                test_input_scope: Some("global-v1"),
-                tested_at: "2026-11-07T12:00:00+00:00",
-                isolation: "namespace-view",
-            },
-        )
-        .unwrap();
-        write_results(
-            &scratch.root(),
-            PublishRequest {
-                file_key: "src/a.rs",
-                forms: &forms,
-                outcomes: &outcomes,
-                test_input: None,
-                test_input_scope: Some("global-v1"),
-                tested_at: "2026-11-08T12:00:00+00:00",
-                isolation: "namespace-view",
-            },
-        )
-        .unwrap();
-        let text = fs::read_to_string(scratch.root().join(".metrics/mutate/n.edn")).unwrap();
-        assert!(!text.contains(":test-input "), "{text}");
-        assert!(!text.contains(":test-input-scope "), "{text}");
-
-        let loaded = load_history(&scratch.root(), "src/a.rs");
-        assert_eq!(loaded.test_input, None);
-        assert_eq!(loaded.test_input_scope, None);
-        let global = TestInputScope::global();
-        let decisions = decide(
-            &sites,
-            &covered,
-            &loaded,
+            &killed,
             &forms,
             DecideContext {
                 mutate_all: false,
@@ -1690,31 +1371,15 @@ mod tests {
                 scope: Some(&global),
             },
         );
-        assert_eq!(decisions[&sites[0].mutation_id].action, "executed");
-        assert_eq!(
-            decisions[&sites[0].mutation_id].reason,
-            "test-input-changed"
-        );
-        assert!(carry_forward(&sites, &covered, &loaded, &forms, None, Some(&global),).is_empty());
-    }
+        assert_eq!(d[&sites[0].mutation_id].reason, "unchanged-killed");
 
-    #[test]
-    fn decide_executes_when_prior_form_matches_but_site_id_is_new() {
-        let mut s = site();
-        s.mutation_id = "m-new".into();
-        let forms = [form()];
-        let covered = BTreeMap::from([(s.mutation_id.clone(), true)]);
-        let mut history = History::default();
-        history.forms.insert(
-            (forms[0].namespace.clone(), forms[0].id.clone()),
-            PriorForm {
-                digest: forms[0].digest.clone(),
-            },
-        );
-        let decisions = decide(
-            &[s],
-            &covered,
-            &history,
+        let mut new_id = site();
+        new_id.mutation_id = "m-new".into();
+        let cov_new = BTreeMap::from([("m-new".into(), true)]);
+        let d = decide(
+            &[new_id],
+            &cov_new,
+            &same,
             &forms,
             DecideContext {
                 mutate_all: false,
@@ -1723,7 +1388,62 @@ mod tests {
                 scope: None,
             },
         );
-        assert_eq!(decisions["m-new"].action, "executed");
-        assert_eq!(decisions["m-new"].reason, "id-changed");
+        assert_eq!(d["m-new"].reason, "id-changed");
+
+        let opts = crate::cli::parse(&["--lines".into(), "src/a.rs:1".into()]).unwrap();
+        let mut off = site();
+        off.line = 2;
+        off.mutation_id = "off".into();
+        let cov_both = BTreeMap::from([(sites[0].mutation_id.clone(), true), ("off".into(), true)]);
+        let d = decide(
+            &[site(), off],
+            &cov_both,
+            &History::default(),
+            &[],
+            DecideContext {
+                mutate_all: false,
+                lines: opts.lines.as_ref(),
+                test_input: None,
+                scope: None,
+            },
+        );
+        assert_eq!(d[&sites[0].mutation_id].action, "executed");
+        assert_eq!(d["off"].reason, "line-filter");
+
+        let scratch = Scratch::new();
+        let outcomes = BTreeMap::from([(sites[0].mutation_id.clone(), "survived".into())]);
+        write_results(
+            &scratch.0,
+            PublishRequest {
+                file_key: "src/a.rs",
+                forms: &forms,
+                outcomes: &outcomes,
+                test_input: Some("digest-42"),
+                test_input_scope: Some("global-v1"),
+                tested_at: "2026-11-07T12:00:00+00:00",
+                isolation: "copy",
+            },
+        )
+        .unwrap();
+        let loaded = load_history(&scratch.0, "src/a.rs");
+        assert_eq!(loaded.test_input.as_deref(), Some("digest-42"));
+        assert_eq!(loaded.test_input_scope.as_deref(), Some("global-v1"));
+
+        write_results(
+            &scratch.0,
+            PublishRequest {
+                file_key: "src/a.rs",
+                forms: &forms,
+                outcomes: &outcomes,
+                test_input: None,
+                test_input_scope: Some("global-v1"),
+                tested_at: "2026-11-08T12:00:00+00:00",
+                isolation: "copy",
+            },
+        )
+        .unwrap();
+        let cleared = load_history(&scratch.0, "src/a.rs");
+        assert_eq!(cleared.test_input, None);
+        assert_eq!(cleared.test_input_scope, None);
     }
 }

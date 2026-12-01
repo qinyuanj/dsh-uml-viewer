@@ -18,11 +18,7 @@ struct Tool {
 
 impl Tool {
     fn flags(&self) -> &'static [&'static str] {
-        if cfg!(windows) {
-            self.windows_flags.unwrap_or(self.flags)
-        } else {
-            self.flags
-        }
+        self.windows_flags.unwrap_or(self.flags)
     }
 }
 
@@ -363,8 +359,6 @@ fn quality_commands_publish_the_same_selected_source_files() {
                     .args(tool.flags())
                     .args(args.iter())
                     .current_dir(&project.root)
-                    .env_remove("DISPLAY")
-                    .env_remove("WAYLAND_DISPLAY")
                     .output()
                     .unwrap();
                 assert_eq!(

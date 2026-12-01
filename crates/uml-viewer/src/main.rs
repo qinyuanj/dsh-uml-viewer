@@ -26,7 +26,7 @@ const ROLES: &[(&str, &str, Entry)] = &[
     ),
     (
         "mutate",
-        "differential mutation testing in isolated test runs (Linux, Windows)",
+        "differential mutation testing in isolated test runs (Windows)",
         |_, args| mutator::run(args),
     ),
     (

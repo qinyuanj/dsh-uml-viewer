@@ -1,4 +1,4 @@
-pub use {chrono, edn, libc, serde_json, sha2, tree_sitter};
+pub use {chrono, edn, serde_json, sha2, tree_sitter};
 
 pub mod atomic;
 pub mod changed;
@@ -11,7 +11,6 @@ pub mod language;
 pub mod native_coverage;
 pub mod number;
 pub mod paths;
-pub mod platform;
 pub mod process;
 mod report_files;
 pub use report_files::ReportTree;

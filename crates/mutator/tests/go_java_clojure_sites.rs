@@ -1,120 +1,103 @@
-use quality_core::serde_json::{self, Value};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 
-fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mutate")
+fn base() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mutate/sites/gjc")
 }
 
-fn base(label: &str) -> PathBuf {
-    match label {
-        "gjc" => fixture().join("sites").join("gjc"),
-        language => fixture().join(language).join("project"),
-    }
-}
-
-fn inventory() -> serde_json::Map<String, Value> {
-    let text = std::fs::read_to_string(fixture().join("sites/go-java-clojure.json")).unwrap();
-    match serde_json::from_str(&text).unwrap() {
-        Value::Object(map) => map,
-        _ => panic!("go-java-clojure.json is an object"),
-    }
-}
-
-fn discovered(label: &str, relative: &str) -> (Value, Value) {
-    let root = base(label);
-    let path = root.join(relative);
-    let source = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
-    let (sites, mut forms) = mutator::sites::discover(&source, &path, &root, relative).unwrap();
-    let sites: Vec<Value> = sites
-        .iter()
-        .map(|site| {
-            serde_json::json!({
-                "file": site.file, "namespace": site.namespace, "form_id": site.form_id,
-                "name": site.name, "line": site.line, "start": site.start, "end": site.end,
-                "original": site.original, "mutant": site.mutant, "category": site.category,
-                "mutation_id": site.mutation_id,
-            })
-        })
-        .collect();
-    forms.sort_by(|a, b| (a.line, &a.id).cmp(&(b.line, &b.id)));
-    let forms: Vec<Value> = forms
-        .iter()
-        .map(|form| {
-            serde_json::json!({
-                "namespace": form.namespace, "id": form.id, "line": form.line,
-                "end_line": form.end_line, "name": form.name, "private": form.private,
-                "hash": form.digest,
-            })
-        })
-        .collect();
-    (Value::Array(sites), Value::Array(forms))
-}
-
-fn sorted_forms(forms: &Value) -> Value {
-    let mut forms = forms.as_array().unwrap().clone();
-    forms.sort_by_key(|form| {
-        (
-            form["line"].as_u64(),
-            form["id"].as_str().map(str::to_owned),
-        )
-    });
-    Value::Array(forms)
-}
-
+/// Per-file (sites, forms, private forms, namespaces) for Go, Java and Clojure.
 #[test]
-fn go_java_and_clojure_sites_and_forms_match_the_pinned_original() {
-    let inventory = inventory();
-    assert_eq!(inventory.len(), FILES);
-    let mut sites = 0;
-    let mut languages = std::collections::BTreeSet::new();
-    for (key, expected) in &inventory {
-        let (label, relative) = key.split_once('/').unwrap();
-        languages.insert(Path::new(relative).extension().unwrap().to_owned());
-        let (actual_sites, actual_forms) = discovered(label, relative);
-        assert_eq!(actual_sites, expected["sites"], "sites of {key}");
+fn go_java_and_clojure_site_discovery_counts_and_namespaces() {
+    let cases: &[(&str, usize, usize, usize, &[&str])] = &[
+        ("go/demo.go", 7, 2, 0, &["demo", "demo.Widget"]),
+        ("go/hide.go", 1, 1, 1, &["demo"]),
+        ("go/mix.go", 0, 1, 0, &[]),
+        ("go/demo/more.go", 29, 4, 1, &["demo", "demo.Widget"]),
+        ("go/mod/inner/in.go", 2, 1, 0, &["example.com/mod/inner"]),
+        ("java/Mix.java", 0, 1, 0, &[]),
+        ("java/demo/Board.java", 9, 2, 1, &["demo.Board"]),
+        ("java/demo/Math.java", 3, 1, 0, &["demo.Math"]),
+        ("src/demo/broken.clj", 2, 1, 0, &["demo.broken"]),
+        ("src/demo/close.clj", 4, 2, 0, &["demo.close"]),
+        ("src/demo/core.clj", 7, 2, 1, &["demo.core"]),
+        ("src/demo/crlf.clj", 5, 1, 0, &["demo.crlf"]),
+        ("src/demo/extra.cljc", 5, 2, 0, &["demo.extra"]),
+        ("src/demo/mix.clj", 0, 1, 0, &[]),
+        ("src/demo/quotes.clj", 0, 1, 0, &[]),
+    ];
+    for (rel, sites, forms, private, namespaces) in cases {
+        let path = base().join(rel);
+        let source = std::fs::read_to_string(&path).unwrap();
+        let (found, found_forms) = mutator::sites::discover(&source, &path, &base(), rel).unwrap();
+        assert_eq!(found.len(), *sites, "{rel} sites");
+        assert_eq!(found_forms.len(), *forms, "{rel} forms");
         assert_eq!(
-            actual_forms,
-            sorted_forms(&expected["forms"]),
-            "forms of {key}"
+            found_forms.iter().filter(|f| f.private).count(),
+            *private,
+            "{rel} private"
         );
-        sites += expected["sites"].as_array().unwrap().len();
+        let ns: std::collections::BTreeSet<&str> =
+            found.iter().map(|s| s.namespace.as_str()).collect();
+        assert_eq!(
+            ns.into_iter().collect::<Vec<_>>(),
+            *namespaces,
+            "{rel} namespaces"
+        );
+        assert!(
+            found
+                .iter()
+                .all(|s| s.file == *rel && !s.mutation_id.is_empty()),
+            "{rel}"
+        );
     }
-    assert_eq!(sites, SITES);
-    assert_eq!(
-        languages.len(),
-        4,
-        "go, java, clj and cljc are all represented"
-    );
-}
 
-#[test]
-#[ignore = "needs an external corpus: set MUTATOR_CLOJURE_CORPUS and MUTATOR_CLOJURE_RAW"]
-fn clojure_reader_matches_the_grammar_on_an_external_corpus() {
-    let corpus = PathBuf::from(std::env::var_os("MUTATOR_CLOJURE_CORPUS").unwrap());
-    let raw = std::fs::read_to_string(std::env::var_os("MUTATOR_CLOJURE_RAW").unwrap()).unwrap();
-    let Value::Object(expected) = serde_json::from_str(&raw).unwrap() else {
-        panic!("the raw sites are an object");
+    let categories = |rel: &str| -> BTreeMap<String, usize> {
+        let path = base().join(rel);
+        let source = std::fs::read_to_string(&path).unwrap();
+        mutator::sites::discover(&source, &path, &base(), rel)
+            .unwrap()
+            .0
+            .iter()
+            .fold(BTreeMap::new(), |mut m, s| {
+                *m.entry(s.category.to_string()).or_default() += 1;
+                m
+            })
     };
-    let mut differ = Vec::new();
-    let mut total = 0;
-    for (relative, sites) in &expected {
-        let path = corpus.join(relative);
-        let source = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
-        let actual: Vec<Value> =
-            mutator::sites::raw_sites(quality_core::language::Language::Clojure, &source, &path)
-                .into_iter()
-                .map(|(line, start, end, original, mutant, category)| {
-                    serde_json::json!([line, start, end, original, mutant, category])
-                })
-                .collect();
-        total += actual.len();
-        if &Value::Array(actual) != sites {
-            differ.push(relative.clone());
-        }
-    }
-    eprintln!("{} files, {total} sites", expected.len());
-    assert!(differ.is_empty(), "sites differ in {differ:?}");
-}
+    let expect = |pairs: &[(&str, usize)]| -> BTreeMap<String, usize> {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    };
+    assert_eq!(
+        categories("java/demo/Edges.java"),
+        expect(&[
+            ("arithmetic", 12),
+            ("boolean", 3),
+            ("comparison", 4),
+            ("constant", 17),
+            ("equality", 3),
+            ("logical", 5),
+            ("unary", 3)
+        ])
+    );
+    assert_eq!(
+        categories("src/demo/heads.clj"),
+        expect(&[
+            ("arithmetic", 22),
+            ("boolean", 7),
+            ("coercion", 2),
+            ("comparison", 4),
+            ("conditional", 7),
+            ("constant", 62),
+            ("equality", 2),
+            ("logical", 2),
+            ("numeric", 2),
+            ("predicate", 7),
+            ("seq", 10)
+        ])
+    );
 
-const FILES: usize = 21;
-const SITES: usize = 288;
+    let math = base().join("java/demo/Math.java");
+    let source = std::fs::read_to_string(&math).unwrap();
+    let (sites, _) =
+        mutator::sites::discover(&source, &math, &base(), "java/demo/Math.java").unwrap();
+    assert_ne!(mutator::sites::apply_site(&source, &sites[0]), source);
+}

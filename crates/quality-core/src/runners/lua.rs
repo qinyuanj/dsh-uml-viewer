@@ -1789,16 +1789,16 @@ mod tests {
 
     #[test]
     fn coverage_commands_keep_separate_pair_and_build_combined_command() {
-        let lua = Path::new("/usr/bin/lua5.4");
-        let cfg = Path::new("/tmp/luacov.cfg.lua");
+        let lua = Path::new(r"C:\lua\lua54.exe");
+        let cfg = Path::new(r"C:\temp\luacov.cfg.lua");
         let (run, lcov) = lua_coverage_commands(lua, cfg);
-        assert_eq!(run[0], "/usr/bin/lua5.4");
+        assert_eq!(run[0], r"C:\lua\lua54.exe");
         assert!(run[2].contains("busted.runner"));
-        assert_eq!(lcov[0], "/usr/bin/lua5.4");
+        assert_eq!(lcov[0], r"C:\lua\lua54.exe");
         assert!(lcov[2].contains("luacov.runner"));
 
         let combined = lua_combined_coverage_command(lua, cfg);
-        assert_eq!(combined[0], "/usr/bin/lua5.4");
+        assert_eq!(combined[0], r"C:\lua\lua54.exe");
         assert!(combined[2].contains("busted.runner"));
         assert!(combined[2].contains("luacov.runner"));
         assert!(combined[2].contains("r.shutdown()"));

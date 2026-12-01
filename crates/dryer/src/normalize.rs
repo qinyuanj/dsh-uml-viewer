@@ -11,22 +11,6 @@ pub(crate) enum Normalized {
 }
 
 impl Normalized {
-    #[cfg(test)]
-    pub(crate) fn printed(&self) -> String {
-        match self {
-            Self::Keyword(s) => format!(":{s}"),
-            Self::Name(s) => string(s),
-            Self::Vector(items) => format!(
-                "[{}]",
-                items
-                    .iter()
-                    .map(Normalized::printed)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            ),
-        }
-    }
-
     pub(crate) fn collect(&self, found: &mut HashSet<String>) -> usize {
         let mut buf = String::new();
         self.write_and_collect(&mut buf, found)
@@ -332,15 +316,6 @@ fn normalize_attribute(
         }
     }
     Normalized::Vector(out)
-}
-
-#[cfg(test)]
-pub(crate) fn normalized(
-    node: Node,
-    source: &str,
-    language: Option<Language>,
-) -> Option<Normalized> {
-    normalize(node, source, false, language)
 }
 
 pub(crate) fn normalized_shape(

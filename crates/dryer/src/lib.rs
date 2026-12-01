@@ -1,4 +1,4 @@
-use quality_core::{platform, select::Scope};
+use quality_core::select::Scope;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -153,10 +153,6 @@ pub fn scans(language: quality_core::language::Language) -> bool {
 
 /// The binary's dry role. It preserves the original argument and exit contract.
 pub fn run(args: &[OsString]) -> ExitCode {
-    run_on(platform::Host::current(), args)
-}
-
-fn run_on(host: platform::Host, args: &[OsString]) -> ExitCode {
     let args: Vec<_> = args
         .iter()
         .map(|s| s.to_string_lossy().into_owned())
@@ -174,9 +170,6 @@ fn run_on(host: platform::Host, args: &[OsString]) -> ExitCode {
     };
     let scope = options.scope;
     let root = scope.project_root();
-    if let Some(warning) = platform::warning(host, &root) {
-        eprintln!("{warning}");
-    }
     let files = if options.changed {
         discover::select_changed(&scope, &options.positionals, &mut std::io::stderr())
     } else {
@@ -248,7 +241,7 @@ mod tests {
     #[test]
     fn native_windows_scans_on_any_build() {
         let root = scratch("any-windows-build");
-        let exit = run_on(platform::Host::Windows, &root_args(&root));
+        let exit = run(&root_args(&root));
         assert_eq!(ExitCode::SUCCESS, exit);
         assert!(!root.join(".metrics").exists());
         std::fs::remove_dir_all(&root).unwrap();

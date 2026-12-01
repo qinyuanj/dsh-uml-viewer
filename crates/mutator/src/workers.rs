@@ -1,7 +1,7 @@
 use crate::{
-    interrupts,
-    isolation::{Failure, View},
-    scratch,
+    build_cache::{self, BuildCache},
+    copies::{Failure, View},
+    interrupts, scratch,
     sites::Site,
 };
 use std::{
@@ -21,8 +21,7 @@ pub fn worker_count(sites: usize, requested: Option<usize>) -> usize {
 
 pub struct Workers {
     slots: Vec<PathBuf>,
-    #[cfg(windows)]
-    caches: Vec<crate::build_cache::BuildCache>,
+    caches: Vec<BuildCache>,
     _root: scratch::Root,
 }
 
@@ -31,29 +30,19 @@ impl Workers {
         let root = scratch::Root::new(project)?;
         let count = count.max(1);
         let mut slots = Vec::with_capacity(count);
-        #[cfg(windows)]
         let mut caches = Vec::with_capacity(count);
-        #[cfg(windows)]
-        let caches_root = root
-            .path()
-            .join(crate::build_cache::DIRECTORY)
-            .to_path_buf();
-        #[cfg(windows)]
+        let caches_root = root.path().join(build_cache::DIRECTORY);
         scratch::private_directory(&caches_root)?;
         for index in 0..count {
             let slot = root.path().join(format!("worker-{index}"));
             scratch::private_directory(&slot)?;
             slots.push(slot);
-            #[cfg(windows)]
-            {
-                let directory = caches_root.join(format!("worker-{index}"));
-                scratch::private_directory(&directory)?;
-                caches.push(crate::build_cache::BuildCache::new(directory));
-            }
+            let directory = caches_root.join(format!("worker-{index}"));
+            scratch::private_directory(&directory)?;
+            caches.push(BuildCache::new(directory));
         }
         Ok(Self {
             slots,
-            #[cfg(windows)]
             caches,
             _root: root,
         })
@@ -66,12 +55,10 @@ impl Workers {
     pub fn view(&self, index: usize) -> View {
         let index = index % self.slots.len();
         let view = View::reused(&self.slots[index]);
-        #[cfg(windows)]
-        let view = match self.caches.get(index) {
+        match self.caches.get(index) {
             Some(build) => view.with_build(build.clone()),
             None => view,
-        };
-        view
+        }
     }
 
     pub fn run_selected(

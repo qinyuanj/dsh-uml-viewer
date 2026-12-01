@@ -43,10 +43,7 @@ Options:
                                 ../server/Cargo.toml works on its own. Copy
                                 isolation needs this when a test reads a
                                 dependency beside the project, as a package
-                                whose tests read the repository root. Linux
-                                accepts and validates it, and copies nothing: a
-                                view is mounted over the real project root, so
-                                .. already reaches the real parent.
+                                whose tests read the repository root.
   --changed-input <path>        Declare a file or directory whose contents
                                 affect test outcomes. May be repeated. Tests,
                                 fixtures and manifests are accepted; this is

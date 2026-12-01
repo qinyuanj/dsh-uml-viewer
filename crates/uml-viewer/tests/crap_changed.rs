@@ -58,12 +58,7 @@ fn changed_selects_existing_git_changes_inside_scope_with_filters_and_exclusions
     let result = p.crap(&["--changed", "--no-coverage", "src/keep.rs", "space name"]);
     assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
     assert_eq!(p.names(), ["untracked"]);
-    let native = if cfg!(windows) {
-        "src\\edit.rs"
-    } else {
-        "src/edit.rs"
-    };
-    let result = p.crap(&["--changed", "--no-coverage", native]);
+    let result = p.crap(&["--changed", "--no-coverage", "src\\edit.rs"]);
     assert_eq!(result.status.code(), Some(0), "{}", stderr(&result));
     assert_eq!(
         p.names(),

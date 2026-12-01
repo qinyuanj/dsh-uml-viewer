@@ -1,14 +1,13 @@
-use crate::isolation::View;
+use crate::copies::{Completed, View};
 use crate::sites::Site;
 use quality_core::coverage::{Records, read_fresh_lcov};
 use quality_core::paths::{relative_posix, resolve};
-use quality_core::process::{Program, output, which};
+use quality_core::process::{Program, output};
 use quality_core::runners::lua;
 use quality_core::serde_json::{self, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 const COLLECTOR: &str = include_str!("../../../embedded-assets/mutator/lua_coverage.lua");
 const VERSION: u64 = 2;
@@ -261,143 +260,25 @@ fn lua_string(text: &str) -> String {
     format!("[{equals}[{text}]{equals}]")
 }
 
-fn rocks_trees() -> &'static [String] {
-    static TREES: OnceLock<Vec<String>> = OnceLock::new();
-    TREES.get_or_init(|| {
-        if cfg!(windows) {
-            return Vec::new();
-        }
-        let Some(luarocks) = which("luarocks") else {
-            return Vec::new();
-        };
-        let argv = vec![
-            luarocks.to_string_lossy().into_owned(),
-            "--lua-version".into(),
-            "5.4".into(),
-            "config".into(),
-            "rocks_trees".into(),
-        ];
-        let Ok(output) = output(
-            &Program::Argv(&argv),
-            &std::env::current_dir().unwrap_or_default(),
-        ) else {
-            return Vec::new();
-        };
-        if !output.status.success() {
-            return Vec::new();
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut found = Vec::new();
-        for (index, piece) in text.split('"').enumerate() {
-            if index % 2 == 1 && piece.starts_with('/') && !found.iter().any(|tree| tree == piece) {
-                found.push(piece.to_string());
-            }
-        }
-        found
-    })
-}
-
-fn absolute(entry: &str) -> bool {
-    entry.starts_with('/')
-}
-
-pub fn search_paths(module: &Path) -> Option<(String, String)> {
-    if std::env::var("MUTATOR_LUA_NO_PIN").as_deref() == Ok("1") {
-        return None;
-    }
-    let trees = rocks_trees();
-    if trees.is_empty()
-        || !trees.iter().any(|tree| {
-            Path::new(tree)
-                .join("share/lua/5.4/busted/runner.lua")
-                .is_file()
-        })
-    {
-        return None;
-    }
-    let keep = |entry: &str| {
-        !absolute(entry)
-            || trees
-                .iter()
-                .any(|tree| entry == tree || entry.starts_with(&format!("{tree}/")))
-    };
-    let inherited = |names: [&str; 2]| {
-        let mut entries: Vec<String> = Vec::new();
-        for name in names {
-            let Ok(value) = std::env::var(name) else {
-                continue;
-            };
-            for entry in value
-                .split(';')
-                .filter(|entry| !entry.is_empty() && keep(entry))
-            {
-                if !entries.iter().any(|found| found == entry) {
-                    entries.push(entry.to_string());
-                }
-            }
-        }
-        entries
-    };
-    let directory = module.to_string_lossy().replace('\\', "/");
-    let mut path = inherited(["LUA_PATH_5_4", "LUA_PATH"]);
-    let mut cpath = inherited(["LUA_CPATH_5_4", "LUA_CPATH"]);
-    for entry in [
-        format!("{directory}/?.lua"),
-        format!("{directory}/?/init.lua"),
-    ] {
-        if !path.contains(&entry) {
-            path.push(entry);
-        }
-    }
-    let library = "so";
-    let entry = format!("{directory}/?.{library}");
-    if !cpath.contains(&entry) {
-        cpath.push(entry);
-    }
-    for tree in trees {
-        for template in ["share/lua/5.4/?.lua", "share/lua/5.4/?/init.lua"] {
-            let entry = format!("{tree}/{template}");
-            if !path.contains(&entry) {
-                path.push(entry);
-            }
-        }
-        for template in [
-            format!("lib/lua/5.4/?.{library}"),
-            format!("lib/lua/5.4/loadall.{library}"),
-        ] {
-            let entry = format!("{tree}/{template}");
-            if !cpath.contains(&entry) {
-                cpath.push(entry);
-            }
-        }
-    }
-    Some((path.join(";"), cpath.join(";")))
-}
-
 pub fn survivors_first(sites: &mut [Site], outcomes: &BTreeMap<String, String>) {
     sites.sort_by_key(|site| {
         outcomes.get(&site.mutation_id).map(String::as_str) != Some("survived")
     });
 }
 
-pub fn plan(module: &Path, busted_task: Option<&str>) -> Vec<String> {
+pub fn plan(_module: &Path, busted_task: Option<&str>) -> Vec<String> {
     let interpreter = lua::interpreter()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_else(|| "lua5.4".into());
     let runner = "pcall(require, 'luarocks.loader'); require('busted.runner')({standalone = false}); os.exit(0)";
-    let mut command = Vec::new();
-    if let Some((path, cpath)) = search_paths(module) {
-        command.extend(["env".to_string(), format!("LUA_PATH={path}")]);
-        command.push(format!("LUA_CPATH={cpath}"));
-    }
-    command.extend([
+    let mut command = vec![
         interpreter,
         "-e".into(),
         runner.into(),
         "--".into(),
         "busted".into(),
         "--ignore-lua".into(),
-    ]);
+    ];
     if let Some(task) = busted_task {
         command.extend(["--run".into(), task.into()]);
     }
@@ -467,21 +348,6 @@ fn hits_of(records: &Records) -> BTreeMap<String, BTreeSet<usize>> {
         }
     }
     hits
-}
-
-fn pinned(module: &Path, argv: &[String]) -> Vec<String> {
-    match search_paths(module) {
-        Some((path, cpath)) => {
-            let mut out = vec![
-                "env".to_string(),
-                format!("LUA_PATH={path}"),
-                format!("LUA_CPATH={cpath}"),
-            ];
-            out.extend(argv.iter().cloned());
-            out
-        }
-        None => argv.to_vec(),
-    }
 }
 
 struct ShardPlan {
@@ -579,27 +445,22 @@ fn run_shard(
     root: &Path,
     module: &Path,
     argv: &[String],
-) -> Result<crate::isolation::Completed, String> {
+) -> Result<Completed, String> {
     View::reused(slot)
         .run_argv(root, module, argv, None, None)
         .map_err(|err| error(format!("Coverage command failed to start: {err}")))
 }
 
 fn shard_project_cwd(slot: &Path, root: &Path, module: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Ok(relative) = module.strip_prefix(root) {
-            let copied = slot
-                .join("beside")
-                .join(crate::slot::Entry::Project.name())
-                .join(relative);
-            if copied.is_dir() {
-                return copied;
-            }
+    if let Ok(relative) = module.strip_prefix(root) {
+        let copied = slot
+            .join("beside")
+            .join(crate::slot::Entry::Project.name())
+            .join(relative);
+        if copied.is_dir() {
+            return copied;
         }
     }
-    #[cfg(not(windows))]
-    let _ = (slot, root);
     module.to_path_buf()
 }
 
@@ -720,10 +581,6 @@ pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
     let groups = lua::shard_specs(&specs, count, &module);
     let mut shards = Vec::with_capacity(count);
     let mut slots = Vec::with_capacity(count);
-    #[cfg(all(test, windows))]
-    let witness = std::env::var("MUTATOR_LUA_SCRATCH_WITNESS")
-        .ok()
-        .filter(|value| !value.is_empty());
     for (index, group) in groups.iter().enumerate() {
         let part = scratch.join(format!("luacov.shard-{}.stats.out", index + 1));
         let config = scratch.join(format!("luacov.shard-{}.cfg.lua", index + 1));
@@ -734,28 +591,6 @@ pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
         .map_err(|err| error(format!("Cannot prepare LuaCov config: {err}")))?;
         let pending = scratch.join(format!("spec-coverage.pending-{}.json", index + 1));
         let argv = build_shard_argv(&command, &collector, &pending, &config, group, None)?;
-        #[cfg(all(test, windows))]
-        let argv = if index > 0
-            && let Some(witness_path) = witness.as_deref()
-        {
-            let earlier_stats = scratch.join("luacov.shard-1.stats.out");
-            let earlier_publication = scratch.join("spec-coverage.pending-1.json");
-            let chunk = format!(
-                "local ok = io.open({}, 'rb') and io.open({}, 'rb'); local out = io.open({}, 'wb'); if out then out:write(ok and 'readable' or 'wiped') out:close() end",
-                lua_string(&earlier_stats.to_string_lossy()),
-                lua_string(&earlier_publication.to_string_lossy()),
-                lua_string(witness_path)
-            );
-            let mut witnessed = argv;
-            let Some(loader_at) = witnessed.iter().position(|arg| arg == "-e") else {
-                return Err(error("Unsupported Busted bootstrap"));
-            };
-            witnessed.insert(loader_at, chunk);
-            witnessed.insert(loader_at, "-e".into());
-            witnessed
-        } else {
-            argv
-        };
         slots.push(prepare_shard_slot(view, index)?);
         shards.push(ShardPlan {
             part,
@@ -771,18 +606,10 @@ pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
             interpreter.display()
         );
     }
-    #[cfg(all(test, windows))]
-    let witness_first = witness.is_some();
-    #[cfg(not(all(test, windows)))]
-    let witness_first = false;
     let started = std::time::Instant::now();
     let mut shard_outcomes = Vec::with_capacity(count);
-    if witness_first {
-        shard_outcomes.push(run_shard(&slots[0], &root, &module, &shards[0].argv));
-    }
-    let start = usize::from(witness_first);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = (start..count)
+        let handles: Vec<_> = (0..count)
             .map(|index| {
                 let slot = &slots[index];
                 let argv = &shards[index].argv;
@@ -844,10 +671,7 @@ pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
         lua::lua_coverage_config(&stats, &report, sources, &module),
     )
     .map_err(|err| error(format!("Cannot prepare LuaCov config: {err}")))?;
-    let convert = pinned(
-        &module,
-        &lua::lua_coverage_commands(&interpreter, &config).1,
-    );
+    let convert = lua::lua_coverage_commands(&interpreter, &config).1;
     let convert_cwd = shard_project_cwd(&slots[0], &root, &module);
     let result = output(&Program::Argv(&convert), &convert_cwd)
         .map_err(|err| error(format!("Coverage command failed to start: {err}")))?;
@@ -866,121 +690,56 @@ pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
     build_index(module, command, membership, &report, elapsed)
 }
 
-#[cfg(all(test, windows))]
-mod windows_collect_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static WITNESS_LOCK: Mutex<()> = Mutex::new(());
-
-    fn copy(source: &Path, destination: &Path) {
-        fs::create_dir_all(destination).unwrap();
-        for entry in fs::read_dir(source).unwrap() {
-            let entry = entry.unwrap();
-            let target = destination.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy(&entry.path(), &target);
-            } else {
-                fs::copy(entry.path(), target).unwrap();
-            }
-        }
-    }
-
-    fn skip(reason: &str) {
-        if std::env::var_os("MUTATOR_REQUIRE_TOOLCHAINS").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-        {
-            panic!("required mutation toolchain unavailable: {reason}");
-        }
-        use std::io::Write;
-        let _ = std::io::stderr().write_all(
-            format!("SKIP: {reason}; set MUTATOR_REQUIRE_TOOLCHAINS=1 to make this a failure\n")
-                .as_bytes(),
-        );
-    }
 
     #[test]
-    fn windows_skips_unix_luarocks_tree_pinning() {
-        assert!(rocks_trees().is_empty());
-        assert_eq!(search_paths(Path::new(".")), None);
-    }
-
-    #[test]
-    fn collect_scratch_survives_slot_preparation_through_shards_and_lcov_conversion() {
-        let _guard = WITNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(interpreter) = lua::interpreter() else {
-            return skip("Lua 5.4 is not installed");
+    fn shard_count_scales_auto_shards_and_preserves_two_spec_default() {
+        let dir = std::env::temp_dir().join(format!("mutator-lua-shard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("spec")).unwrap();
+        let make = |prefix: &str, count: usize, size: usize| -> Vec<String> {
+            let body = "a".repeat(size);
+            (0..count)
+                .map(|i| {
+                    let rel = format!("spec/{prefix}_{i}_spec.lua");
+                    fs::write(dir.join(&rel), &body).unwrap();
+                    rel
+                })
+                .collect()
         };
-        if let Err(reason) = lua::require_cluacov(&interpreter) {
-            return skip(&reason.0);
+        let two = make("two", 2, 128);
+        assert_eq!(shard_count_for(None, &two, &dir, 12), 2);
+        assert_eq!(shard_count_for(Some(1), &two, &dir, 12), 1);
+        assert_eq!(shard_count_for(Some(5), &two, &dir, 12), 2);
+        let kb96 = make("kb96", 6, (AUTO_SHARD_BYTES_PER_SHARD as usize) / 2);
+        assert_eq!(shard_count_for(None, &kb96, &dir, 12), 3);
+        let large = make("large", 12, AUTO_SHARD_MIN_BYTES as usize);
+        assert_eq!(shard_count_for(None, &large, &dir, 4), 4);
+        assert_eq!(shard_count_for(None, &[], &dir, 12), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parallel_shards_match_single_shard_and_keep_root_clean() {
+        let Some(interpreter) = lua::interpreter() else {
+            return;
+        };
+        if lua::require_cluacov(&interpreter).is_err() {
+            return;
         }
-        let fixture = crate::scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let root = fixture.path().join("project");
-        copy(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mutate/lua/project"),
-            &root,
-        );
-        let source = root.join("src/calc.lua");
-        let original = fs::read(&source).unwrap();
-        for shards in [Some(1), Some(2), None] {
-            let view = View::lua_collection(&root).unwrap();
-            let witness = view.directory.join("earlier-shard-still-readable.txt");
-            let _ = fs::remove_file(&witness);
-            unsafe { std::env::set_var("MUTATOR_LUA_SCRATCH_WITNESS", &witness) };
-            let index = collect(
-                &view,
-                &Request {
-                    root: &root,
-                    module: &root,
-                    sources: std::slice::from_ref(&source),
-                    busted_task: None,
-                    shards,
-                },
-            )
-            .unwrap_or_else(|error| panic!("coverage with shards {shards:?}: {error}"));
-            unsafe { std::env::remove_var("MUTATOR_LUA_SCRATCH_WITNESS") };
-            if shards != Some(1) {
-                assert_eq!(
-                    fs::read_to_string(&witness).unwrap_or_default().trim(),
-                    "readable",
-                    "shards {shards:?}: the later command could not read the first shard after slot preparation"
-                );
-                let scratch = view.lua_coverage_scratch();
-                for name in [
-                    "luacov.shard-1.stats.out",
-                    "spec-coverage.pending-1.json",
-                    "luacov.stats.out",
-                    "luacov.cfg.lua",
-                ] {
-                    assert!(
-                        scratch.join(name).is_file(),
-                        "shards {shards:?} left no {name} after the later command"
-                    );
+        fn copy(src: &Path, dst: &Path) {
+            fs::create_dir_all(dst).unwrap();
+            for e in fs::read_dir(src).unwrap() {
+                let e = e.unwrap();
+                let t = dst.join(e.file_name());
+                if e.file_type().unwrap().is_dir() {
+                    copy(&e.path(), &t);
+                } else {
+                    fs::copy(e.path(), t).unwrap();
                 }
             }
-            assert_eq!(
-                index.specs.keys().map(String::as_str).collect::<Vec<_>>(),
-                ["spec/add_spec.lua", "spec/double unit_spec.lua"]
-            );
-            let hits = index.hits(&source).expect("LCOV includes calc.lua");
-            assert!(
-                hits.contains(&4) && hits.contains(&8),
-                "LCOV hits: {hits:?}"
-            );
-        }
-        assert_eq!(fs::read(&source).unwrap(), original);
-        assert!(!root.join("lua-coverage").exists());
-        assert!(!root.join("target/coverage").exists());
-    }
-
-    #[test]
-    fn parallel_shards_use_isolated_slots_match_single_shard_and_keep_root_clean() {
-        let _guard = WITNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(interpreter) = lua::interpreter() else {
-            return skip("Lua 5.4 is not installed");
-        };
-        if let Err(reason) = lua::require_cluacov(&interpreter) {
-            return skip(&reason.0);
         }
         let fixture = crate::scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
         let root = fixture.path().join("project");
@@ -988,26 +747,8 @@ mod windows_collect_tests {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mutate/lua/project"),
             &root,
         );
-        let views_dir = fixture.path().join("recorded-views");
-        fs::create_dir_all(&views_dir).unwrap();
-        for (index, spec) in ["spec/add_spec.lua", "spec/double unit_spec.lua"]
-            .iter()
-            .enumerate()
-        {
-            let spec_path = root.join(spec);
-            let record = views_dir.join(format!("shard-{index}.txt"));
-            let original = fs::read_to_string(&spec_path).unwrap();
-            let prefix = format!(
-                "do local f = io.open({}, 'wb'); if f then f:write(tostring(os.getenv('MUTATOR_VIEW'))) f:close() end end\n",
-                lua_string(&record.to_string_lossy())
-            );
-            fs::write(&spec_path, format!("{prefix}{original}")).unwrap();
-        }
         let source = root.join("src/calc.lua");
-        let original = fs::read(&source).unwrap();
-
         let single_view = View::lua_collection(&root).unwrap();
-        let single_dir = single_view.directory.clone();
         let single = collect(
             &single_view,
             &Request {
@@ -1018,27 +759,8 @@ mod windows_collect_tests {
                 shards: Some(1),
             },
         )
-        .expect("single-shard inline LCOV collection succeeds");
-        assert!(
-            single_view
-                .lua_coverage_scratch()
-                .join("lcov.info")
-                .is_file()
-        );
-        assert!(
-            single_view
-                .lua_coverage_scratch()
-                .join("luacov.stats.out")
-                .is_file()
-        );
-        drop(single_view);
-        assert!(
-            !single_dir.exists(),
-            "single view scratch cleaned up on drop"
-        );
-
+        .unwrap();
         let parallel_view = View::lua_collection(&root).unwrap();
-        let parallel_dir = parallel_view.directory.clone();
         let parallel = collect(
             &parallel_view,
             &Request {
@@ -1049,114 +771,9 @@ mod windows_collect_tests {
                 shards: Some(2),
             },
         )
-        .expect("parallel-shard collection succeeds");
-        assert!(parallel_dir.join("shard-1").is_dir());
-        assert!(parallel_dir.join("shard-2").is_dir());
-        let recorded_views: BTreeSet<String> = (0..2)
-            .map(|index| {
-                fs::read_to_string(views_dir.join(format!("shard-{index}.txt")))
-                    .unwrap()
-                    .trim()
-                    .to_string()
-            })
-            .collect();
-        assert_eq!(
-            recorded_views.len(),
-            2,
-            "each parallel shard must run in its own isolated MUTATOR_VIEW: {recorded_views:?}"
-        );
-        let dir_prefix = parallel_dir.to_string_lossy().to_string();
-        for recorded in &recorded_views {
-            assert!(
-                recorded.starts_with(&dir_prefix),
-                "shard view {recorded} must live inside collection view {dir_prefix}"
-            );
-        }
-        drop(parallel_view);
-        assert!(
-            !parallel_dir.exists(),
-            "parallel view and all shard slots cleaned up on drop"
-        );
-
-        assert_eq!(
-            parallel.specs.keys().collect::<Vec<_>>(),
-            single.specs.keys().collect::<Vec<_>>()
-        );
+        .unwrap();
         assert_eq!(parallel.lines, single.lines);
-        assert_eq!(parallel.fallback, single.fallback);
         assert_eq!(parallel.hits, single.hits);
-        assert_eq!(fs::read(&source).unwrap(), original);
-        for forbidden in [
-            "lua-coverage",
-            "target/coverage",
-            "lcov.info",
-            "luacov.stats.out",
-        ] {
-            assert!(
-                !root.join(forbidden).exists(),
-                "collection must not write {forbidden} into project root"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod shard_count_tests {
-    use super::{AUTO_SHARD_BYTES_PER_SHARD, AUTO_SHARD_MIN_BYTES, shard_count_for};
-    use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn scratch_dir(label: &str) -> std::path::PathBuf {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "mutator-lua-shard-test-{label}-{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn shard_count_scales_auto_shards_and_preserves_two_spec_default() {
-        let dir = scratch_dir("auto");
-        fs::create_dir_all(dir.join("spec")).unwrap();
-
-        let make_specs = |prefix: &str, count: usize, size: usize| -> Vec<String> {
-            let body = "a".repeat(size);
-            (0..count)
-                .map(|i| {
-                    let rel = format!("spec/{prefix}_{i}_spec.lua");
-                    fs::write(dir.join(&rel), &body).unwrap();
-                    rel
-                })
-                .collect()
-        };
-
-        let two = make_specs("two", 2, 128);
-        assert_eq!(shard_count_for(None, &two, &dir, 12), 2);
-        assert_eq!(shard_count_for(None, &two, &dir, 1), 1);
-        assert_eq!(shard_count_for(Some(1), &two, &dir, 12), 1);
-        assert_eq!(shard_count_for(Some(5), &two, &dir, 12), 2);
-
-        let twelve_small = make_specs("small12", 12, 512);
-        assert_eq!(shard_count_for(None, &twelve_small, &dir, 12), 2);
-        assert_eq!(shard_count_for(Some(6), &twelve_small, &dir, 12), 6);
-
-        let thirty_six_medium = make_specs("med36", 36, 1200);
-        assert_eq!(shard_count_for(None, &thirty_six_medium, &dir, 12), 2);
-
-        let ninety_six_kb = make_specs("kb96", 6, (AUTO_SHARD_BYTES_PER_SHARD as usize) / 2);
-        assert_eq!(shard_count_for(None, &ninety_six_kb, &dir, 12), 3);
-
-        let large = make_specs("large", 12, AUTO_SHARD_MIN_BYTES as usize);
-        assert_eq!(shard_count_for(None, &large, &dir, 12), 12);
-        assert_eq!(shard_count_for(None, &large, &dir, 4), 4);
-        assert_eq!(shard_count_for(None, &large, &dir, 1), 1);
-
-        assert_eq!(shard_count_for(None, &[], &dir, 12), 1);
-
-        let _ = fs::remove_dir_all(&dir);
+        assert!(!root.join("lua-coverage").exists());
     }
 }

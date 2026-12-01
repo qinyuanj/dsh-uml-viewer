@@ -1,4 +1,3 @@
-#![cfg(any(target_os = "linux", windows))]
 #![allow(clippy::disallowed_methods)]
 use std::{
     collections::BTreeMap,
@@ -32,24 +31,18 @@ fn skip(reason: &str) {
 }
 
 fn works(program: &str, args: &[&str]) -> bool {
-    let mut command = if cfg!(windows) {
-        let mut command = std::process::Command::new(
-            std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()),
-        );
-        let quoted: Vec<String> = std::iter::once(program.to_string())
-            .chain(
-                args.iter()
-                    .map(|argument| quality_core::process::cmd_quote(argument)),
-            )
-            .collect();
-        command.arg("/d").arg("/c").arg(quoted.join(" "));
-        command
-    } else {
-        let mut command = std::process::Command::new(program);
-        command.args(args);
-        command
-    };
+    let mut command =
+        std::process::Command::new(std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()));
+    let quoted: Vec<String> = std::iter::once(program.to_string())
+        .chain(
+            args.iter()
+                .map(|argument| quality_core::process::cmd_quote(argument)),
+        )
+        .collect();
     command
+        .arg("/d")
+        .arg("/c")
+        .arg(quoted.join(" "))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -164,14 +157,10 @@ impl Fixture {
         files_under(&fixture_dir().join(self.language).join("goldens"))
             .into_iter()
             .map(|(key, bytes)| {
-                let bytes = if cfg!(windows) {
-                    String::from_utf8(bytes)
-                        .unwrap()
-                        .replace(":isolation :namespace-view", ":isolation :copy")
-                        .into_bytes()
-                } else {
-                    bytes
-                };
+                let bytes = String::from_utf8(bytes)
+                    .unwrap()
+                    .replace(":isolation :namespace-view", ":isolation :copy")
+                    .into_bytes();
                 (key.replace('/', std::path::MAIN_SEPARATOR_STR), bytes)
             })
             .collect()
