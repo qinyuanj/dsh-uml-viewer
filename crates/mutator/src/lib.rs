@@ -20,6 +20,8 @@ mod interrupts;
 mod isolation;
 mod java;
 pub mod lua;
+#[cfg(windows)]
+mod lua_worker;
 mod metrics;
 mod operators;
 mod python;

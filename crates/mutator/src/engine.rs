@@ -57,7 +57,7 @@ pub enum Command {
     Argv(Vec<String>),
 }
 impl Command {
-    fn display(&self) -> String {
+    pub(crate) fn display(&self) -> String {
         match self {
             Command::Shell(command) => command.clone(),
             Command::Argv(argv) => argv
@@ -154,7 +154,7 @@ fn lua_module(root: &Path, source: &Path) -> PathBuf {
         .unwrap_or_else(|| root.to_path_buf())
 }
 
-fn execute(
+pub(crate) fn execute(
     view: &View,
     root: &Path,
     cwd: &Path,
@@ -1057,7 +1057,9 @@ pub fn prepare(
     files: &[PathBuf],
     timings: &mut Timings,
 ) -> Result<Vec<Prepared>, i32> {
+    let scan_only = options.flag("--scan");
     let scope = options.test_input_scope();
+    let mut digest_cache: BTreeMap<String, Result<String, String>> = BTreeMap::new();
     let mut prepared = Vec::new();
     for file in files {
         let raw = fs::read(file).map_err(|error| {
@@ -1074,19 +1076,24 @@ pub fn prepare(
             1
         })?;
         let history = metrics::load_history(root, &key);
-        let (command, directory) = plan(root, options, file);
-        let (test_input, test_input_scope) = match metrics::test_input_digest_with(
-            root,
-            &format!("{} @ {}", command.display(), directory.display()),
-            &scope,
-        ) {
-            Ok(digest) => (Some(digest), Some(scope.clone())),
-            Err(error) => {
-                eprintln!(
-                    "Cannot hash test inputs for {} (survived reuse disabled): {error}",
-                    file.display()
-                );
-                (None, None)
+        let (test_input, test_input_scope) = if scan_only {
+            (None, None)
+        } else {
+            let (command, directory) = plan(root, options, file);
+            let digest_key = format!("{} @ {}", command.display(), directory.display());
+            let cached = digest_cache.entry(digest_key.clone()).or_insert_with(|| {
+                metrics::test_input_digest_with(root, &digest_key, &scope)
+                    .map_err(|error| error.to_string())
+            });
+            match cached {
+                Ok(digest) => (Some(digest.clone()), Some(scope.clone())),
+                Err(error) => {
+                    eprintln!(
+                        "Cannot hash test inputs for {} (survived reuse disabled): {error}",
+                        file.display()
+                    );
+                    (None, None)
+                }
             }
         };
         let covered = sites
@@ -1265,6 +1272,7 @@ struct Published {
 #[allow(clippy::too_many_arguments)]
 fn pristine(
     workers: &Workers,
+    #[cfg(windows)] lua_workers: Option<&crate::lua_worker::LuaWorkerPool>,
     root: &Path,
     timings: &mut Timings,
     baselines: &mut Baselines,
@@ -1290,6 +1298,12 @@ fn pristine(
                 if built.0 != 0 {
                     return Ok(built);
                 }
+            }
+            #[cfg(windows)]
+            if let Some(lua_workers) = lua_workers
+                && crate::lua_worker::supports(command)
+            {
+                return lua_workers.run_slot(0, &check, root, cwd, command, None, timeout);
             }
             execute(&check, root, cwd, command, None, timeout)
         })();
@@ -1445,11 +1459,13 @@ struct Queued {
     unavailable: Option<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mutate_queued(
     root: &Path,
     options: &Options,
     files: Vec<Prepared>,
     workers: &Workers,
+    #[cfg(windows)] lua_workers: Option<&crate::lua_worker::LuaWorkerPool>,
     baselines: &mut Baselines,
     clock: &(impl Fn() -> String + Sync),
     timings: &mut Timings,
@@ -1475,7 +1491,16 @@ fn mutate_queued(
             }
         }
         let seconds = match pristine(
-            workers, root, timings, baselines, &command, &run_cwd, false, None,
+            workers,
+            #[cfg(windows)]
+            lua_workers,
+            root,
+            timings,
+            baselines,
+            &command,
+            &run_cwd,
+            false,
+            None,
         ) {
             Ok(seconds) => seconds,
             Err(Failure::Unavailable(message)) => {
@@ -1532,6 +1557,20 @@ fn mutate_queued(
             let job = &jobs[lookup[site.file.as_str()]];
             let mutated = sites::apply_site(&job.source, site);
             let view = workers.view(slot);
+            #[cfg(windows)]
+            if let Some(lua_workers) = lua_workers {
+                return lua_workers
+                    .run_slot(
+                        slot,
+                        &view,
+                        root,
+                        &job.cwd,
+                        &job.command,
+                        Some((&job.file, &mutated)),
+                        Some(Duration::from_secs_f64(job.timeout)),
+                    )
+                    .map(|(code, _, _)| code != 0);
+            }
             execute(
                 &view,
                 root,
@@ -1676,7 +1715,25 @@ pub fn mutate(
         }
     }
     let limit = workers::worker_count(usize::MAX, options.max_workers);
-    let pool_size = limit.min(queued_sites.max(single_sites));
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut pool_size = limit.min(queued_sites.max(single_sites));
+    #[cfg(windows)]
+    if options.max_workers.is_none()
+        && options.value("--test-command").is_none()
+        && !crate::lua_worker::persistent_disabled()
+        && pool_size > 1
+        && queue
+            .iter()
+            .chain(single.iter())
+            .all(|item| language_of(&item.file) == Some(Language::Lua))
+    {
+        // Persistent Lua workers execute pruned mutants in a few milliseconds;
+        // spawning more slots than work amortizes wastes NTFS copy/teardown
+        // and Lua boot time.
+        let total_lua_sites = queued_sites + single.iter().map(executed_count).sum::<usize>();
+        let auto_cap = total_lua_sites.div_ceil(24).clamp(1, 6);
+        pool_size = pool_size.min(auto_cap);
+    }
     let pool = if pool_size == 0 {
         None
     } else {
@@ -1688,6 +1745,10 @@ pub fn mutate(
             }
         }
     };
+    // Declared after `pool` so persistent Lua workers kill and drain their
+    // child jobs before `Workers`'s scratch root removes the worker directories.
+    #[cfg(windows)]
+    let lua_workers = pool.as_ref().map(crate::lua_worker::LuaWorkerPool::new);
     let mut baselines = Baselines::new();
     let mut changed_any = false;
     let mut survived_any = false;
@@ -1717,6 +1778,8 @@ pub fn mutate(
             options,
             queue,
             workers,
+            #[cfg(windows)]
+            lua_workers.as_ref(),
             &mut baselines,
             &clock,
             timings,
@@ -1736,6 +1799,8 @@ pub fn mutate(
             let workers = pool.as_ref().expect("a selected site needs a worker");
             let standard_lua = language_of(&item.file) == Some(Language::Lua)
                 && options.value("--test-command").is_none();
+            #[cfg(windows)]
+            let item_lua_workers = standard_lua.then_some(lua_workers.as_ref()).flatten();
             let mut command = command;
             if standard_lua && let Some(index) = &item.index {
                 command = Command::Argv(index.command.clone());
@@ -1762,6 +1827,8 @@ pub fn mutate(
              -> Result<f64, Failure> {
                 pristine(
                     workers,
+                    #[cfg(windows)]
+                    item_lua_workers,
                     root,
                     timings,
                     &mut baselines,
@@ -1820,6 +1887,34 @@ pub fn mutate(
             let count = workers::worker_count(selected.len(), options.max_workers);
             let source = &item.source;
             let file = &item.file;
+            let run_in_view = |view: &View,
+                               site_command: &Command,
+                               mutated: &str,
+                               site_timeout: f64|
+             -> Result<i32, Failure> {
+                #[cfg(windows)]
+                if let Some(lua_workers) = item_lua_workers {
+                    return lua_workers
+                        .run_view(
+                            view,
+                            root,
+                            &run_cwd,
+                            site_command,
+                            Some((file, mutated)),
+                            Some(Duration::from_secs_f64(site_timeout)),
+                        )
+                        .map(|(code, _, _)| code);
+                }
+                execute(
+                    view,
+                    root,
+                    &run_cwd,
+                    site_command,
+                    Some((file, mutated)),
+                    Some(Duration::from_secs_f64(site_timeout)),
+                )
+                .map(|(code, _, _)| code)
+            };
             let outcomes = workers.run_selected(count, &selected, |view, site| {
                 let (site_command, site_timeout) = plans
                     .as_ref()
@@ -1827,15 +1922,7 @@ pub fn mutate(
                     .cloned()
                     .unwrap_or_else(|| (run_command.clone(), timeout));
                 let mutated = sites::apply_site(source, site);
-                execute(
-                    view,
-                    root,
-                    &run_cwd,
-                    &site_command,
-                    Some((file, &mutated)),
-                    Some(Duration::from_secs_f64(site_timeout)),
-                )
-                .map(|(code, _, _)| code)
+                run_in_view(view, &site_command, &mutated, site_timeout)
             });
             let mut outcomes = match outcomes {
                 Ok(outcomes) => outcomes,
@@ -1850,7 +1937,7 @@ pub fn mutate(
                 }
             };
             if let Some((full, full_timeout)) = confirmation {
-                let survivors: Vec<&Site> = selected
+                let survivors: Vec<Site> = selected
                     .iter()
                     .filter(|site| {
                         outcomes.get(&site.mutation_id).map(String::as_str) == Some("survived")
@@ -1859,6 +1946,7 @@ pub fn mutate(
                                 .and_then(|plans| plans.get(&site.mutation_id))
                                 .is_none_or(|(command, _)| command != &full)
                     })
+                    .cloned()
                     .collect();
                 if !survivors.is_empty() {
                     if let Err(error) =
@@ -1866,32 +1954,23 @@ pub fn mutate(
                     {
                         return baseline_exit(&item, &full, error);
                     }
-                    for site in survivors {
-                        let mutated = sites::apply_site(&item.source, site);
-                        let result = execute(
-                            &workers.view(0),
-                            root,
-                            &run_cwd,
-                            &full,
-                            Some((&item.file, &mutated)),
-                            Some(Duration::from_secs_f64(full_timeout)),
-                        );
-                        let code = match result {
-                            Ok((code, _, _)) => code,
-                            Err(Failure::Interrupted) => return 2,
-                            Err(Failure::Message(error)) => {
-                                eprintln!("{error}");
-                                return 2;
-                            }
-                            Err(Failure::Unavailable(error)) => {
-                                eprintln!("{error}");
-                                return 1;
-                            }
-                        };
-                        outcomes.insert(
-                            site.mutation_id.clone(),
-                            if code == 0 { "survived" } else { "killed" }.to_string(),
-                        );
+                    let confirm_count = workers::worker_count(survivors.len(), options.max_workers);
+                    let confirmed =
+                        workers.run_selected(confirm_count, &survivors, |view, site| {
+                            let mutated = sites::apply_site(source, site);
+                            run_in_view(view, &full, &mutated, full_timeout)
+                        });
+                    match confirmed {
+                        Ok(confirmed) => outcomes.extend(confirmed),
+                        Err(Failure::Interrupted) => return 2,
+                        Err(Failure::Message(error)) => {
+                            eprintln!("{error}");
+                            return 2;
+                        }
+                        Err(Failure::Unavailable(error)) => {
+                            eprintln!("{error}");
+                            return 1;
+                        }
                     }
                 }
             }

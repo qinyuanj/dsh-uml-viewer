@@ -240,3 +240,62 @@ fn a_named_copy_failure_keeps_its_own_message() {
     };
     assert_eq!(named, text);
 }
+
+#[test]
+fn incremental_slot_reset_restores_modified_files_and_cleans_extras() {
+    let (temporary, project) = scratch_project();
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::create_dir_all(project.join("target")).unwrap();
+    fs::write(project.join("src/keep.rs"), b"pub fn keep() {}\n").unwrap();
+    fs::write(project.join("src/edit.rs"), b"pub fn edit() { 1 }\n").unwrap();
+    fs::write(project.join("target/ignored.txt"), b"ignored").unwrap();
+
+    let slot_dir = temporary.path().join("slot");
+    fs::create_dir(&slot_dir).unwrap();
+    let slot = super::Slot::reused(&slot_dir);
+
+    slot.copy(&project, "cargo test", None).unwrap();
+    let copy_root = slot.project_root();
+    let keep_mtime = fs::metadata(copy_root.join("src/keep.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
+
+    // Simulate a command dirtying the copy in multiple ways:
+    // 1. same-length overwrite of an existing file (even if mtime is restored)
+    let edit_copy = copy_root.join("src/edit.rs");
+    let orig_mtime = fs::metadata(&edit_copy).unwrap().modified().unwrap();
+    fs::write(&edit_copy, b"pub fn edit() { 9 }\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&edit_copy)
+        .unwrap()
+        .set_modified(orig_mtime)
+        .unwrap();
+    // 2. extra file in project, hidden dir, beside/, and slot root
+    fs::write(copy_root.join("stray.txt"), b"leak").unwrap();
+    fs::write(copy_root.join("target/created.txt"), b"leak").unwrap();
+    fs::write(slot_dir.join("beside/sibling-leak"), b"leak").unwrap();
+    fs::write(slot_dir.join("escaped-leak"), b"leak").unwrap();
+
+    slot.copy(&project, "cargo test", None).unwrap();
+
+    assert_eq!(
+        fs::read(copy_root.join("src/edit.rs")).unwrap(),
+        b"pub fn edit() { 1 }\n",
+        "same-length modified file must be restored"
+    );
+    assert_eq!(
+        fs::metadata(copy_root.join("src/keep.rs"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        keep_mtime,
+        "untouched file keeps its timestamp"
+    );
+    assert!(!copy_root.join("stray.txt").exists());
+    assert!(!copy_root.join("target/created.txt").exists());
+    assert!(copy_root.join("target").is_dir());
+    assert!(!slot_dir.join("beside/sibling-leak").exists());
+    assert!(!slot_dir.join("escaped-leak").exists());
+}

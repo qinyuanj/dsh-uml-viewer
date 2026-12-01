@@ -313,12 +313,25 @@ enum InputWalk {
     Changed,
 }
 
+enum InputSource {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
 #[derive(Default)]
-struct InputFiles(BTreeMap<String, Vec<u8>>);
+struct InputFiles(BTreeMap<String, InputSource>);
 impl InputFiles {
-    fn insert(&mut self, key: String, bytes: Vec<u8>) {
-        self.0.insert(key, bytes);
+    fn insert_file(&mut self, key: String, path: PathBuf) {
+        self.0.insert(key, InputSource::File(path));
     }
+
+    fn insert_bytes(&mut self, key: String, bytes: Vec<u8>) {
+        self.0.insert(key, InputSource::Bytes(bytes));
+    }
+}
+
+fn is_ignored_input_dir(name: &str) -> bool {
+    SKIP_DIRS.contains(&name) || matches!(name, ".agents" | ".claude" | ".scratch")
 }
 
 fn walk_inputs(
@@ -349,7 +362,7 @@ fn walk_inputs(
             continue;
         }
         if kind.is_dir() {
-            if !SKIP_DIRS.contains(&name.as_ref()) && name != ".agents" {
+            if !is_ignored_input_dir(&name) {
                 walk_inputs(root, &path, &key, mode, found)?;
             }
             continue;
@@ -366,7 +379,7 @@ fn walk_inputs(
             InputWalk::Global => key,
             InputWalk::Changed => format!("F:{key}"),
         };
-        found.insert(stored, fs::read(&path)?);
+        found.insert_file(stored, path);
     }
     Ok(())
 }
@@ -444,7 +457,7 @@ fn changed_inputs(root: &Path, changed: &ChangedInputs) -> io::Result<InputFiles
                 ));
             }
             let key = project_key(root, &path)?;
-            files.insert(format!("D:{key}"), git_blob(root, &key)?);
+            files.insert_bytes(format!("D:{key}"), git_blob(root, &key)?);
             continue;
         }
         let metadata = fs::symlink_metadata(&path)?;
@@ -459,7 +472,7 @@ fn changed_inputs(root: &Path, changed: &ChangedInputs) -> io::Result<InputFiles
         if metadata.is_dir() {
             walk_inputs(root, &path, &key, InputWalk::Changed, &mut files)?;
         } else if metadata.is_file() {
-            files.insert(format!("F:{key}"), fs::read(&path)?);
+            files.insert_file(format!("F:{key}"), path);
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -484,17 +497,28 @@ fn normalized_command(raw_root: &Path, resolved_root: &Path, command: &str) -> S
         })
 }
 
-fn hash_inputs(scope: &TestInputScope, command: &str, files: InputFiles) -> String {
+fn hash_inputs(scope: &TestInputScope, command: &str, files: InputFiles) -> io::Result<String> {
+    use std::io::Read;
+
     let canonical = scope.canonical();
     let mut hash = Sha256::new();
     hash.update(format!("mutator-test-input-{}\n", scope.tag()).as_bytes());
     hash.update(format!("scope {}\0{}\0", canonical.len(), canonical).as_bytes());
     hash.update(format!("command {}\0{}\0", command.len(), command).as_bytes());
-    for (path, bytes) in files.0 {
+    let mut buffer = Vec::new();
+    for (path, source) in files.0 {
+        let bytes: &[u8] = match &source {
+            InputSource::Bytes(bytes) => bytes,
+            InputSource::File(disk_path) => {
+                buffer.clear();
+                fs::File::open(disk_path)?.read_to_end(&mut buffer)?;
+                &buffer
+            }
+        };
         hash.update(format!("file {}\0{}\0{}\0", path.len(), path, bytes.len()).as_bytes());
         hash.update(bytes);
     }
-    format!("{:x}", hash.finalize())
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 pub fn test_input_digest(root: &Path, command: &str) -> io::Result<String> {
@@ -513,7 +537,7 @@ pub fn test_input_digest_with(
         TestInputScope::Global => global_inputs(&root)?,
         TestInputScope::Changed(changed) => changed_inputs(&root, changed)?,
     };
-    Ok(hash_inputs(scope, &command, files))
+    hash_inputs(scope, &command, files)
 }
 
 pub fn unchanged(forms: &[Form], history: &History) -> bool {
@@ -1248,8 +1272,12 @@ mod tests {
         let scratch = Scratch::new();
         scratch.write("src/a.rs", "fn add() {}\n");
         scratch.write(".agents/worktrees/other/src/a.rs", "old\n");
+        scratch.write(".scratch/run/tmp.bin", "old-scratch\n");
+        scratch.write(".claude/worktrees/other/src/a.rs", "old-claude\n");
         let before = test_input_digest(&scratch.root(), "cargo test").unwrap();
         scratch.write(".agents/worktrees/other/src/a.rs", "new\n");
+        scratch.write(".scratch/run/tmp.bin", "new-scratch\n");
+        scratch.write(".claude/worktrees/other/src/a.rs", "new-claude\n");
         let after = test_input_digest(&scratch.root(), "cargo test").unwrap();
         assert_eq!(before, after);
     }

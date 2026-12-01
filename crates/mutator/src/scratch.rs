@@ -460,11 +460,23 @@ pub fn private_file(path: &Path) -> io::Result<fs::File> {
 /// Remove a tree without following links, restoring the permissions overlayfs
 /// leaves at zero, and reporting the first failure instead of ignoring it.
 pub fn force_remove(path: &Path) -> io::Result<()> {
-    let metadata = match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        result => result?,
+    force_remove_inner(path, None, 0)
+}
+
+fn force_remove_inner(
+    path: &Path,
+    known_type: Option<fs::FileType>,
+    depth: usize,
+) -> io::Result<()> {
+    let file_type = match known_type {
+        Some(file_type) => file_type,
+        None => match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Ok(metadata) => metadata.file_type(),
+            Err(error) => return Err(error),
+        },
     };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+    if file_type.is_symlink() || !file_type.is_dir() {
         // A Windows directory junction, and a directory symlink with it, is a
         // reparse point: `symlink_metadata` reports it as a link, so
         // `remove_file` refuses it with ERROR_ACCESS_DENIED (os error 5, #105).
@@ -473,7 +485,7 @@ pub fn force_remove(path: &Path) -> io::Result<()> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::FileTypeExt;
-            if metadata.file_type().is_symlink_dir() {
+            if file_type.is_symlink_dir() {
                 return match fs::remove_dir(path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                     result => result,
@@ -489,22 +501,101 @@ pub fn force_remove(path: &Path) -> io::Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         // Overlayfs leaves its work directory without any permissions.
+        let metadata = match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
         if metadata.permissions().mode() & 0o700 != 0o700 {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
         }
     }
     let mut failure = None;
-    for entry in fs::read_dir(path)? {
-        match entry {
-            Ok(entry) => {
-                if let Err(error) = force_remove(&entry.path()) {
+    let read_dir = match fs::read_dir(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    if depth < 2 {
+        let mut children: Vec<(PathBuf, Option<fs::FileType>)> = Vec::new();
+        let mut dir_count = 0usize;
+        for entry in read_dir {
+            match entry {
+                Ok(entry) => {
+                    let ft = entry.file_type().ok();
+                    if ft.is_some_and(|ft| ft.is_dir() && !ft.is_symlink()) {
+                        dir_count += 1;
+                    }
+                    children.push((entry.path(), ft));
+                }
+                Err(error) => failure = failure.or(Some(error)),
+            }
+        }
+        if dir_count >= 2 {
+            let workers = std::thread::available_parallelism()
+                .map_or(1, |count| count.get())
+                .min(6)
+                .min(children.len());
+            if workers >= 2 {
+                let next = AtomicUsize::new(0);
+                let first_error: Mutex<Option<io::Error>> = Mutex::new(None);
+                std::thread::scope(|scope| {
+                    for _ in 0..workers {
+                        let children = &children;
+                        let next = &next;
+                        let first_error = &first_error;
+                        scope.spawn(move || {
+                            loop {
+                                let index = next.fetch_add(1, Ordering::Relaxed);
+                                let Some((child_path, ft)) = children.get(index) else {
+                                    break;
+                                };
+                                if let Err(error) = force_remove_inner(child_path, *ft, depth + 1) {
+                                    let mut guard = first_error
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    if guard.is_none() {
+                                        *guard = Some(error);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+                if let Some(error) = first_error
+                    .into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                {
+                    failure = failure.or(Some(error));
+                }
+            } else {
+                for (child_path, ft) in children {
+                    if let Err(error) = force_remove_inner(&child_path, ft, depth + 1) {
+                        failure = failure.or(Some(error));
+                    }
+                }
+            }
+        } else {
+            for (child_path, ft) in children {
+                if let Err(error) = force_remove_inner(&child_path, ft, depth + 1) {
                     failure = failure.or(Some(error));
                 }
             }
-            Err(error) => failure = failure.or(Some(error)),
+        }
+    } else {
+        for entry in read_dir {
+            match entry {
+                Ok(entry) => {
+                    let ft = entry.file_type().ok();
+                    if let Err(error) = force_remove_inner(&entry.path(), ft, depth + 1) {
+                        failure = failure.or(Some(error));
+                    }
+                }
+                Err(error) => failure = failure.or(Some(error)),
+            }
         }
     }
-    if let Err(error) = fs::remove_dir(path) {
+    if let Err(error) = fs::remove_dir(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
         failure = failure.or(Some(error));
     }
     failure.map_or(Ok(()), Err)

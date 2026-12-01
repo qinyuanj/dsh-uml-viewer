@@ -61,15 +61,26 @@ fn tree(root: &Path, directory: &Path, rows: &mut Vec<(String, u64, i128)>) {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if path.is_dir() {
-            if !kind.is_symlink()
+        let is_symlink = kind.is_symlink();
+        let is_dir = if is_symlink {
+            path.is_dir()
+        } else {
+            kind.is_dir()
+        };
+        if is_dir {
+            if !is_symlink
                 && !SKIP_DIRS.contains(&name.as_ref())
                 && !CACHES.contains(&name.as_ref())
             {
                 tree(root, &path, rows);
             }
         } else if name != ".coverage" && !name.starts_with(".coverage.") {
-            let Ok(meta) = path.metadata() else { continue };
+            let meta = if is_symlink {
+                path.metadata()
+            } else {
+                entry.metadata()
+            };
+            let Ok(meta) = meta else { continue };
             // Python falls back to a platform's last-resort timestamp only on
             // an unavailable mtime; standard files use their exact mtime.
             let nanos = meta.modified().map(mtime_nanos).unwrap_or(0);
@@ -94,8 +105,77 @@ impl Snapshot {
 }
 
 fn sorted_rows(root: &Path) -> Vec<Row> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
     let mut rows = Vec::new();
-    tree(root, root, &mut rows);
+    let mut subdirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let is_symlink = kind.is_symlink();
+        let is_dir = if is_symlink {
+            path.is_dir()
+        } else {
+            kind.is_dir()
+        };
+        if is_dir {
+            if !is_symlink
+                && !SKIP_DIRS.contains(&name.as_ref())
+                && !CACHES.contains(&name.as_ref())
+            {
+                subdirs.push(path);
+            }
+        } else if name != ".coverage" && !name.starts_with(".coverage.") {
+            let meta = if is_symlink {
+                path.metadata()
+            } else {
+                entry.metadata()
+            };
+            let Ok(meta) = meta else { continue };
+            let nanos = meta.modified().map(mtime_nanos).unwrap_or(0);
+            rows.push((shown(&path, root), meta.len(), nanos));
+        }
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(subdirs.len());
+    if workers <= 1 {
+        for dir in &subdirs {
+            tree(root, dir, &mut rows);
+        }
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let chunks: Vec<Vec<Row>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= subdirs.len() {
+                                break;
+                            }
+                            tree(root, &subdirs[idx], &mut local);
+                        }
+                        local
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+        for chunk in chunks {
+            rows.extend(chunk);
+        }
+    }
     rows.sort();
     rows
 }

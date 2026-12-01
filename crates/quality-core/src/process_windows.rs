@@ -334,6 +334,18 @@ fn pipe() -> io::Result<(File, OwnedHandle)> {
     Ok((File::from(read), inherited_write))
 }
 
+fn pipe_stdin() -> io::Result<(OwnedHandle, File)> {
+    let mut read = null_mut();
+    let mut write = null_mut();
+    unsafe {
+        checked(CreatePipe(&mut read, &mut write, null(), 0))?;
+    }
+    let read = owned(read)?;
+    let write = owned(write)?;
+    let inherited_read = duplicate(read.as_raw_handle())?;
+    Ok((inherited_read, File::from(write)))
+}
+
 struct Attributes {
     // Word allocation gives the opaque list native pointer alignment.
     storage: Vec<usize>,
@@ -800,4 +812,204 @@ pub(super) fn execute(program: &Program, cwd: &Path, capture: bool) -> io::Resul
         stdout: out?,
         stderr: err?,
     })
+}
+
+pub(super) struct Piped {
+    // Struct fields drop in declaration order: close parent pipes, terminate the
+    // job tree, then let the leader process guard reap the leader handle.
+    stdin: Option<File>,
+    stdout: Option<File>,
+    job: Job,
+    process: Process,
+}
+
+impl Piped {
+    pub(super) fn take_stdin(&mut self) -> Option<File> {
+        self.stdin.take()
+    }
+
+    pub(super) fn take_stdout(&mut self) -> Option<File> {
+        self.stdout.take()
+    }
+
+    pub(super) fn kill_and_drain(&mut self) -> io::Result<()> {
+        self.stdin.take();
+        self.job.finish()?;
+        match unsafe { WaitForSingleObject(self.process.0.as_raw_handle(), 10_000) } {
+            WAIT_OBJECT_0 => Ok(()),
+            WAIT_TIMEOUT => Err(drain_timeout()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    pub(super) fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        self.wait_exit_code(Duration::ZERO)
+    }
+
+    pub(super) fn wait_exit_code(&mut self, timeout: Duration) -> io::Result<Option<i32>> {
+        let millis = timeout.as_millis().min(u32::MAX as u128) as u32;
+        match unsafe { WaitForSingleObject(self.process.0.as_raw_handle(), millis) } {
+            WAIT_OBJECT_0 => {
+                let mut code = 0;
+                unsafe {
+                    checked(GetExitCodeProcess(
+                        self.process.0.as_raw_handle(),
+                        &mut code,
+                    ))?;
+                }
+                Ok(Some(code as i32))
+            }
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+pub(super) fn start_piped(
+    program: &Program,
+    cwd: &Path,
+    added: &[(OsString, OsString)],
+    removed: &[OsString],
+    stderr: &File,
+) -> io::Result<Piped> {
+    let Prepared {
+        exe,
+        mut line,
+        environment,
+    } = prepare(program, cwd)?;
+    let mut overrides = environment.unwrap_or_default();
+    overrides.extend_from_slice(added);
+    let environment = if overrides.is_empty() && removed.is_empty() {
+        None
+    } else {
+        Some(self::environment(overrides, removed))
+    };
+    if line.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NUL in process argument",
+        ));
+    }
+    line.push(0);
+    let exe = wide(&exe)?;
+    let cwd = wide(cwd.as_os_str())?;
+    let job = job()?;
+    let (child_stdin, parent_stdin) = pipe_stdin()?;
+    let (parent_stdout, child_stdout) = pipe()?;
+    let child_stderr = duplicate(stderr.as_raw_handle())?;
+    let handles = [
+        child_stdin.as_raw_handle(),
+        child_stdout.as_raw_handle(),
+        child_stderr.as_raw_handle(),
+    ];
+    let jobs = [job.as_raw_handle()];
+    let mut attributes = Attributes::new(&handles, &jobs)?;
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = handles[0];
+    startup.StartupInfo.hStdOutput = handles[1];
+    startup.StartupInfo.hStdError = handles[2];
+    startup.lpAttributeList = attributes.ptr();
+    let mut info = PROCESS_INFORMATION::default();
+    unsafe {
+        checked(CreateProcessW(
+            exe.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_SUSPENDED
+                | EXTENDED_STARTUPINFO_PRESENT
+                | if environment.is_some() {
+                    CREATE_UNICODE_ENVIRONMENT
+                } else {
+                    0
+                },
+            environment
+                .as_ref()
+                .map_or(null(), |env| env.as_ptr())
+                .cast_mut()
+                .cast(),
+            cwd.as_ptr(),
+            &startup.StartupInfo,
+            &mut info,
+        ))?;
+    }
+    let process = Process(owned(info.hProcess)?);
+    let thread = owned(info.hThread)?;
+    unsafe {
+        if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    drop(thread);
+    // Drop inherited copies immediately after CreateProcessW so only the child
+    // owns its pipe ends; EOF on stdout is observed immediately on child exit.
+    drop(attributes);
+    drop(child_stdin);
+    drop(child_stdout);
+    drop(child_stderr);
+    Ok(Piped {
+        stdin: Some(parent_stdin),
+        stdout: Some(parent_stdout),
+        job,
+        process,
+    })
+}
+
+#[cfg(test)]
+mod piped_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    #[test]
+    fn piped_supervised_streams_stdin_stdout_and_reports_exit_code() {
+        let dir = std::env::temp_dir();
+        let stderr =
+            File::create(dir.join(format!("qc-piped-err-{}.log", std::process::id()))).unwrap();
+        let mut child = start_piped(
+            &Program::Shell("findstr \"^\" & exit /b 7"),
+            &dir,
+            &[],
+            &[],
+            &stderr,
+        )
+        .unwrap();
+        let mut stdin = child.take_stdin().unwrap();
+        let stdout = child.take_stdout().unwrap();
+        writeln!(stdin, "hello-pipe").unwrap();
+        stdin.flush().unwrap();
+        drop(stdin);
+        let mut line = String::new();
+        let mut reader = BufReader::new(stdout);
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "hello-pipe", "unexpected line: {line:?}");
+        let code = child.wait_exit_code(Duration::from_secs(5)).unwrap();
+        assert_eq!(code, Some(7));
+        let _ = fs::remove_file(dir.join(format!("qc-piped-err-{}.log", std::process::id())));
+    }
+
+    #[test]
+    fn piped_supervised_kill_and_drain_terminates_hanging_job() {
+        let dir = std::env::temp_dir();
+        let err_path = dir.join(format!("qc-piped-hang-{}.log", std::process::id()));
+        let stderr = File::create(&err_path).unwrap();
+        let mut child = start_piped(
+            &Program::Shell("ping -n 60 127.0.0.1 >nul"),
+            &dir,
+            &[],
+            &[],
+            &stderr,
+        )
+        .unwrap();
+        assert_eq!(child.try_wait().unwrap(), None);
+        let mut stdout = child.take_stdout().unwrap();
+        child.kill_and_drain().unwrap();
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest).unwrap();
+        assert!(child.try_wait().unwrap().is_some());
+        drop(stderr);
+        let _ = fs::remove_file(&err_path);
+    }
 }
