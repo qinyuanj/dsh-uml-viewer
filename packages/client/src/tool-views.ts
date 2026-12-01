@@ -49,7 +49,7 @@ function clamp(value: string): string {
   return value.length > MAX_TEXT ? `${value.slice(0, MAX_TEXT)}…` : value
 }
 
-export function resultText(block: ToolBlock | undefined): string | null {
+function resultText(block: ToolBlock | undefined): string | null {
   const parts = (block?.content ?? [])
     .filter(part => part?.type === 'text' && typeof part.text === 'string')
     .map(part => part.text!)

@@ -83,11 +83,6 @@ export function cornerPx(radius: number, zoom: number): number {
   return r < 2 ? 0 : r
 }
 
-export function estimatedMeasure(text: string): (size: number, t: string) => number {
-  const w = textWidth16(text)
-  return (size: number) => (w * CHAR_W * size) / 16.0
-}
-
 const MEASURE_CACHE_LIMIT = 4096
 let measureGeneration = 0
 const measures = new WeakMap<CanvasRenderingContext2D, { generation: number; measure: Measure }>()

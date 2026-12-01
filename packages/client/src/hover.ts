@@ -7,7 +7,7 @@ export type HoverHit =
   | { kind: 'edge'; from: string; to: string }
   | { kind: 'indicator'; id: string; points: readonly Point[] }
 
-export const EDGE_VIOLATING_HOT = 3.2
+const EDGE_VIOLATING_HOT = 3.2
 const EDGE_PAD = 8
 const INDICATOR_PAD = 5
 const POPUP_BODY = 18

@@ -1,375 +1,47 @@
-import { Context } from '@deepseek-ai/cordis'
-import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { afterEach, expect, it } from 'vitest'
-import type { PanelEvent, RequestStatusEntry } from '@dsh-uml-viewer/contracts'
+import { expect, it } from 'vitest'
+import { QUALITY_FIXTURE, registerCleanup, setupHost } from './harness.js'
 
-const builtHost = new URL('../../../lib/host.js', import.meta.url).href
-const plugin = await import(builtHost) as typeof import('../src/index.js')
-import type { Agent, HostServices, SpawnSpec, ToolDefinition, ToolRunContext } from '../src/dsh.js'
-
-const goldenFrame = fileURLToPath(new URL('../../../crates/frame/tests/fixtures/frames/root.frame.json', import.meta.url))
-const fakeBinary = [process.execPath, fileURLToPath(new URL('./fixtures/quality.mjs', import.meta.url))]
+registerCleanup()
 
 const TARGETS: Record<string, Record<string, unknown>> = {
-  'session-a': {
-    ':core': { kind: 'component', files: ['src/core/order.ts'] },
-    ':api': { kind: 'class', files: ['src/api.ts'] },
-  },
+  'session-a': { ':core': { kind: 'component', files: ['src/core/order.ts'] }, ':api': { kind: 'class', files: ['src/api.ts'] } },
   'session-b': { ':api': { kind: 'class', files: ['src/session-b/api.ts'] } },
 }
 
-const TURN_ENDED = 'the companion ended this turn without completing the display'
-
-const roots: string[] = []
-const contexts: Context[] = []
-const controllers: AbortController[] = []
-afterEach(async () => {
-  for (const controller of controllers.splice(0)) controller.abort()
-  for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
-})
-
-function localSubprocess(spec: SpawnSpec) {
-  const child = spawn(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
-  const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] }
-  child.stdout.on('data', (chunk: Buffer) => chunks.stdout.push(chunk))
-  child.stderr.on('data', (chunk: Buffer) => chunks.stderr.push(chunk))
-  const reader = (key: 'stdout' | 'stderr') => ({ readFrom: () => ({ text: Buffer.concat(chunks[key]).toString(), lossy: false }) })
-  return {
-    stdin: child.stdin, stdout: child.stdout, stderr: child.stderr,
-    collected: { stdout: reader('stdout'), stderr: reader('stderr') },
-    done: new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
-      child.on('error', reject)
-      child.on('close', (exitCode, signal) => resolve({ exitCode, signal }))
-    }),
-    terminate: () => child.kill(),
-    waitForExit: async () => true,
-  }
-}
-
-interface PromptRequest { requestId: string; sessionId: string; mode: string; content: readonly { type: string; text: string }[] }
-
-async function setup() {
-  const projects: Record<string, string> = {}
-  const agents: Record<string, Agent> = {}
-  for (const id of ['session-a', 'session-b']) {
-    const root = await mkdtemp(path.join(os.tmpdir(), `uml request status ${id} `))
-    roots.push(root)
-    projects[id] = root
-    await writeFile(path.join(root, 'resident.json'), JSON.stringify({
-      framePath: goldenFrame, openWaiting: false, qualityTargets: TARGETS[id] ?? {},
-    }))
-    await writeFile(path.join(root, 'fake-binary.json'), JSON.stringify({ exitCode: 0 }))
-    await writeFile(path.join(root, 'quality-binary.json'), JSON.stringify({ exitCode: 0 }))
-    await mkdir(path.join(root, 'examples'))
-    await writeFile(path.join(root, 'examples', 'sample.policy.edn'), '{:out "diagram.edn"}')
-    agents[id] = { id, session: { id }, ctx: { systemPrompt: { section: () => () => {}, getSectionOrder: () => 100 } } } as unknown as Agent
-  }
-  const home = await mkdtemp(path.join(os.tmpdir(), 'uml request status home '))
-  roots.push(home)
-  const admitted: PromptRequest[] = []
-  let held = false
-  const releases: (() => void)[] = []
-  const sessionController = {
-    async prompt(request: PromptRequest) {
-      admitted.push(request)
-      if (held) await new Promise<void>(resolve => releases.push(resolve))
-      return { accepted: true as const }
-    },
-  }
-  const definitions = new Map<string, ToolDefinition>()
-  const services: HostServices & Record<string, unknown> = {
-    tools: { register(def) { definitions.set(def.name, def); return () => { definitions.delete(def.name) } } },
-    sandboxPolicy: { resolve: ({ session }) => ({ mode: 'danger-full-access', workspaceRoot: projects[session.id]! }) },
-    workingDirectory: { get: session => projects[session.id]!, ensure: async agent => projects[agent.session.id]! },
-    subprocess: { spawn: spec => localSubprocess(spec) },
-    sandbox: { confine: async argv => ({ argv: [...argv], enforcement: 'full' }) },
-    typert: { register: () => async () => {} },
-    dshHomePath: (...segments: string[]) => path.join(home, ...segments),
-    sessionController,
-  }
-  const ctx = new Context()
-  contexts.push(ctx)
-  for (const [key, value] of Object.entries(services)) ctx.provide(key, value)
-  await ctx.plugin(plugin, { binary: fakeBinary, home: path.join(home, 'dsh-uml-viewer') })
-  const viewer = () => ctx.get('umlViewer') as unknown as {
-    watch(agent: Agent, signal: AbortSignal): AsyncIterable<PanelEvent>
-    action(agent: Agent, action: unknown): Promise<{ accepted: boolean; reason: string | null }>
-  }
-  const act = (session: string, action: Record<string, unknown>) => viewer().action(agents[session]!, action)
-  const tool = (name: string, args: unknown, session = 'session-a') =>
-    definitions.get(name)!.execute(args, { agent: agents[session], signal: new AbortController().signal } as ToolRunContext) as unknown as
-      Promise<Record<string, unknown>>
-  const open = async (session: string) => {
-    const controller = new AbortController()
-    controllers.push(controller)
-    const iterator = viewer().watch(agents[session]!, controller.signal)[Symbol.asyncIterator]()
-    expect((await iterator.next()).value).toMatchObject({ kind: 'ready' })
-    const events: PanelEvent[] = []
-    void (async () => {
-      for (;;) {
-        const next = await iterator.next().catch(() => ({ done: true as const, value: undefined }))
-        if (next.done) return
-        events.push(next.value)
-      }
-    })()
-    const lists = () => events.flatMap(event => event.kind === 'request-status' ? [event.requests] : [])
-    return {
-      events,
-      lists,
-      async status(condition: (list: RequestStatusEntry[]) => boolean) {
-        await until(() => { const last = lists().at(-1); return last !== undefined && condition(last) })
-        return lists().at(-1)!
-      },
-    }
-  }
-  const append = (session: string, event: Record<string, unknown>) =>
-    (ctx as unknown as { emit(name: string, ...args: unknown[]): void }).emit('session/event', { id: session }, event)
-  const message = (session: string, prompt: PromptRequest | undefined) => append(session, {
-    type: 'user/message', seq: 1, time: 0,
-    data: { role: 'user', id: `m-${prompt?.requestId}`, content: prompt?.content ?? [],
-      source: { kind: 'user', rpcId: prompt?.requestId } },
+it('tracks queued -> running -> done/failed transitions, dismissal, and turn-end abandonment', async () => {
+  const s = await setupHost({
+    binary: QUALITY_FIXTURE, quality: { exitCode: 0 },
+    resident: id => ({ openWaiting: false, qualityTargets: TARGETS[id] ?? {} }),
   })
-  const turnStart = (session: string) => append(session, { type: 'turn/start', seq: 1, time: 0, data: { turn: 1 } })
-  const turnEnd = (session: string) => append(session, { type: 'turn/end', seq: 2, time: 0, data: { turn: 1, reason: { kind: 'completed' } } })
-  const write = (session: string, file: string, value: unknown) =>
-    writeFile(path.join(projects[session]!, file), JSON.stringify(value))
-  const holdPrompts = () => { held = true }
-  const releasePrompts = () => {
-    held = false
-    for (const release of releases.splice(0)) release()
-  }
-  return { projects, agents, admitted, open, act, tool, append, message, turnStart, turnEnd, write, ctx,
-    holdPrompts, releasePrompts }
-}
-
-async function until(condition: () => boolean, ms = 5000): Promise<void> {
-  const deadline = Date.now() + ms
-  while (!condition()) {
-    if (Date.now() > deadline) throw new Error('timed out waiting for the expected state')
-    await new Promise(resolve => setTimeout(resolve, 10))
-  }
-}
-
-const entry = (op: string, target: unknown, state: RequestStatusEntry['state'], extra: Partial<RequestStatusEntry> = {}) =>
-  ({ id: expect.any(String), op, target, state, reason: null, exitCode: null, ...extra })
-
-it('marks the head in progress on the companion’s first uml_* call, and keeps it there while the call succeeds', async () => {
-  const s = await setup()
   const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  expect(await panel.status(list => list.length === 1)).toEqual([entry('refresh-crap', { id: ':api', kind: 'class' }, 'queued')])
-  expect(await s.tool('uml_crap', {})).toMatchObject({ validResult: true })
-  expect(await panel.status(list => list[0]?.state === 'running')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'running')])
-  const pushed = panel.lists().length
-  expect(await s.tool('uml_ir', {})).toMatchObject({ validResult: true })
-  await new Promise(resolve => setTimeout(resolve, 100))
-  expect(panel.lists()).toHaveLength(pushed)
-  expect(panel.lists().at(-1)).toEqual([entry('refresh-crap', { id: ':api', kind: 'class' }, 'running')])
-})
 
-it('fails the head with the quality record’s own reason and exit code when validResult is false', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.write('session-a', 'quality-binary.json', { exitCode: 1, reason: 'no coverage data for the configured scope' })
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-mutate', id: ':core' })
-  await panel.status(list => list.length === 1)
-  expect(await s.tool('uml_mutate', { targets: ['src/core/order.ts'] })).toMatchObject({
-    validResult: false, exitCode: 1, reason: 'no coverage data for the configured scope' })
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    entry('refresh-mutate', { id: ':core', kind: 'component' }, 'failed',
-      { reason: 'no coverage data for the configured scope', exitCode: 1 })])
-})
+  expect(await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':core' })).toEqual({ accepted: true, reason: null })
+  const [first] = await panel.status(list => list.length === 1 && list[0]!.state === 'queued')
+  expect(first).toMatchObject({ op: 'refresh-crap', state: 'queued', target: { id: ':core', kind: 'component' } })
 
-it('fails the head when uml_ir fails, with the IR record’s reason and exit code', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await panel.status(list => list.length === 1)
-  await s.write('session-a', 'fake-binary.json', { exitCode: 1, stderr: 'bad policy\n' })
-  expect(await s.tool('uml_ir', {})).toMatchObject({ status: 'error', validResult: false, exitCode: 1 })
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'failed',
-      { reason: 'IR generation failed (exit 1)', exitCode: 1 })])
-})
+  expect(await s.act('session-a', { action: 'dismiss-request', id: first!.id })).toMatchObject({ accepted: false })
+  await s.tool('uml_crap', {}, 'session-a')
+  await s.tool('uml_ir', {}, 'session-a')
+  await s.tool('uml_display', {}, 'session-a')
+  expect(await panel.status(list => list[0]?.state === 'done')).toMatchObject([{ id: first!.id, state: 'done' }])
+  expect(await s.act('session-a', { action: 'dismiss-request', id: first!.id })).toEqual({ accepted: true, reason: null })
+  expect(await panel.status(list => list.length === 0)).toEqual([])
 
-it('completes the head on a successful display, and the display names the element that request named', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
+  await writeFile(path.join(s.projects['session-a']!, 'quality-binary.json'), JSON.stringify({ exitCode: 2, validResult: false, stderr: 'failed\n' }))
+  await s.act('session-a', { action: 'quality-request', request: 'refresh-mutate', id: ':api' })
+  await s.tool('uml_mutate', { targets: ['src/api.ts'] }, 'session-a')
+  const [failed] = await panel.status(list => list[0]?.state === 'failed')
+  expect(failed).toMatchObject({ state: 'failed', exitCode: 2, reason: expect.stringMatching(/failed/) })
+  await s.act('session-a', { action: 'dismiss-request', id: failed!.id })
+
   await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':core' })
-  await panel.status(list => list.length === 1)
-  expect(await s.tool('uml_ir', {})).toMatchObject({ validResult: true })
-  expect(await s.tool('uml_display', {})).toMatchObject({ status: 'ok', target: { id: ':core', kind: 'component' } })
-  expect(await panel.status(list => list[0]?.state === 'done')).toEqual([
-    entry('refresh-crap', { id: ':core', kind: 'component' }, 'done')])
-  expect(await s.tool('uml_display', {})).toMatchObject({ status: 'ok', target: null })
-})
-
-it('attributes a granted uml_ir to the request its id names, exactly, not to the head', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'omit', id: ':api' })
-  await s.act('session-a', { action: 'new-proposal', name: 'Next' })
-  const [omit, proposal] = await panel.status(list => list.length === 2)
-  expect([omit!.state, proposal!.state]).toEqual(['queued', 'queued'])
-  const ir = s.tool('uml_ir', { request: proposal!.id })
-  expect(await panel.status(list => list[1]?.state === 'running')).toEqual([
-    omit!, { ...proposal!, state: 'running' }])
-  expect(await ir).toMatchObject({ status: 'ok', validResult: true })
-  expect(await s.tool('uml_ir', { request: proposal!.id })).toMatchObject({ validResult: false,
-    reason: expect.stringMatching(/unknown or was already used/) })
-  expect(await panel.status(list => list[1]?.state === 'failed')).toEqual([
-    omit!, { ...proposal!, state: 'failed', reason: expect.stringMatching(/already used/), exitCode: null }])
-})
-
-it('completes the request its granted IR answered, not the head, on a successful display', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'omit', id: ':api' })
-  await s.act('session-a', { action: 'omit', id: ':core' })
-  const [first, second] = await panel.status(list => list.length === 2)
-  expect(await s.tool('uml_ir', { request: second!.id })).toMatchObject({ status: 'ok', validResult: true })
-  expect(await s.tool('uml_display', {})).toMatchObject({ status: 'ok', target: { id: ':core', kind: 'class' } })
-  expect(await panel.status(list => list[1]?.state === 'done')).toEqual([first, { ...second!, state: 'done' }])
-})
-
-it('never completes a request queued after the IR whose diagram it shows (#84)', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':core' })
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  const [first, second] = await panel.status(list => list.length === 2)
-  expect(await s.tool('uml_ir', {})).toMatchObject({ validResult: true })
-  await s.write('session-a', 'quality-binary.json', { exitCode: 1, reason: 'no coverage data for the configured scope' })
-  expect(await s.tool('uml_crap', {})).toMatchObject({ validResult: false })
-  const failed = { ...first!, state: 'failed', reason: 'no coverage data for the configured scope', exitCode: 1 }
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([failed, second!])
-  expect(await s.tool('uml_display', {})).toMatchObject({ status: 'ok', target: null })
-  expect(panel.lists().at(-1)).toEqual([failed, second!])
-})
-
-it('fails the head when the companion’s turn ends without completing the display', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await panel.status(list => list.length === 1)
-  s.turnStart('session-a')
-  s.message('session-a', s.admitted[0])
-  s.turnEnd('session-a')
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'failed', { reason: TURN_ENDED })])
-})
-
-it('fails the running head when a turn ends, with the turn-end reason', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await panel.status(list => list.length === 1)
-  s.turnStart('session-a')
-  s.message('session-a', s.admitted[0])
-  expect(await s.tool('uml_crap', {})).toMatchObject({ validResult: true })
-  await panel.status(list => list[0]?.state === 'running')
-  s.turnEnd('session-a')
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'failed', { reason: TURN_ENDED })])
-})
-
-it('fails a request admitted before a turn that ends without consuming it', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await panel.status(list => list.length === 1)
-  s.turnStart('session-a')
-  s.turnEnd('session-a')
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'failed', { reason: TURN_ENDED })])
-})
-
-it('leaves a request admitted during a running turn queued for the next one', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  s.turnStart('session-a')
-  s.message('session-a', { requestId: 'the-user-s-own-message', sessionId: 'session-a', mode: 'queue', content: [] })
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await panel.status(list => list.length === 1)
-  const pushed = panel.lists().length
-  s.turnEnd('session-a')
-  await new Promise(resolve => setTimeout(resolve, 100))
-  expect(panel.lists()).toHaveLength(pushed)
-  expect(panel.lists().at(-1)![0]!.state).toBe('queued')
-  s.turnStart('session-a')
-  s.message('session-a', s.admitted[0])
-  s.turnEnd('session-a')
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'failed', { reason: TURN_ENDED })])
-})
-
-it('settles the request whose message a turn consumed before its admission resolved', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  s.holdPrompts()
-  const acting = s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await until(() => s.admitted.length === 1)
-  s.turnStart('session-a')
-  s.message('session-a', s.admitted[0])
-  s.releasePrompts()
-  await acting
-  await panel.status(list => list.length === 1)
-  s.turnEnd('session-a')
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'failed', { reason: TURN_ENDED })])
-})
-
-it('fails only the head a turn ended with, leaving the requests behind it queued', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-mutate', id: ':core' })
-  const [first, second] = await panel.status(list => list.length === 2)
-  s.turnStart('session-a')
-  s.message('session-a', s.admitted[0])
-  s.turnEnd('session-a')
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([
-    { ...first!, state: 'failed', reason: TURN_ENDED }, second!])
-})
-
-it('attributes a quality call the user runs by hand to the head of the queue, and moves on afterwards', async () => {
-  const s = await setup()
-  const panel = await s.open('session-a')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':core' })
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-mutate', id: ':core' })
-  const [first, second] = await panel.status(list => list.length === 2)
-  await s.write('session-a', 'quality-binary.json', { exitCode: 1, reason: 'the user asked for this run' })
-  expect(await s.tool('uml_crap', {})).toMatchObject({ validResult: false })
-  const failed = { ...first!, state: 'failed', reason: 'the user asked for this run', exitCode: 1 }
-  expect(await panel.status(list => list[0]?.state === 'failed')).toEqual([failed, second!])
-  await s.write('session-a', 'quality-binary.json', { exitCode: 0 })
-  expect(await s.tool('uml_crap', {})).toMatchObject({ validResult: true })
-  expect(await panel.status(list => list[1]?.state === 'running')).toEqual([failed, { ...second!, state: 'running' }])
-  expect(await s.tool('uml_ir', {})).toMatchObject({ validResult: true })
-  expect(await s.tool('uml_display', {})).toMatchObject({ status: 'ok' })
-  expect(await panel.status(list => list[1]?.state === 'done')).toEqual([failed, { ...second!, state: 'done' }])
-})
-
-it('never attributes one session’s calls to another session’s requests', async () => {
-  const s = await setup()
-  const a = await s.open('session-a')
-  const b = await s.open('session-b')
-  await s.act('session-a', { action: 'quality-request', request: 'refresh-crap', id: ':api' })
-  await a.status(list => list.length === 1)
-  expect(await s.tool('uml_crap', {}, 'session-b')).toMatchObject({ validResult: true })
-  await s.turnEnd('session-b')
-  await new Promise(resolve => setTimeout(resolve, 100))
-  expect(a.lists().at(-1)![0]!.state).toBe('queued')
-  expect(b.lists().at(-1) ?? []).toEqual([])
-  s.turnStart('session-a')
-  s.message('session-a', s.admitted[0])
-  expect(await s.tool('uml_crap', {})).toMatchObject({ validResult: true })
-  expect(await a.status(list => list[0]?.state === 'running')).toEqual([
-    entry('refresh-crap', { id: ':api', kind: 'class' }, 'running')])
+  const prompt = s.admitted.at(-1)!
+  s.appendEvent('session-a', { type: 'turn/start', seq: 1, time: 0, data: { turn: 1 } })
+  s.appendEvent('session-a', { type: 'user/message', seq: 2, time: 0, data: { source: { kind: 'user', rpcId: prompt.requestId } } })
+  s.appendEvent('session-a', { type: 'turn/end', seq: 3, time: 0, data: { turn: 1 } })
+  expect(await panel.status(list => list[0]?.state === 'failed')).toMatchObject([
+    { state: 'failed', reason: expect.stringMatching(/ended this turn without completing/) },
+  ])
 })

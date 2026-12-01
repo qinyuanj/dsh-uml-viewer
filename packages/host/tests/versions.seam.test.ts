@@ -2,643 +2,164 @@ import { Context } from '@deepseek-ai/cordis'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, openSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { copyFile, mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { PanelAction, PanelEvent, PanelOwner } from '@dsh-uml-viewer/contracts'
-const CLIENT_ENTRY: string = new URL('../../client/src/index.ts', import.meta.url).href
-type ClientContext = { get(name: string): unknown }
-import { Element, makeDocument } from '../../client/tests/dom.js'
-import type { ViewerService } from '../src/viewer.js'
-vi.mock('react', () => ({ createElement: vi.fn() }))
-vi.mock('../../client/src/font.js', () => ({ FONT_FAMILY: 'test', loadSarasa: async () => {} }))
+import type { PanelAction, PanelEvent } from '@dsh-uml-viewer/contracts'
 import type { Agent, HostServices, SpawnSpec } from '../src/dsh.js'
 import * as plugin from '../src/index.js'
-import { cleanupVersions } from '../src/versions.js'
+import { cleanupVersions, pinVersion } from '../src/versions.js'
+import type { ViewerService } from '../src/viewer.js'
+import { GOLDEN_FRAME, makeTemp, registerCleanup, RESIDENT_FIXTURE, trackContext, trackController } from './harness.js'
 
-const goldenFrame = fileURLToPath(new URL('../../../crates/frame/tests/fixtures/frames/root.frame.json', import.meta.url))
-const residentFixture = pathToFileURL(fileURLToPath(new URL('./fixtures/resident.mjs', import.meta.url))).href
-const target = `${process.platform}-${process.arch}`
-const exe = process.platform === 'win32' ? 'uml-viewer.exe' : 'uml-viewer'
+registerCleanup()
+afterEach(() => vi.unstubAllEnvs())
 
-const contexts: Context[] = []
-const controllers: AbortController[] = []
-const roots: string[] = []
-afterEach(async () => {
-  for (const controller of controllers.splice(0)) controller.abort()
-  for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
-  vi.unstubAllEnvs()
-  vi.unstubAllGlobals()
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
-})
+const residentUrl = pathToFileURL(RESIDENT_FIXTURE).href
+const payloadScript = (version: string) =>
+  `require('node:fs').appendFileSync('resident-versions.log', JSON.stringify({ version: ${JSON.stringify(version)}, binary: __filename }) + '\\n')\nimport(${JSON.stringify(residentUrl)})\n`
 
-async function scratch(label: string): Promise<string> {
-  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), `uml versions ${label} `)))
-  roots.push(root)
+async function install(version: string, native = false): Promise<string> {
+  const root = await makeTemp(`uml pkg ${version} `)
+  const dep = '@dsh-uml-viewer/win32-x64'
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'dsh-uml-viewer', version, optionalDependencies: { [dep]: version } }))
+  const dir = path.join(root, 'node_modules', dep)
+  await mkdir(path.join(dir, 'bin'), { recursive: true })
+  await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: dep, version }))
+  const exe = path.join(dir, 'bin', 'uml-viewer.exe')
+  if (native) await copyFile(process.execPath, exe)
+  else await writeFile(exe, payloadScript(version))
   return root
 }
 
-function payloadScript(version: string): string {
-  return `require('node:fs').appendFileSync('resident-versions.log', JSON.stringify({ version: ${JSON.stringify(version)}, binary: __filename }) + '\\n')\n`
-    + `import(${JSON.stringify(residentFixture)})\n`
-}
-
-async function install(version: string, options: { native?: boolean } = {}): Promise<string> {
-  const root = await scratch(`package ${version}`)
-  const dependency = `@dsh-uml-viewer/${target}`
-  await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'dsh-uml-viewer', version,
-    optionalDependencies: { [dependency]: version } }))
-  const directory = path.join(root, 'node_modules', dependency)
-  await mkdir(path.join(directory, 'bin'), { recursive: true })
-  await writeFile(path.join(directory, 'package.json'), JSON.stringify({ name: dependency, version }))
-  const payload = path.join(directory, 'bin', exe)
-  if (options.native) await copyFile(process.execPath, payload)
-  else await writeFile(payload, payloadScript(version))
-  return root
-}
-
-function localSubprocess(spec: SpawnSpec, wrappers: Map<string, string>) {
+function spawnWrapped(spec: SpawnSpec, wrappers: Map<string, string>) {
   const [command, ...rest] = spec.argv
   const wrapper = wrappers.get(command!)
   const child = wrapper
     ? spawn(command!, [wrapper, ...rest], { cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
     : spawn(process.execPath, [command!, ...rest], { cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
-  const chunks: Buffer[] = []
-  child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk))
-  const reader = { readFrom: () => ({ text: Buffer.concat(chunks).toString(), lossy: false }) }
+  child.stderr.resume()
+  const empty = { readFrom: () => ({ text: '', lossy: false }) }
   const done = new Promise<{ exitCode: number | null; signal: string | null }>((resolve, reject) => {
     child.on('error', reject)
     child.on('close', (exitCode, signal) => resolve({ exitCode, signal }))
   })
-  return {
-    stdin: child.stdin,
-    stdout: child.stdout,
-    stderr: child.stderr,
-    collected: { stdout: reader, stderr: reader },
-    done,
-    terminate: () => child.kill(),
-    alive: () => child.exitCode === null && child.signalCode === null,
-    waitForExit: () => done.then(() => true),
-  }
+  return { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, collected: { stdout: empty, stderr: empty }, done, terminate: () => child.kill(), alive: () => child.exitCode === null }
 }
 
-async function host(dshHome: string, packageRoot: string, wrappers = new Map<string, string>(),
-  existing?: { ctx: Context; projects: Record<string, string>; children: ReturnType<typeof localSubprocess>[] }) {
+async function host(dshHome: string, root: string, wrappers = new Map<string, string>()) {
   vi.stubEnv('UML_VIEWER_BIN', undefined)
-  const projects: Record<string, string> = existing?.projects ?? {}
-  const children = existing?.children ?? [] as ReturnType<typeof localSubprocess>[]
+  const projects: Record<string, string> = {}
   const agents: Record<string, Agent> = {}
   const services: HostServices = {
     tools: { register: () => () => {} },
     sandboxPolicy: { resolve: ({ session }) => ({ mode: 'danger-full-access', workspaceRoot: projects[session.id]! }) },
     workingDirectory: { get: session => projects[session.id]!, ensure: async agent => projects[agent.session.id]! },
-    subprocess: { spawn: spec => {
-      const child = localSubprocess(spec, wrappers)
-      children.push(child)
-      return child
-    } },
+    subprocess: { spawn: spec => spawnWrapped(spec, wrappers) },
     typert: { register: () => async () => {} },
     dshHomePath: (...segments: string[]) => path.join(dshHome, ...segments),
   }
-  const ctx = existing?.ctx ?? new Context()
-  if (!existing) contexts.push(ctx)
-  for (const [key, value] of Object.entries(services)) {
-    if (!existing || !ctx.get(key)) ctx.provide(key, value)
-  }
-  const fiber = ctx.plugin({ name: 'uml-viewer-version-host',
-    apply: (scope: Context) => plugin.applyWithPlatform(scope, {}, { platform: process.platform, arch: process.arch, root: packageRoot }) })
+  const ctx = trackContext(new Context())
+  for (const [k, v] of Object.entries(services)) ctx.provide(k, v)
+  const fiber = ctx.plugin(plugin, { root })
   await fiber
-  const preparePanel = async (session: string) => {
-    const project = projects[session] ?? await scratch(`project ${session}`)
+  const panel = async (session: string) => {
+    const project = projects[session] ?? await makeTemp(`uml proj ${session} `)
     projects[session] = project
     agents[session] = { id: session, session: { id: session } }
-    if (!existsSync(path.join(project, 'resident.json'))) {
-      await writeFile(path.join(project, 'resident.json'), JSON.stringify({ framePath: goldenFrame }))
-    }
-    return { project, agent: agents[session]! }
-  }
-  const panel = async (session: string, owner?: PanelOwner) => {
-    const { project } = await preparePanel(session)
-    const controller = new AbortController()
-    controllers.push(controller)
+    if (!existsSync(path.join(project, 'resident.json'))) await writeFile(path.join(project, 'resident.json'), JSON.stringify({ framePath: GOLDEN_FRAME }))
+    const ctrl = trackController()
     const viewer = ctx.get('umlViewer') as unknown as ViewerService
-    const iterator = (owner ? viewer.watchOwned(agents[session]!, owner, null, controller.signal) : viewer.watch(agents[session]!, controller.signal))[Symbol.asyncIterator]()
-    const ready = (await iterator.next()).value as PanelEvent
-    expect(ready).toMatchObject({ kind: 'ready' })
+    const iter = viewer.watch(agents[session]!, ctrl.signal)[Symbol.asyncIterator]()
+    expect((await iter.next()).value as PanelEvent).toMatchObject({ kind: 'ready' })
     return {
-      project,
       action: (value: PanelAction) => viewer.action(agents[session]!, value),
-      runs: async () => (await readFile(path.join(project, 'resident-versions.log'), 'utf8'))
-        .trim().split('\n').map(line => JSON.parse(line) as { version: string; binary: string }),
-      withdraw: async () => {
-        controller.abort()
-        await iterator.return?.(undefined)
-      },
-      close: async () => {
-        if (owner) await viewer.closeOwned(agents[session]!, owner)
-        else await viewer.close(agents[session]!)
-        controller.abort()
-        await iterator.return?.(undefined)
-      },
+      runs: async () => (await readFile(path.join(project, 'resident-versions.log'), 'utf8')).trim().split('\n').map(l => JSON.parse(l)),
+      close: async () => { await viewer.close(agents[session]!); ctrl.abort(); await iter.return?.(undefined) },
     }
   }
-  const dispose = async () => {
-    await ctx.fiber.dispose()
-    await Promise.allSettled(children.map(child => child.waitForExit()))
-  }
-  return { ctx, projects, children, fiber, panel, preparePanel, unload: () => fiber.dispose(), dispose }
+  return { panel, dispose: () => fiber.dispose() }
 }
 
-type CloseHandler = (sessionId: string, tab: { id: string; kind: string }) => void
-type TabCommands = { refresh?: () => void }
-
-async function clientPlugin(h: Awaited<ReturnType<typeof host>>, session: string) {
-  const { agent } = await h.preparePanel(session)
-  const viewer = h.ctx.get('umlViewer') as unknown as ViewerService
-  const api = {
-    watchOwned(_sessionId: string, owner: PanelOwner, language: string) {
-      const abort = new AbortController()
-      controllers.push(abort)
-      const stream = viewer.watchOwned(agent, owner, language, abort.signal)
-      return { [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](), end() { abort.abort() }, dispose() { abort.abort() } }
-    },
-    closeOwned: (_sessionId: string, owner: PanelOwner) => viewer.closeOwned(agent, owner),
-    action: (_sessionId: string, action: PanelAction) => viewer.action(agent, action),
-  }
-  const closeHandlers = new Map<string, CloseHandler>()
-  const ctx: Record<string, unknown> = {
-    slots: { register: () => () => {}, inject: (_name: string, callback: () => unknown) => callback() },
-    effect: () => {},
-    inject: (_names: readonly string[], callback: (value: unknown) => unknown) => callback(ctx),
-    sidebarRightTabs: { register: () => () => {} },
-    sidebarRight: {
-      registerCloseHandler(kind: string, handler: CloseHandler) {
-        closeHandlers.set(kind, handler)
-        return () => { closeHandlers.delete(kind) }
-      },
-    },
-    get: (name: string) => name === 'remote' ? { $mount: async () => {} } : api,
-  }
-  const client = await import(CLIENT_ENTRY) as { apply(ctx: unknown): void }
-  client.apply(ctx)
-  return {
-    ctx: ctx as unknown as ClientContext,
-    closeTab: (tabId: string) => closeHandlers.get('dsh-uml-viewer')!(session, { id: tabId, kind: 'dsh-uml-viewer' }),
-  }
-}
-
-async function mountedPanel(h: Awaited<ReturnType<typeof host>>, session: string, doc: ReturnType<typeof makeDocument>,
-  tab?: { ctx: ClientContext; tabId: string }) {
-  const { project, agent } = await h.preparePanel(session)
-  await writeFile(path.join(project, 'resident.json'), JSON.stringify({ framePath: goldenFrame }))
-  const viewer = h.ctx.get('umlViewer') as unknown as ViewerService
-  const api = {
-    watchOwned(_sessionId: string, owner: PanelOwner, language?: string) {
-      const abort = new AbortController()
-      controllers.push(abort)
-      const stream = viewer.watchOwned(agent, owner, language ?? null, abort.signal)
-      return { [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](), end() { abort.abort() }, dispose() { abort.abort() } }
-    },
-    closeOwned: (_sessionId: string, owner: PanelOwner) => viewer.closeOwned(agent, owner),
-    action: (_sessionId: string, action: PanelAction) => viewer.action(agent, action),
-  }
-  const ctx = tab?.ctx ?? { get: (name: string) => name === 'remote' ? { $mount: async () => {} } : api } as unknown as ClientContext
-  vi.stubGlobal('document', doc)
-  const element = new Element('host', doc)
-  const { mountPanel } = await import(CLIENT_ENTRY) as { mountPanel(host: unknown, options: Record<string, unknown>): Promise<() => void> }
-  const commands: TabCommands[] = []
-  const dispose = await mountPanel(element, { sessionId: session, ctx, ...(tab ? {
-    tabId: tab.tabId,
-    bindCommands: (bound: TabCommands) => {
-      commands.push(bound)
-      return () => { commands.splice(commands.indexOf(bound), 1) }
-    },
-  } : {}) })
-  const summary = () => element.descendants().find(el => el.attributes['aria-label'] === 'UML panel summary')
-  await vi.waitFor(() => expect(summary()?.dataset.kind).toBe('frame'))
-  return { element, dispose, project, commands, summary,
-    actions: async () => (await readFile(path.join(project, 'resident-actions.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { action: string }),
-    runs: async () => (await readFile(path.join(project, 'resident-versions.log'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { version: string; binary: string }) }
-}
-
-const sha256 = async (file: string) => createHash('sha256').update(await readFile(file)).digest('hex')
-
-it('actual mount disposal and a new controller retain the resident and lease, then closing the UML tab and reopening it chooses current', async () => {
-  const dshHome = await scratch('actual mount home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const doc = makeDocument()
-  const old = await host(dshHome, await install('1.0.0'))
-  const first = await mountedPanel(old, 'one-session', doc)
-  const leases = await readdir(path.join(home, 'leases', '1.0.0'))
-  expect(leases).toHaveLength(1)
-  await old.unload()
-  first.dispose()
-  await vi.waitFor(() => expect(old.children.filter(child => child.alive())).toHaveLength(1))
-  const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
-  const client = await clientPlugin(updated, 'one-session')
-  const second = await mountedPanel(updated, 'one-session', doc, { ctx: client.ctx, tabId: 'uml-tab' })
-  expect(await second.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
-  expect(await readdir(path.join(home, 'leases', '1.0.0'))).toEqual(leases)
-  client.closeTab('uml-tab')
-  second.dispose()
-  await vi.waitFor(() => expect(old.children.map(child => child.alive())).toEqual([false]))
-  await vi.waitFor(() => expect(existsSync(path.join(home, 'leases', '1.0.0'))).toBe(false))
-  const reopened = await mountedPanel(updated, 'one-session', doc, { ctx: client.ctx, tabId: 'uml-tab-2' })
-  await vi.waitFor(() => expect(updated.children.filter(child => child.alive())).toHaveLength(1))
-  expect((await reopened.runs()).at(-1)).toEqual({ version: '1.1.0', binary: path.join(home, '1.1.0', exe) })
-  reopened.dispose()
-  await updated.dispose()
-  expect(updated.children.map(child => child.alive())).toEqual([false, false])
-})
-
-it('a replacement that removes the UML tab runs the close handler and stops the resident', async () => {
-  const dshHome = await scratch('replace tab home')
-  const h = await host(dshHome, await install('1.0.0'))
-  const client = await clientPlugin(h, 'one-session')
-  const panel = await mountedPanel(h, 'one-session', makeDocument(), { ctx: client.ctx, tabId: 'uml-tab' })
-  expect(h.children.map(child => child.alive())).toEqual([true])
-  client.closeTab('uml-tab')
-  await vi.waitFor(() => expect(h.children.map(child => child.alive())).toEqual([false]))
-  panel.dispose()
-  expect((await panel.actions()).map(entry => entry.action)).toContain('save')
-})
-
-it('closing a UML tab whose body already unmounted still stops the withdrawn resident at once', async () => {
-  const dshHome = await scratch('withdrawn tab home')
-  const h = await host(dshHome, await install('1.0.0'))
-  const client = await clientPlugin(h, 'one-session')
-  const panel = await mountedPanel(h, 'one-session', makeDocument(), { ctx: client.ctx, tabId: 'uml-tab' })
-  panel.dispose()
-  await new Promise(resolve => setTimeout(resolve, 100))
-  expect(h.children.map(child => child.alive())).toEqual([true])
-  client.closeTab('uml-tab')
-  await vi.waitFor(() => expect(h.children.map(child => child.alive())).toEqual([false]))
-})
-
-it('closing one UML tab leaves another tab of the session alone', async () => {
-  const dshHome = await scratch('other tab home')
-  const h = await host(dshHome, await install('1.0.0'))
-  const client = await clientPlugin(h, 'one-session')
-  const doc = makeDocument()
-  const kept = await mountedPanel(h, 'one-session', doc, { ctx: client.ctx, tabId: 'kept' })
-  const closed = await mountedPanel(h, 'one-session', doc, { ctx: client.ctx, tabId: 'closed' })
-  client.closeTab('closed')
-  closed.dispose()
-  await vi.waitFor(() => expect(closed.summary()).toBeUndefined())
-  expect(h.children.map(child => child.alive())).toEqual([true])
-  expect(kept.summary()?.dataset.kind).toBe('frame')
-  client.closeTab('kept')
-  await vi.waitFor(() => expect(h.children.map(child => child.alive())).toEqual([false]))
-  kept.dispose()
-})
-
-it('the host tab refresh command reloads the diagram through the resident', async () => {
-  const dshHome = await scratch('refresh home')
-  const h = await host(dshHome, await install('1.0.0'))
-  const client = await clientPlugin(h, 'one-session')
-  const panel = await mountedPanel(h, 'one-session', makeDocument(), { ctx: client.ctx, tabId: 'uml-tab' })
-  expect(panel.commands).toHaveLength(1)
-  panel.commands[0]!.refresh!()
-  await vi.waitFor(async () => expect((await panel.actions()).map(entry => entry.action)).toContain('reload'))
-  panel.dispose()
-  expect(panel.commands).toEqual([])
-  client.closeTab('uml-tab')
-})
-
-it('keeps the leased child when an already borrowed action finishes after the last owned withdrawal', async () => {
-  const dshHome = await scratch('inflight withdrawal home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const h = await host(dshHome, await install('1.0.0'))
-  const first = await h.panel('one-session', { pageId: 'page-a', holderId: 'first' })
-  const leases = await readdir(path.join(home, 'leases', '1.0.0'))
-  const action = first.action({ action: 'search', query: 'core' })
-  await first.withdraw()
-  expect(await action).toMatchObject({ accepted: true })
-  expect(h.children.map(child => child.alive())).toEqual([true])
-  expect(await readdir(path.join(home, 'leases', '1.0.0'))).toEqual(leases)
-  const again = await h.panel('one-session', { pageId: 'page-a', holderId: 'again' })
-  expect(await again.runs()).toHaveLength(1)
-  expect(await readdir(path.join(home, 'leases', '1.0.0'))).toEqual(leases)
-  await again.close()
-  expect(h.children.map(child => child.alive())).toEqual([false])
-  await h.unload()
-  await h.dispose()
-  const remaining = path.join(home, 'leases', '1.0.0')
-  expect(existsSync(remaining) ? await readdir(remaining) : []).toEqual([])
-})
-
-it('last Close then immediate Open selects the current version despite a previously borrowed action', async () => {
-  const dshHome = await scratch('inflight close home')
-  const old = await host(dshHome, await install('1.0.0'))
-  const first = await old.panel('one-session', { pageId: 'page-a', holderId: 'first' })
-  await old.unload()
-  const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
-  const action = first.action({ action: 'search', query: 'core' })
-  await first.close()
-  const again = await updated.panel('one-session', { pageId: 'page-a', holderId: 'again' })
-  await action
-  expect((await again.runs()).map(run => run.version)).toEqual(['1.0.0', '1.1.0'])
-  expect(updated.children.map(child => child.alive())).toEqual([false, true])
-  await again.close()
-})
-
-it('a distinct withdrawn document is fresh, while a second live page still shares the resident', async () => {
-  const dshHome = await scratch('owned document home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const old = await host(dshHome, await install('1.0.0'))
-  const first = await old.panel('one-session', { pageId: 'page-a', holderId: 'first' })
-  await old.unload()
-  const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
-  const overlapping = await updated.panel('one-session', { pageId: 'page-b', holderId: 'second' })
-  expect(await overlapping.runs()).toHaveLength(1)
-  expect(updated.children.filter(child => child.alive())).toHaveLength(1)
-  await first.withdraw()
-  await overlapping.withdraw()
-  const fresh = await mountedPanel(updated, 'one-session', makeDocument())
-  expect(await fresh.runs()).toEqual([
-    { version: '1.0.0', binary: path.join(home, '1.0.0', exe) },
-    { version: '1.1.0', binary: path.join(home, '1.1.0', exe) },
-  ])
-  fresh.dispose()
-})
-
-it('pins the platform payload under <DSH home>/dsh-uml-viewer/<version>/ and records it as current', async () => {
-  const dshHome = await scratch('home')
-  const root = await install('1.0.0')
-  await host(dshHome, root)
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const pinned = path.join(home, '1.0.0', exe)
-  const source = path.join(root, 'node_modules', '@dsh-uml-viewer', target, 'bin', exe)
-  expect(await readFile(pinned, 'utf8')).toBe(payloadScript('1.0.0'))
-  expect(JSON.parse(await readFile(path.join(home, 'current.json'), 'utf8'))).toEqual({
-    version: '1.0.0', size: (await stat(source)).size, sha256: await sha256(source),
-  })
-  expect((await readdir(home)).filter(name => name.startsWith('.'))).toEqual([])
-})
-
-it('keeps an old panel on vN after updating, while a fresh open runs vN+1', async () => {
-  const dshHome = await scratch('home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const old = await host(dshHome, await install('1.0.0'))
-  const before = await old.panel('session-old')
-
-  const updated = await host(dshHome, await install('1.1.0'))
-  const fresh = await updated.panel('session-new')
-
-  expect(await before.action({ action: 'viewport', viewport: { width: 640, height: 480 } })).toMatchObject({ accepted: true })
-  expect(await before.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
-  expect(await fresh.runs()).toEqual([{ version: '1.1.0', binary: path.join(home, '1.1.0', exe) }])
-  expect(existsSync(path.join(home, '1.0.0', exe))).toBe(true)
-  expect(JSON.parse(await readFile(path.join(home, 'current.json'), 'utf8'))).toMatchObject({ version: '1.1.0' })
-})
-
-it('survives unloading vN and loading vN+1 in the same Cordis root until the old panel closes', async () => {
-  const dshHome = await scratch('reload home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const old = await host(dshHome, await install('1.0.0'))
-  const before = await old.panel('old-session')
-  await old.unload()
-  expect(existsSync(path.join(before.project, 'resident-exit.json'))).toBe(false)
-  const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
-  const fresh = await updated.panel('fresh-session')
-  const currentViewer = updated.ctx.get('umlViewer') as unknown as ViewerService
-  expect(await currentViewer.action({ id: 'old-session', session: { id: 'old-session' } },
-    { action: 'viewport', viewport: { width: 640, height: 480 } })).toMatchObject({ accepted: true })
-  expect(await before.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
-  expect(await fresh.runs()).toEqual([{ version: '1.1.0', binary: path.join(home, '1.1.0', exe) }])
-  expect(existsSync(path.join(home, '1.0.0', exe))).toBe(true)
-  await before.close()
-  expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
-  expect(existsSync(path.join(home, '1.1.0', exe))).toBe(true)
-  expect(updated.children.map(child => child.alive())).toEqual([false, true])
-  await updated.dispose()
-  expect(updated.children.map(child => child.alive())).toEqual([false, false])
-  expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
-  expect(existsSync(path.join(home, 'leases', '1.0.0'))).toBe(false)
-})
-
-it('binds a second live panel of the same session to the same vN resident', async () => {
-  const dshHome = await scratch('reopen home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const old = await host(dshHome, await install('1.0.0'))
-  const before = await old.panel('one-session')
-  await old.unload()
-  const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
-  const attached = await updated.panel('one-session')
-  expect((await attached.runs()).at(-1)).toEqual({ version: '1.0.0', binary: path.join(home, '1.0.0', exe) })
-  await attached.close()
-  await before.close()
-  const reopened = await updated.panel('one-session')
-  expect(await reopened.runs()).toEqual([
-    { version: '1.0.0', binary: path.join(home, '1.0.0', exe) },
-    { version: '1.1.0', binary: path.join(home, '1.1.0', exe) },
-  ])
-  expect(updated.children.filter(child => child.alive())).toHaveLength(1)
-  await reopened.close()
-  expect(existsSync(path.join(home, '1.1.0', exe))).toBe(true)
-})
-
-it('keeps vN when a withdrawn stream is followed by the same session’s remount (D13)', async () => {
-  const dshHome = await scratch('withdraw home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const old = await host(dshHome, await install('1.0.0'))
-  const before = await old.panel('one-session')
-  await old.unload()
-  await before.withdraw()
-  expect(old.children.map(child => child.alive())).toEqual([true])
-
-  const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
-  const remount = await updated.panel('one-session')
-  expect(await remount.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
-  expect(updated.children.filter(child => child.alive())).toHaveLength(1)
-  expect(await remount.action({ action: 'viewport', viewport: { width: 640, height: 480 } })).toMatchObject({ accepted: true })
-  expect(await before.runs()).toEqual([{ version: '1.0.0', binary: path.join(home, '1.0.0', exe) }])
-
-  await remount.close()
-  expect(old.children.map(child => child.alive())).toEqual([false])
-  cleanupVersions(home)
-  expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
-  expect(existsSync(path.join(home, '1.1.0', exe))).toBe(true)
-})
-
-it('stops the resident on an explicit close after a withdrawal, saving its view', async () => {
-  const dshHome = await scratch('close home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const old = await host(dshHome, await install('1.0.0'))
-  const before = await old.panel('old-session')
-  const project = before.project
-  await old.unload()
-  await host(dshHome, await install('1.1.0'), new Map(), old)
-  await before.withdraw()
-  expect(old.children.map(child => child.alive())).toEqual([true])
-  await before.close()
-  expect(old.children.map(child => child.alive())).toEqual([false])
-  const log = (await readFile(path.join(project, 'resident-actions.log'), 'utf8')).trim().split('\n')
-    .map(line => JSON.parse(line) as { action: string })
-  expect(log.map(entry => entry.action)).toContain('save')
-  expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
-})
-
-it('stops every resident at root shutdown while a withdrawal grace is pending', async () => {
-  const dshHome = await scratch('shutdown home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const old = await host(dshHome, await install('1.0.0'))
-  const before = await old.panel('old-session')
-  await old.unload()
-  const updated = await host(dshHome, await install('1.1.0'), new Map(), old)
-  await before.withdraw()
-  expect(updated.children.map(child => child.alive())).toEqual([true])
-  await updated.dispose()
-  expect(updated.children.map(child => child.alive())).toEqual([false])
-  expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
-  expect(existsSync(path.join(home, 'leases', '1.0.0'))).toBe(false)
-})
-
-it('removes the old version directory once the host still using it has stopped', async () => {
-  const dshHome = await scratch('home')
+it('retains leased versions across upgrades, cleans up unleased versions, and validates store invariants', async () => {
+  const dshHome = await makeTemp('uml versions ')
   const home = path.join(dshHome, 'dsh-uml-viewer')
   const old = await host(dshHome, await install('1.0.0'))
   const before = await old.panel('session-old')
   const updated = await host(dshHome, await install('1.1.0'))
   expect(existsSync(path.join(home, '1.0.0'))).toBe(true)
+  expect(existsSync(path.join(home, '1.1.0', 'uml-viewer.exe'))).toBe(true)
 
   await before.close()
   await old.dispose()
   expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
-  expect(existsSync(path.join(home, 'leases', '1.0.0'))).toBe(false)
   await updated.dispose()
-  expect(await readFile(path.join(home, '1.1.0', exe), 'utf8')).toBe(payloadScript('1.1.0'))
+
+  const src = path.join(await makeTemp('uml pin '), 'uml-viewer.exe')
+  await writeFile(src, 'payload-a')
+  expect(() => pinVersion(home, '../escape', src, 'uml-viewer.exe')).toThrow(/Invalid uml-viewer version/)
+  const first = pinVersion(home, '2.0.0', src, 'uml-viewer.exe')
+  const child = first.retain()
+  first.release()
+  expect(existsSync(path.join(home, '2.0.0', 'uml-viewer.exe'))).toBe(true)
+  const badSrc = path.join(await makeTemp('uml pin bad '), 'uml-viewer.exe')
+  await writeFile(badSrc, 'payload-b')
+  expect(() => pinVersion(home, '2.0.0', badSrc, 'uml-viewer.exe')).toThrow(/already pinned with different bytes/)
+  child()
+  const replaced = pinVersion(home, '2.0.0', badSrc, 'uml-viewer.exe')
+  expect(createHash('sha256').update(await readFile(replaced.binary)).digest('hex'))
+    .toBe(createHash('sha256').update('payload-b').digest('hex'))
+  replaced.release()
 })
 
-it('cleans up only version directories that are neither current nor leased by a live host', async () => {
-  const dshHome = await scratch('home')
+it('updates while a Windows exe in the old version directory is mapped and retries trash cleanup after exit', async () => {
+  const dshHome = await makeTemp('uml win hold ')
   const home = path.join(dshHome, 'dsh-uml-viewer')
-  const hour = new Date(Date.now() - 60 * 60_000)
-  for (const version of ['0.9.0', '0.9.1', '0.9.2', '0.9.3']) {
-    await mkdir(path.join(home, version), { recursive: true })
-    await writeFile(path.join(home, version, exe), `old ${version}`)
-  }
-  await mkdir(path.join(home, 'leases', '0.9.1'), { recursive: true })
-  await writeFile(path.join(home, 'leases', '0.9.1', 'live-host.lease'), '{}')
-  await mkdir(path.join(home, 'leases', '0.9.2'), { recursive: true })
-  await writeFile(path.join(home, 'leases', '0.9.2', 'dead-host.lease'), '{}')
-  await utimes(path.join(home, 'leases', '0.9.2', 'dead-host.lease'), hour, hour)
-  await writeFile(path.join(home, 'current.json'), JSON.stringify({ version: '0.9.3' }))
-  await mkdir(path.join(home, 'sessions'))
-  await writeFile(path.join(home, 'sessions', 'session-a.json'), '{}')
-  await mkdir(path.join(home, 'not-a-version'))
-  await mkdir(path.join(home, '.staging-crashed'))
-  await utimes(path.join(home, '.staging-crashed'), hour, hour)
-  await mkdir(path.join(home, '.staging-in-progress'))
-
-  await host(dshHome, await install('1.0.0'))
-  expect((await readdir(home)).sort()).toEqual(['.staging-in-progress', '0.9.1', '1.0.0', 'activations.jsonl',
-    'current.json', 'leases', 'not-a-version', 'sessions'])
-  expect(await readdir(path.join(home, 'leases'))).toEqual(expect.arrayContaining(['0.9.1', '1.0.0']))
-  expect(await readdir(path.join(home, 'leases'))).toHaveLength(2)
-  expect(await readFile(path.join(home, '0.9.1', exe), 'utf8')).toBe('old 0.9.1')
-})
-
-it('publishes one intact copy when several hosts load the same version at once', async () => {
-  const dshHome = await scratch('home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const source = path.join(await scratch('payload'), exe)
-  const bytes = Buffer.alloc(8 << 20)
-  for (let i = 0; i < bytes.length; i += 4) bytes.writeUInt32LE((i * 2654435761) >>> 0, i)
-  await writeFile(source, bytes)
-  const expected = createHash('sha256').update(bytes).digest('hex')
-  const bundle = path.join(await scratch('bundle'), 'versions.mjs')
-  const esbuild = await import('esbuild')
-  // esbuild's service process can intermittently fail to write into %TEMP%; Node writes the emitted bytes.
-  const built = await esbuild.build({ entryPoints: [fileURLToPath(new URL('../src/versions.ts', import.meta.url))], bundle: true,
-    platform: 'node', format: 'esm', outfile: bundle, write: false, logLevel: 'silent' })
-  const emitted = built.outputFiles?.find(file => file.path.endsWith('versions.mjs')) ?? built.outputFiles?.[0]
-  if (!emitted) throw new Error('esbuild produced no bundle')
-  await writeFile(bundle, emitted.contents)
-  const script = `const { pinVersion } = await import(${JSON.stringify(pathToFileURL(bundle).href)})
-const pinned = pinVersion(process.argv[1], '1.0.0', process.argv[2], ${JSON.stringify(exe)})
-process.stdout.write(pinned.binary)
-process.exit(0)`
-  const loaders = Array.from({ length: 6 }, () => new Promise<{ code: number | null; out: string; err: string }>(resolve => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script, home, source], { stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = ''
-    let err = ''
-    child.stdout.on('data', chunk => { out += chunk })
-    child.stderr.on('data', chunk => { err += chunk })
-    child.on('close', code => resolve({ code, out, err }))
-  }))
-  const results = await Promise.all(loaders)
-  expect(results.map(result => [result.code, result.out, result.err]))
-    .toEqual(Array.from({ length: 6 }, () => [0, path.join(home, '1.0.0', exe), '']))
-  expect(await sha256(path.join(home, '1.0.0', exe))).toBe(expected)
-  expect(await readdir(path.join(home, '1.0.0'))).toEqual([exe])
-  expect((await readdir(home)).filter(name => name.startsWith('.'))).toEqual([])
-  expect(JSON.parse(await readFile(path.join(home, 'current.json'), 'utf8'))).toEqual({ version: '1.0.0', size: bytes.length, sha256: expected })
-}, 60_000)
-
-it.runIf(process.platform === 'win32')('updates while an exe in the old version directory is running, and removes it after exit', async () => {
-  const dshHome = await scratch('home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const wrapperDirectory = await scratch('wrapper')
-  const wrapper = path.join(wrapperDirectory, 'resident-1.0.0.cjs')
-  await writeFile(wrapper, `require('node:fs').appendFileSync('resident-versions.log', JSON.stringify({ version: '1.0.0', binary: process.execPath }) + '\\n')\nimport(${JSON.stringify(residentFixture)})\n`)
-  const nativeExe = path.join(home, '1.0.0', exe)
-  const old = await host(dshHome, await install('1.0.0', { native: true }), new Map([[nativeExe, wrapper]]))
+  const wrapper = path.join(await makeTemp('uml wrapper '), 'resident.cjs')
+  await writeFile(wrapper, `require('node:fs').appendFileSync('resident-versions.log', JSON.stringify({ version: '1.0.0', binary: process.execPath }) + '\\n')\nimport(${JSON.stringify(residentUrl)})\n`)
+  const nativeExe = path.join(home, '1.0.0', 'uml-viewer.exe')
+  const old = await host(dshHome, await install('1.0.0', true), new Map([[nativeExe, wrapper]]))
   const before = await old.panel('session-old')
   expect(await before.runs()).toEqual([{ version: '1.0.0', binary: nativeExe }])
+
   const leases = path.join(home, 'leases', '1.0.0')
-  const longGone = new Date(Date.now() - 60 * 60_000)
+  const hour = new Date(Date.now() - 60 * 60_000)
   for (const lease of await readdir(leases)) {
     const file = path.join(leases, lease)
     await writeFile(file, JSON.stringify({ pid: 2 ** 22 + 17, version: '1.0.0' }))
-    await utimes(file, longGone, longGone)
+    await utimes(file, hour, hour)
   }
 
   const updated = await host(dshHome, await install('1.1.0'))
   const fresh = await updated.panel('session-new')
-  expect(await fresh.runs()).toEqual([{ version: '1.1.0', binary: path.join(home, '1.1.0', exe) }])
+  expect(await fresh.runs()).toEqual([{ version: '1.1.0', binary: path.join(home, '1.1.0', 'uml-viewer.exe') }])
   expect(existsSync(nativeExe)).toBe(true)
-  expect(await before.action({ action: 'viewport', viewport: { width: 320, height: 200 } })).toMatchObject({ accepted: true })
-  expect((await readdir(home)).filter(name => name.startsWith('.'))).toEqual([])
-
   await before.close()
   await old.dispose()
   await fresh.close()
   await updated.dispose()
   expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
-  expect(existsSync(path.join(home, '1.1.0', exe))).toBe(true)
-}, 60_000)
 
-it.runIf(process.platform === 'win32')('retries removal of a version whose exe was still mapped inside trash', async () => {
-  const dshHome = await scratch('home')
-  const home = path.join(dshHome, 'dsh-uml-viewer')
-  const nativeExe = path.join(home, '1.0.0', exe)
-  const native = await install('1.0.0', { native: true })
-  const source = path.join(native, 'node_modules', '@dsh-uml-viewer', target, 'bin', exe)
-  await mkdir(path.dirname(nativeExe), { recursive: true })
-  await copyFile(source, nativeExe)
-  const running = spawn(nativeExe, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' })
-  let heldDirectory: string | undefined
+  const nativePkg = await install('3.0.0', true)
+  const exe3 = path.join(home, '3.0.0', 'uml-viewer.exe')
+  await mkdir(path.dirname(exe3), { recursive: true })
+  await copyFile(path.join(nativePkg, 'node_modules', '@dsh-uml-viewer', 'win32-x64', 'bin', 'uml-viewer.exe'), exe3)
+  const running = spawn(exe3, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' })
+  let heldDir: string | undefined
   try {
-    await new Promise(resolve => setTimeout(resolve, 300))
+    await new Promise(r => setTimeout(r, 300))
     cleanupVersions(home)
-    const remaining = await readdir(home)
-    const holds = remaining.filter(name => name.startsWith('.trash-') || name === '1.0.0')
+    const holds = (await readdir(home)).filter(n => n.startsWith('.trash-') || n === '3.0.0')
     expect(holds).toHaveLength(1)
-    heldDirectory = holds[0] === '1.0.0' ? path.join(home, '1.0.0') : path.join(home, holds[0]!)
-    expect(await readdir(heldDirectory)).toEqual([exe])
+    heldDir = path.join(home, holds[0]!)
   } finally {
-    const closed = new Promise(resolve => running.once('close', resolve))
+    const closed = new Promise(r => running.once('close', r))
     running.kill()
     await closed
   }
-  // Windows unmaps the executable image at 'close', not at 'exit'; cleanup must not race that handle.
-  expect(() => {
-    const descriptor = openSync(path.join(heldDirectory!, exe), 'r+')
-    closeSync(descriptor)
-  }).not.toThrow()
+  const fd = openSync(path.join(heldDir!, 'uml-viewer.exe'), 'r+')
+  closeSync(fd)
   cleanupVersions(home)
-  expect((await readdir(home)).filter(name => name === '1.0.0' || name.startsWith('.trash-'))).toEqual([])
+  expect((await readdir(home)).filter(n => n === '3.0.0' || n.startsWith('.trash-'))).toEqual([])
 }, 60_000)

@@ -250,7 +250,7 @@ export function sourceRowWindow(rowCount: number, scrollTop: number, viewHeight:
   return { start, end }
 }
 
-export function sourceJumpOffset(rows: readonly { number: number }[], line: number | null, viewHeight: number): number {
+function sourceJumpOffset(rows: readonly { number: number }[], line: number | null, viewHeight: number): number {
   if (line === null) return 0
   const index = rows.findIndex(row => row.number === line)
   return Math.max(0, (index < 0 ? 0 : index) * SOURCE_ROW_HEIGHT - viewHeight / 4)

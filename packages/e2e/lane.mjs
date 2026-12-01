@@ -6,7 +6,7 @@ import { startMockLlm } from './mock-llm.mjs'
 import { makeProjects } from './projects.mjs'
 import { isolateScratch } from './scratch-scope.mjs'
 import { chooseWorkspace } from './workspace.mjs'
-import { bindRefresh, recordActions } from './lifecycle.mjs'
+import { recordActions } from './lifecycle.mjs'
 
 export async function launchViewerLane(browser, options = {}) {
   const packages = packageInputs(options)
@@ -85,8 +85,7 @@ export async function launchViewerLane(browser, options = {}) {
     pages.push(page)
     const problems = []
     records.set(page, { number: records.size + 1, problems, transportProblems: [], sent: recordActions(page) })
-    await bindRefresh(page)
-    page.on('pageerror', error => problems.push(error.message))
+      page.on('pageerror', error => problems.push(error.message))
     page.on('console', message => { if (message.type() === 'error') records.get(page).transportProblems.push(`console: ${message.text()}`) })
     page.on('requestfailed', request => records.get(page).transportProblems.push(`request: ${request.method()} ${request.url().split('?')[0]} ${request.failure()?.errorText}`))
     await page.addInitScript(() => {

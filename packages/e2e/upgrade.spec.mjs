@@ -63,7 +63,6 @@ async function answerApprovals(page, done, timeoutMs = 120_000) {
 test.setTimeout(300_000)
 
 test('installed update keeps the busy vN resident until the UML tab is closed and reopened, then cleans the unused version', async ({ browser }) => {
-  test.skip(process.platform !== 'win32', 'Busy executable acceptance is the Windows CI lane.')
   test.skip(!initial || !next, 'Supply both initial and upgrade main/platform tarball pairs.')
   const observed = {}
   const lane = await launchViewerLane(browser, {

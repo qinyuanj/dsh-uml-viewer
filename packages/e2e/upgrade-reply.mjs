@@ -36,8 +36,7 @@ function resultOf(tail, use) {
 }
 
 export function upgradeReply(observed, { main }) {
-  // The pinned parser requires an absolute local path; accept either OS spelling so fixtures run anywhere.
-  if (typeof main !== 'string' || !(path.win32.isAbsolute(main) || path.posix.isAbsolute(main))) throw new Error('The upgrade main tarball must be an absolute path')
+  if (typeof main !== 'string' || !path.win32.isAbsolute(main)) throw new Error('The upgrade main tarball must be an absolute path')
   return request => {
     if (!request.tools?.length) return null
     const prompt = currentPrompt(request.messages ?? [])

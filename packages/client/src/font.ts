@@ -25,7 +25,3 @@ export async function loadSarasa(): Promise<void> {
   loaded.catch(() => {})
   return loaded
 }
-
-export function applyFont(ctx: CanvasRenderingContext2D, size: number, bold = false, italic = false): void {
-  ctx.font = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${size}px "${FONT_FAMILY}", monospace`
-}

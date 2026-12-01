@@ -6,39 +6,20 @@ import { RequestStatuses } from './request-status.js'
 import type { PanelRequests } from './requests.js'
 import { Refusal, ResidentSessions } from './resident.js'
 
-function reasonOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export function panelEvent(event: ResidentEvent): PanelEvent | null {
   switch (event.event) {
-    case 'frame':
-      return { kind: 'frame', seq: typeof event.seq === 'number' ? event.seq : null, frame: event.frame }
-    case 'context':
-      return { kind: 'context', context: event.context }
-    case 'state':
-      return { kind: 'state', state: event.state, breadcrumbs: event.breadcrumbs, status: event.status,
-        proposals: event.proposals }
-    case 'search':
-      return { kind: 'search', query: event.query, results: event.results }
-    case 'card':
-    case 'source':
-    case 'quality-target':
-      return null
-    case 'error':
-      return { kind: 'failed', reason: event.message }
-    default:
-      return null
+    case 'frame': return { kind: 'frame', seq: typeof event.seq === 'number' ? event.seq : null, frame: event.frame }
+    case 'context': return { kind: 'context', context: event.context }
+    case 'state': return { kind: 'state', state: event.state, breadcrumbs: event.breadcrumbs, status: event.status, proposals: event.proposals }
+    case 'search': return { kind: 'search', query: event.query, results: event.results }
+    case 'error': return { kind: 'failed', reason: event.message }
+    default: return null
   }
 }
 
-/**
- * The panel's typed Remote. `watch` binds a panel to one session's resident;
- * `action` forwards one validated panel action (viewport, camera, drill-in,
- * select, search, save) to that resident.
- */
 export class ViewerService {
-  /** The gateway discovers this public binding when the Remote is mounted. */
   readonly typertRemote = { service: this, serviceKey: 'umlViewer', namespace: 'umlViewer' }
 
   constructor(
@@ -48,11 +29,6 @@ export class ViewerService {
     private readonly statuses: RequestStatuses = new RequestStatuses(),
   ) {}
 
-  /**
-   * The owned panel stream. The gateway passes the descriptor's parameters in
-   * order and the cancellation signal last; `language` is the DSH language the
-   * panel passes (#44), `null` from a panel that predates it.
-   */
   watchOwned(agent: Agent, owner: PanelOwner, language: string | null | undefined, signal: AbortSignal): AsyncIterable<PanelEvent> {
     return this.watch(agent, signal, parsePanelOwner(owner), language)
   }
@@ -61,11 +37,6 @@ export class ViewerService {
     return { closed: await this.sessions.closeOwned(agent, parsePanelOwner(owner)) }
   }
 
-  /**
-   * Open this session's panel stream. `language` is the DSH language the panel
-   * passes (#44): DSH has one language for every panel, so the latest one wins
-   * and no view state records it.
-   */
   async *watch(agent: Agent, signal: AbortSignal, owner?: PanelOwner, language?: string | null): AsyncIterable<PanelEvent> {
     let connection
     try {
@@ -82,10 +53,7 @@ export class ViewerService {
     const sessionId = agent.session.id
     let statusChanged = true
     let wake: (() => void) | null = null
-    const unsubscribe = this.statuses.subscribe(sessionId, () => {
-      statusChanged = true
-      wake?.()
-    })
+    const unsubscribe = this.statuses.subscribe(sessionId, () => { statusChanged = true; wake?.() })
     try {
       yield { kind: 'ready', actions: [...connection.actions] }
       if (connection.latestContext) yield { kind: 'context', context: connection.latestContext }
@@ -98,8 +66,7 @@ export class ViewerService {
           continue
         }
         reading ??= queue.next(signal)
-        const woken = new Promise<null>(resolve => { wake = () => resolve(null) })
-        const next = await Promise.race([reading, woken])
+        const next = await Promise.race([reading, new Promise<null>(resolve => { wake = () => resolve(null) })])
         wake = null
         if (next === null) continue
         reading = null
@@ -111,33 +78,19 @@ export class ViewerService {
       unsubscribe()
       connection.detach(queue)
       this.prompts.closePanel(agent.session.id)
-      // A stream ending is a carrier loss, not a panel close: the gateway aborts
       if (owner) await this.sessions.releaseOwned(connection, owner)
       else await this.sessions.release(connection, connection.closeRequested ? 'closed' : 'withdrawn')
     }
   }
 
-  /**
-   * The panel's explicit close, and the only definite "this panel is gone"
-   * signal: it stops the session's resident at once (when no other panel holds
-   * it) instead of waiting out the withdrawal grace.
-   */
   async close(agent: Agent): Promise<PanelCloseAck> {
     return { closed: await this.sessions.close(agent) }
   }
 
-  /**
-   * One panel action. The Remote descriptor declares no cancellation parameter
-   * for this invocation (only `watch` has one), so `signal` is optional: a
-   * gateway that supplies one has it reach the resident, and the action's own
-   * timeouts bound it otherwise.
-   */
   async action(agent: Agent, action: PanelAction, signal?: AbortSignal): Promise<PanelAck> {
     try {
       const request = parsePanelAction(action)
-      if (request.action === 'quality-request') {
-        return await this.requests.deliver(agent, request.request, request.id)
-      }
+      if (request.action === 'quality-request') return await this.requests.deliver(agent, request.request, request.id)
       if (request.action === 'omit') return await this.requests.omit(agent, request.id)
       if (request.action === 'new-proposal') return await this.requests.newProposal(agent, request.name)
       if (request.action === 'context') return await this.requests.context(agent, request.proposalId)

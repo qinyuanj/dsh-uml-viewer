@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
-const BINARY = process.platform === 'win32' ? 'uml-viewer.exe' : 'uml-viewer'
+const BINARY = 'uml-viewer.exe'
 const ACTIVATIONS_KEPT = 20
 
 async function readVersion(file) {
@@ -65,7 +65,7 @@ async function readManifest(directory) {
   }
 }
 
-export async function installEvidence(home, { profile = 'web', platform = `@dsh-uml-viewer/${process.platform}-${process.arch}` } = {}) {
+export async function installEvidence(home, { profile = 'web', platform = '@dsh-uml-viewer/win32-x64' } = {}) {
   const stores = []
   for (const dir of (await fs.readdir(home, { withFileTypes: true }).catch(() => [])).filter(entry => entry.isDirectory())) {
     const directory = path.join(home, dir.name)

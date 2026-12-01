@@ -63,7 +63,7 @@ export interface LegendHook {
 
 type Listener = () => void
 
-export const ZOOM_STEP = 1.1
+const ZOOM_STEP = 1.1
 const SCROLL_UNIT = 48
 const SCENE_BOUNDS_INSET = 16
 const SCENE_OUTER_MARGIN = 40

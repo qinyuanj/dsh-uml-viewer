@@ -193,7 +193,7 @@ test('a member source replaces the card in the same drawer at its line; back ret
   await panel.page.mouse.move(keyword.x + keyword.width - 0.1, keyword.y + keyword.height / 2, { steps: 8 })
   await panel.page.mouse.up()
   expect(await panel.page.evaluate(() => getSelection().toString())).toBe('function')
-  await panel.page.keyboard.press(process.platform === 'darwin' ? 'Meta+c' : 'Control+c')
+  await panel.page.keyboard.press('Control+c')
   await expect.poll(() => panel.page.evaluate(() => navigator.clipboard.readText())).toBe('function')
 
   await source.getByRole('button', { name: 'Back to class card' }).click()

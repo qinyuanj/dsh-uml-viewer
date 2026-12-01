@@ -1,6 +1,7 @@
 import type { DrySummary, SceneFrame } from '@dsh-uml-viewer/contracts'
 import { ENGLISH_TEXT, type PanelText } from './locale.js'
 import type { MoreMenuEntry } from './more-menu.js'
+import { bindEscape, el } from './popover.js'
 
 export const DRY_CLUSTER_STYLE = `
 .dsh-uml-dry { box-sizing: border-box; flex-direction: column; min-height: 0; overflow: auto; overscroll-behavior: contain; color: var(--dsw-alias-label-primary); font: 12px/1.5 var(--dsw-font-family, system-ui); }
@@ -20,102 +21,62 @@ export const DRY_CLUSTER_STYLE = `
 .dsh-uml-dry-cluster button:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
 `
 
-export interface DryClusterOptions {
-  text?: PanelText
-  locate?(id: string): void
-  onOpen?(): void
-  onDone?(): void
-}
-
+export interface DryClusterOptions { text?: PanelText; locate?(id: string): void; onOpen?(): void; onDone?(): void }
 export interface DryClusters {
-  element: HTMLElement
-  render(frame: SceneFrame | null): void
-  show(): void
-  close(): void
-  isOpen(): boolean
-  dispose(): void
+  element: HTMLElement; render(frame: SceneFrame | null): void; show(): void; close(): void; isOpen(): boolean; dispose(): void
 }
 
-const format = (n: number): string => n.toFixed(2)
-
-function stateLine(dry: DrySummary | null, text: PanelText): string {
-  if (dry === null) return text.t('dry.unmeasured')
-  if (dry.clusterList.length === 0) return text.t('dry.none')
-  return text.t('dry.clusters', { count: String(dry.clusterList.length) })
-}
+const stateLine = (dry: DrySummary | null, text: PanelText): string =>
+  dry === null ? text.t('dry.unmeasured')
+    : dry.clusterList.length === 0 ? text.t('dry.none')
+      : text.t('dry.clusters', { count: String(dry.clusterList.length) })
 
 export function mountDryClusters(host: HTMLElement, options: DryClusterOptions = {}): DryClusters {
   const text = options.text ?? ENGLISH_TEXT
   const doc = host.ownerDocument
-  const element = doc.createElement('section')
-  element.className = 'dsh-uml-dry'
+  const element = el(doc, 'section', 'dsh-uml-dry')
   element.hidden = true
   element.setAttribute('role', 'dialog')
-  const title = doc.createElement('h2')
-  title.className = 'dsh-uml-dry-title'
-  const closeButton = doc.createElement('button')
+  const title = el(doc, 'h2', 'dsh-uml-dry-title')
+  const closeButton = el(doc, 'button', 'dsh-uml-dry-close', '×')
   closeButton.type = 'button'
-  closeButton.className = 'dsh-uml-dry-close'
-  const header = doc.createElement('div')
-  header.className = 'dsh-uml-dry-header'
+  const header = el(doc, 'div', 'dsh-uml-dry-header')
   header.append(title, closeButton)
-  const body = doc.createElement('div')
-  body.className = 'dsh-uml-dry-body'
+  const body = el(doc, 'div', 'dsh-uml-dry-body')
   element.append(header, body)
   host.appendChild(element)
 
   let frame: SceneFrame | null = null
   let open = false
   let signature = ''
-  let stopText = (): void => {}
 
   const label = (): void => {
     title.textContent = text.t('dry.title')
-    closeButton.textContent = '×'
     closeButton.setAttribute('aria-label', text.t('dry.close'))
     closeButton.title = text.t('dry.close')
   }
+  const apply = (): void => { element.dataset.open = String(open); element.hidden = !open }
+  const close = (): void => { if (!open) return; open = false; apply(); options.onDone?.() }
 
   const paint = (): void => {
     body.replaceChildren()
     const dry = frame?.dry ?? null
-    const state = doc.createElement('p')
-    state.className = 'dsh-uml-dry-state'
-    state.textContent = stateLine(dry, text)
-    body.appendChild(state)
-    if (dry) {
-      const outside = doc.createElement('p')
-      outside.className = 'dsh-uml-dry-state'
-      outside.textContent = text.t('dry.unattributed', { count: String(dry.unattributed) })
-      body.appendChild(outside)
-    }
+    body.appendChild(el(doc, 'p', 'dsh-uml-dry-state', stateLine(dry, text)))
+    if (dry) body.appendChild(el(doc, 'p', 'dsh-uml-dry-state', text.t('dry.unattributed', { count: String(dry.unattributed) })))
     if (!dry || dry.clusterList.length === 0) return
-    const list = doc.createElement('ul')
-    list.className = 'dsh-uml-dry-list'
+    const list = el(doc, 'ul', 'dsh-uml-dry-list')
     for (const cluster of dry.clusterList) {
-      const item = doc.createElement('li')
-      item.className = 'dsh-uml-dry-cluster'
-      const heading = doc.createElement('p')
-      heading.className = 'dsh-uml-dry-cluster-label'
-      heading.textContent = text.t('dry.weakest', { value: format(cluster.weakest) })
-      item.appendChild(heading)
+      const item = el(doc, 'li', 'dsh-uml-dry-cluster')
+      item.appendChild(el(doc, 'p', 'dsh-uml-dry-cluster-label', text.t('dry.weakest', { value: cluster.weakest.toFixed(2) })))
       for (const member of cluster.members) {
-        const parts = [member.file]
-        if (member.name) parts.push(member.name)
-        parts.push(`${member.startLine}-${member.endLine}`)
-        const button = doc.createElement('button')
+        const parts = [member.file, ...(member.name ? [member.name] : []), `${member.startLine}-${member.endLine}`]
+        const button = el(doc, 'button', undefined, text.t('dry.members', { value: parts.join(' ') }))
         button.type = 'button'
-        button.textContent = text.t('dry.members', { value: parts.join(' ') })
-        const owner = member.class
-        if (owner !== null) {
+        if (member.class !== null) {
+          const owner = member.class
           button.title = text.t('dry.class', { value: owner })
           button.setAttribute('aria-label', button.title)
-          button.addEventListener('click', () => {
-            open = false
-            apply()
-            options.locate?.(owner)
-            options.onDone?.()
-          })
+          button.addEventListener('click', () => { open = false; apply(); options.locate?.(owner); options.onDone?.() })
         } else {
           button.disabled = true
           button.title = text.t('dry.unattributed.member')
@@ -127,60 +88,28 @@ export function mountDryClusters(host: HTMLElement, options: DryClusterOptions =
     }
     body.appendChild(list)
     if (dry.truncated) {
-      const more = doc.createElement('p')
-      more.className = 'dsh-uml-dry-state'
-      more.textContent = text.t('dry.truncated', { shown: String(dry.shownClusters), total: String(dry.clusters) })
-      body.appendChild(more)
+      body.appendChild(el(doc, 'p', 'dsh-uml-dry-state', text.t('dry.truncated', { shown: String(dry.shownClusters), total: String(dry.clusters) })))
     }
   }
 
-  const apply = (): void => {
-    element.dataset.open = String(open)
-    element.hidden = !open
-  }
-  const close = (): void => {
-    if (!open) return
-    open = false
-    apply()
-    options.onDone?.()
-  }
-  const onKey = (event: KeyboardEvent): void => {
-    if (event.key !== 'Escape' || !open) return
-    event.preventDefault()
-    event.stopPropagation()
-    close()
-  }
   closeButton.addEventListener('click', close)
-  element.addEventListener('keydown', onKey)
-  label()
-  paint()
-  apply()
-  stopText = text.subscribe(() => { label(); paint() })
+  const unEscape = bindEscape(element, () => open, close)
+  label(); paint(); apply()
+  const stopText = text.subscribe(() => { label(); paint() })
 
   return {
     element,
     render(next) {
-      const nextSignature = JSON.stringify(next?.dry ?? null)
+      const nextSig = JSON.stringify(next?.dry ?? null)
       frame = next
-      if (nextSignature !== signature) paint()
-      signature = nextSignature
+      if (nextSig !== signature) paint()
+      signature = nextSig
       apply()
     },
-    show() {
-      if (open) return
-      open = true
-      apply()
-      options.onOpen?.()
-      closeButton.focus?.()
-    },
+    show() { if (open) return; open = true; apply(); options.onOpen?.(); closeButton.focus?.() },
     close,
     isOpen: () => open,
-    dispose() {
-      stopText()
-      closeButton.removeEventListener('click', close)
-      element.removeEventListener('keydown', onKey)
-      element.remove()
-    },
+    dispose() { stopText(); closeButton.removeEventListener('click', close); unEscape(); element.remove() },
   }
 }
 

@@ -12,8 +12,8 @@ const DESKTOP = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'A
   'Programs', 'DeepSeek Harness')
 
 function cli() {
-  if (process.env.DSH_CLI) return { file: process.env.DSH_CLI, args: [], shell: process.platform === 'win32' }
-  if (process.platform === 'win32' && fs.existsSync(path.join(DESKTOP, 'resources/runtime/cli/bin/dsh.cmd'))) {
+  if (process.env.DSH_CLI) return { file: process.env.DSH_CLI, args: [], shell: true }
+  if (fs.existsSync(path.join(DESKTOP, 'resources/runtime/cli/bin/dsh.cmd'))) {
     return {
       file: path.join(DESKTOP, 'DeepSeek Harness.exe'),
       args: ['--expose-internals', path.join(DESKTOP, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')],
@@ -32,7 +32,6 @@ function run(command, args, env, timeout) {
 }
 
 function provisionHome(home) {
-  if (process.platform !== 'win32') return
   const account = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : process.env.USERNAME
   if (!account) throw new Error('USERNAME is required to provision the isolated DSH home')
   const result = spawnSync('icacls', [home, '/grant:r', `${account}:(OI)(CI)F`], { encoding: 'utf8' })
@@ -57,9 +56,8 @@ function writeWorkspaces(home, projects) {
 export function viewerBinary() {
   const configured = process.env.UML_VIEWER_BIN
   if (configured) return path.resolve(configured)
-  const name = process.platform === 'win32' ? 'uml-viewer.exe' : 'uml-viewer'
   for (const profile of ['debug', 'release']) {
-    const candidate = path.join(ROOT, 'target', profile, name)
+    const candidate = path.join(ROOT, 'target', profile, 'uml-viewer.exe')
     if (fs.existsSync(candidate)) return candidate
   }
   throw new Error('Build the real binary with `cargo build --locked -p uml-viewer`, or set UML_VIEWER_BIN to its absolute path.')
@@ -98,7 +96,6 @@ export async function startDshWeb({ home, projects, packages = null }) {
     npm_config_state_dir: path.join(home, 'cache', 'pnpm-state'),
     PNPM_CACHE_DIR: path.join(home, 'cache', 'pnpm'),
     COREPACK_HOME: path.join(home, 'cache', 'corepack'),
-    XDG_CACHE_HOME: path.join(home, 'cache', 'xdg'),
   }
   const seed = process.env.UML_VIEWER_E2E_COREPACK_SEED
   if (seed && fs.existsSync(seed)) fs.cpSync(seed, env.COREPACK_HOME, { recursive: true })
@@ -118,7 +115,7 @@ export async function startDshWeb({ home, projects, packages = null }) {
   }
   // pnpm 11 remove does not accept --ignore-scripts; these archives have no scripts.
   const uninstall = () => run(command, ['plugin', '--profile', 'web', 'remove', ...store,
-    'dsh-uml-viewer', ...(packages ? [`@dsh-uml-viewer/${process.platform}-${process.arch}`] : [])], env)
+    'dsh-uml-viewer', ...(packages ? ['@dsh-uml-viewer/win32-x64'] : [])], env)
   // CLI alone never reconciles a running host (pinned dsh-hmr README).
   const installPlatform = file => {
     if (!file || !path.isAbsolute(file) || !file.endsWith('.tgz') || !fs.existsSync(file)) {
@@ -157,8 +154,7 @@ export async function bootDshWeb({ command, env, home, mockUrl, packages = null 
     stopRequested = true
     if (child.exitCode !== null || child.signalCode !== null) return
     child.stdin.end()
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-    else child.kill('SIGTERM')
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
   }
   const exited = new Promise((resolve, reject) => {
     child.once('error', reject)

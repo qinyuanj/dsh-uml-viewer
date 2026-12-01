@@ -132,7 +132,7 @@ export function hueOf(color: string): number {
 
 export type ThemeMode = 'light' | 'dark'
 
-export function isDarkTheme(el: HTMLElement): boolean {
+function isDarkTheme(el: HTMLElement): boolean {
   const body = el.ownerDocument?.body
   if (!body) return false
   if (body.dataset.dsDarkTheme !== undefined) return true

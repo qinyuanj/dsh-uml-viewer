@@ -1,314 +1,105 @@
-/**
- * The panel overlays (#27): class card and source window payloads. The
- * inspector that also lived here was deleted in #47; the discussion-context
- * switcher reads its proposal list from the `state` event instead.
- *
- * These are *views of the Rust models*, not data the client interprets:
- * `frame::detail` owns the card's rows, metric columns,
- * bars, swatches and scroll clamps, and `frame::source` owns declaration
- * lines, tab expansion and token runs. The validators below check the shape
- * the resident writes (`crates/viewer-session/src/overlays.rs`); they never
- * derive a figure.
- */
 import type { FrameColor } from './scene-frame.js'
+import { at, bool, boundedList, boundedStr, color, list, num, optNum, optStr, record, str, utf8Bytes } from './validate.js'
+
+export { utf8Bytes }
 
 export interface CardCell {
-  id: string
-  text: string
-  left: number
-  right: number
-  center: boolean
-  color: FrameColor
-  tip: string | null
+  id: string; text: string; left: number; right: number; center: boolean; color: FrameColor; tip: string | null
 }
-
 export interface CardBar { id: string; left: number; right: number; fraction: number; color: FrameColor }
-
-/** One card row of the native paint plan, in content points. */
 export interface CardItem {
-  kind: string
-  y: number
-  h: number
-  text: string | null
-  color: FrameColor
-  titleFont: boolean
-  x: number
-  clipRight: number | null
-  cells: CardCell[]
-  bars: CardBar[]
-  stripe: boolean
-  swatch: FrameColor | null
-  clickable: boolean
-  module: boolean
-  opName: string | null
-  rel: string | null
+  kind: string; y: number; h: number; text: string | null; color: FrameColor; titleFont: boolean
+  x: number; clipRight: number | null; cells: CardCell[]; bars: CardBar[]; stripe: boolean
+  swatch: FrameColor | null; clickable: boolean; module: boolean; opName: string | null; rel: string | null
 }
-
 export interface CardModel {
-  id: string
-  title: string
-  contentHeight: number
-  viewHeight: number
-  scroll: number
-  maxScroll: number
-  items: CardItem[]
+  id: string; title: string; contentHeight: number; viewHeight: number; scroll: number; maxScroll: number; items: CardItem[]
 }
-
 export interface SourceToken { text: string; kind: string }
+export interface SourceRow { number: number; text: string; display: string; marked: boolean; tokens: SourceToken[] }
+export interface SourceModel { file: string; title: string; line: number | null; lang: string; rows: SourceRow[] }
 
-export interface SourceRow {
-  number: number
-  /** The source line (CR trimmed). */
-  text: string
-  /** The painted line: tabs expanded to two spaces. */
-  display: string
-  /** True on the declaration line the window jumped to. */
-  marked: boolean
-  tokens: SourceToken[]
-}
-
-export interface SourceModel {
-  file: string
-  title: string
-  /** 1-based declaration line, or null for a whole module. */
-  line: number | null
-  lang: string
-  rows: SourceRow[]
-}
-
-/**
- * Source window bounds shared with the resident (`crates/viewer-session/src/
- * overlays.rs`, `SOURCE_*` constants; the two lists must stay equal). The
- * resident refuses a source over any bound with an `error` before it reads
- * past `maxFileBytes`, tokenizes or serializes; nothing is truncated. These
- * validators refuse the same bounds so a panel never builds an oversized view.
- * Byte counts are UTF-8.
- */
 export const SOURCE_LIMITS = Object.freeze({
-  /** Whole source file. */
   maxFileBytes: 256 * 1024,
-  /** Rows in one source (a trailing newline counts its empty last row). */
   maxRows: 4000,
-  /** One source row, CR trimmed. */
   maxLineBytes: 4096,
-  /** One tab-expanded row (each tab paints two spaces). */
   maxDisplayBytes: 8192,
-  /** Token runs in one row. */
   maxRunsPerRow: 512,
-  /** Token runs in the whole source. */
   maxRuns: 20_000,
-  /** One serialized `source` event line, newline excluded. */
   maxEventBytes: 2 * 1024 * 1024,
-  /** `file` and `title`. */
   maxPathBytes: 4096,
-  /** `lang`. */
   maxLangBytes: 64,
 })
 
-/**
- * Transport safety cap for any one resident stdout JSONL record, newline
- * excluded. Frames of normal diagrams are far below it; it only stops an
- * unbounded line from growing host memory.
- */
 export const RESIDENT_LINE_MAX_BYTES = 16 * 1024 * 1024
 
-/**
- * UTF-8 byte length of a string, as `TextEncoder` would encode it (a lone
- * surrogate becomes U+FFFD, 3 bytes). Counted directly so the module needs no
- * global at load time: the client bundle is evaluated in hosts and sandboxes
- * that may lack `TextEncoder`.
- */
-export function utf8Bytes(text: string): number {
-  let bytes = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const unit = text.charCodeAt(i)
-    if (unit < 0x80) bytes += 1
-    else if (unit < 0x800) bytes += 2
-    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length
-      && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      bytes += 4
-      i += 1
-    } else bytes += 3
-  }
-  return bytes
-}
-
-class Invalid extends Error {}
-
-function at(label: string, message: string): never {
-  throw new Invalid(`${label}: ${message}`)
-}
-
-function record(value: unknown, label: string): Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) at(label, 'must be an object')
-  return value as Record<string, unknown>
-}
-
-function str(value: unknown, label: string): string {
-  if (typeof value !== 'string') at(label, 'must be a string')
-  return value
-}
-
-function num(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) at(label, 'must be a finite number')
-  return value
-}
-
-function bool(value: unknown, label: string): boolean {
-  if (typeof value !== 'boolean') at(label, 'must be a boolean')
-  return value
-}
-
-function list(value: unknown, label: string): unknown[] {
-  if (!Array.isArray(value)) at(label, 'must be an array')
-  return value
-}
-
-function bounded(value: unknown, label: string, maxBytes: number): string {
-  const text = str(value, label)
-  if (text.length > maxBytes || utf8Bytes(text) > maxBytes) at(label, `exceeds ${maxBytes} UTF-8 bytes`)
-  return text
-}
-
-function boundedList(value: unknown, label: string, max: number): unknown[] {
-  const items = list(value, label)
-  if (items.length > max) at(label, `has ${items.length} items; the limit is ${max}`)
-  return items
-}
-
-function optionalString(value: unknown, label: string): string | null {
-  return value === null || value === undefined ? null : str(value, label)
-}
-
-function optionalNumber(value: unknown, label: string): number | null {
-  return value === null || value === undefined ? null : num(value, label)
-}
-
-function color(value: unknown, label: string): FrameColor {
-  const source = record(value, label)
-  const parsed: FrameColor = { role: str(source.role, `${label}.role`) }
-  if (source.grade !== undefined) parsed.grade = source.grade === null ? null : num(source.grade, `${label}.grade`)
-  if (source.ratio !== undefined) parsed.ratio = source.ratio === null ? null : num(source.ratio, `${label}.ratio`)
-  return parsed
-}
-
-function cardCell(value: unknown, label: string): CardCell {
-  const source = record(value, label)
-  return {
-    id: str(source.id, `${label}.id`),
-    text: str(source.text, `${label}.text`),
-    left: num(source.left, `${label}.left`),
-    right: num(source.right, `${label}.right`),
-    center: bool(source.center, `${label}.center`),
-    color: color(source.color, `${label}.color`),
-    tip: optionalString(source.tip, `${label}.tip`),
-  }
-}
-
-function cardBar(value: unknown, label: string): CardBar {
-  const source = record(value, label)
-  return {
-    id: str(source.id, `${label}.id`),
-    left: num(source.left, `${label}.left`),
-    right: num(source.right, `${label}.right`),
-    fraction: num(source.fraction, `${label}.fraction`),
-    color: color(source.color, `${label}.color`),
-  }
-}
-
 function cardItem(value: unknown, label: string): CardItem {
-  const source = record(value, label)
+  const s = record(value, label)
   return {
-    kind: str(source.kind, `${label}.kind`),
-    y: num(source.y, `${label}.y`),
-    h: num(source.h, `${label}.h`),
-    text: optionalString(source.text, `${label}.text`),
-    color: color(source.color, `${label}.color`),
-    titleFont: bool(source.titleFont, `${label}.titleFont`),
-    x: num(source.x, `${label}.x`),
-    clipRight: optionalNumber(source.clipRight, `${label}.clipRight`),
-    cells: list(source.cells, `${label}.cells`).map((cell, index) => cardCell(cell, `${label}.cells[${index}]`)),
-    bars: list(source.bars, `${label}.bars`).map((bar, index) => cardBar(bar, `${label}.bars[${index}]`)),
-    stripe: bool(source.stripe, `${label}.stripe`),
-    swatch: source.swatch === null || source.swatch === undefined ? null : color(source.swatch, `${label}.swatch`),
-    clickable: bool(source.clickable, `${label}.clickable`),
-    module: bool(source.module, `${label}.module`),
-    opName: optionalString(source.opName, `${label}.opName`),
-    rel: optionalString(source.rel, `${label}.rel`),
+    kind: str(s.kind, `${label}.kind`), y: num(s.y, `${label}.y`), h: num(s.h, `${label}.h`),
+    text: optStr(s.text, `${label}.text`), color: color(s.color, `${label}.color`),
+    titleFont: bool(s.titleFont, `${label}.titleFont`), x: num(s.x, `${label}.x`),
+    clipRight: optNum(s.clipRight, `${label}.clipRight`),
+    cells: list(s.cells, `${label}.cells`).map((entry, i) => {
+      const w = `${label}.cells[${i}]`, c = record(entry, w)
+      return { id: str(c.id, `${w}.id`), text: str(c.text, `${w}.text`), left: num(c.left, `${w}.left`),
+        right: num(c.right, `${w}.right`), center: bool(c.center, `${w}.center`),
+        color: color(c.color, `${w}.color`), tip: optStr(c.tip, `${w}.tip`) }
+    }),
+    bars: list(s.bars, `${label}.bars`).map((entry, i) => {
+      const w = `${label}.bars[${i}]`, b = record(entry, w)
+      return { id: str(b.id, `${w}.id`), left: num(b.left, `${w}.left`), right: num(b.right, `${w}.right`),
+        fraction: num(b.fraction, `${w}.fraction`), color: color(b.color, `${w}.color`) }
+    }),
+    stripe: bool(s.stripe, `${label}.stripe`),
+    swatch: s.swatch === null || s.swatch === undefined ? null : color(s.swatch, `${label}.swatch`),
+    clickable: bool(s.clickable, `${label}.clickable`), module: bool(s.module, `${label}.module`),
+    opName: optStr(s.opName, `${label}.opName`), rel: optStr(s.rel, `${label}.rel`),
   }
 }
 
-/** Validate the class card paint plan of a `card` answer. */
 export function validateCardModel(value: unknown, label = 'card'): CardModel {
-  try {
-    const source = record(value, label)
-    return {
-      id: str(source.id, `${label}.id`),
-      title: str(source.title, `${label}.title`),
-      contentHeight: num(source.contentHeight, `${label}.contentHeight`),
-      viewHeight: num(source.viewHeight, `${label}.viewHeight`),
-      scroll: num(source.scroll, `${label}.scroll`),
-      maxScroll: num(source.maxScroll, `${label}.maxScroll`),
-      items: list(source.items, `${label}.items`).map((item, index) => cardItem(item, `${label}.items[${index}]`)),
-    }
-  } catch (error) {
-    if (error instanceof Invalid) throw new Error(error.message)
-    throw error
+  const s = record(value, label)
+  return {
+    id: str(s.id, `${label}.id`), title: str(s.title, `${label}.title`),
+    contentHeight: num(s.contentHeight, `${label}.contentHeight`), viewHeight: num(s.viewHeight, `${label}.viewHeight`),
+    scroll: num(s.scroll, `${label}.scroll`), maxScroll: num(s.maxScroll, `${label}.maxScroll`),
+    items: list(s.items, `${label}.items`).map((item, i) => cardItem(item, `${label}.items[${i}]`)),
   }
 }
 
 const TOKEN_KINDS = new Set(['keyword', 'string', 'comment', 'ink'])
 
-/**
- * Validate the opened source of an `open-source` answer, within
- * `SOURCE_LIMITS`: rows are numbered 1..n contiguously, `line` is null or an
- * existing row and only that row is marked, and each row's token runs join to
- * exactly its `display` text.
- */
 export function validateSourceModel(value: unknown, label = 'source'): SourceModel {
-  try {
-    const source = record(value, label)
-    const line = optionalNumber(source.line, `${label}.line`)
-    const items = boundedList(source.rows, `${label}.rows`, SOURCE_LIMITS.maxRows)
-    if (line !== null && (!Number.isInteger(line) || line < 1 || line > items.length)) {
-      at(`${label}.line`, `must be null or a row number from 1 to ${items.length}`)
-    }
-    let runs = 0
-    const rows = items.map((row, index): SourceRow => {
-      const where = `${label}.rows[${index}]`
-      const item = record(row, where)
-      const number = num(item.number, `${where}.number`)
-      if (number !== index + 1) at(`${where}.number`, `must be ${index + 1}`)
-      const display = bounded(item.display, `${where}.display`, SOURCE_LIMITS.maxDisplayBytes)
-      const marked = bool(item.marked, `${where}.marked`)
-      if (marked !== (number === line)) at(`${where}.marked`, 'must mark exactly the declaration line')
-      const tokenItems = boundedList(item.tokens, `${where}.tokens`, SOURCE_LIMITS.maxRunsPerRow)
-      runs += tokenItems.length
-      if (runs > SOURCE_LIMITS.maxRuns) at(`${label}.rows`, `exceed ${SOURCE_LIMITS.maxRuns} token runs`)
-      const tokens = tokenItems.map((token, tokenIndex) => {
-        const run = record(token, `${where}.tokens[${tokenIndex}]`)
-        const kind = str(run.kind, `${where}.tokens[${tokenIndex}].kind`)
-        if (!TOKEN_KINDS.has(kind)) at(`${where}.tokens[${tokenIndex}].kind`, `unknown token kind ${JSON.stringify(kind)}`)
-        return { text: str(run.text, `${where}.tokens[${tokenIndex}].text`), kind }
-      })
-      if (tokens.map(run => run.text).join('') !== display) at(`${where}.tokens`, 'must join to the display text')
-      return {
-        number,
-        text: bounded(item.text, `${where}.text`, SOURCE_LIMITS.maxLineBytes),
-        display,
-        marked,
-        tokens,
-      }
+  const source = record(value, label)
+  const line = optNum(source.line, `${label}.line`)
+  const items = boundedList(source.rows, `${label}.rows`, SOURCE_LIMITS.maxRows)
+  if (line !== null && (!Number.isInteger(line) || line < 1 || line > items.length)) {
+    at(`${label}.line`, `must be null or a row number from 1 to ${items.length}`)
+  }
+  let runs = 0
+  const rows = items.map((row, index): SourceRow => {
+    const where = `${label}.rows[${index}]`, item = record(row, where)
+    const number = num(item.number, `${where}.number`)
+    if (number !== index + 1) at(`${where}.number`, `must be ${index + 1}`)
+    const display = boundedStr(item.display, `${where}.display`, SOURCE_LIMITS.maxDisplayBytes)
+    const marked = bool(item.marked, `${where}.marked`)
+    if (marked !== (number === line)) at(`${where}.marked`, 'must mark exactly the declaration line')
+    const tokenItems = boundedList(item.tokens, `${where}.tokens`, SOURCE_LIMITS.maxRunsPerRow)
+    runs += tokenItems.length
+    if (runs > SOURCE_LIMITS.maxRuns) at(`${label}.rows`, `exceed ${SOURCE_LIMITS.maxRuns} token runs`)
+    const tokens = tokenItems.map((token, ti) => {
+      const tw = `${where}.tokens[${ti}]`, run = record(token, tw)
+      const kind = str(run.kind, `${tw}.kind`)
+      if (!TOKEN_KINDS.has(kind)) at(`${tw}.kind`, `unknown token kind ${JSON.stringify(kind)}`)
+      return { text: str(run.text, `${tw}.text`), kind }
     })
-    return {
-      file: bounded(source.file, `${label}.file`, SOURCE_LIMITS.maxPathBytes),
-      title: bounded(source.title, `${label}.title`, SOURCE_LIMITS.maxPathBytes),
-      line,
-      lang: bounded(source.lang, `${label}.lang`, SOURCE_LIMITS.maxLangBytes),
-      rows,
-    }
-  } catch (error) {
-    if (error instanceof Invalid) throw new Error(error.message)
-    throw error
+    if (tokens.map(run => run.text).join('') !== display) at(`${where}.tokens`, 'must join to the display text')
+    return { number, text: boundedStr(item.text, `${where}.text`, SOURCE_LIMITS.maxLineBytes), display, marked, tokens }
+  })
+  return {
+    file: boundedStr(source.file, `${label}.file`, SOURCE_LIMITS.maxPathBytes),
+    title: boundedStr(source.title, `${label}.title`, SOURCE_LIMITS.maxPathBytes),
+    line, lang: boundedStr(source.lang, `${label}.lang`, SOURCE_LIMITS.maxLangBytes), rows,
   }
 }
