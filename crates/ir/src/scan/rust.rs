@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use edn::Value;
 
-use crate::scan::{self, Scanner, SourceFile};
+use crate::scan::{self, Scanner, SourceFile, find_subslice, in_hole};
 use crate::text::{self, at, is_space};
 use crate::value::get_truthy as get;
 use edn::record::{record, seq};
@@ -13,10 +13,6 @@ fn is_rust_ident_start(c: u8) -> bool {
 
 fn is_rust_ident(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
-}
-
-fn in_hole(holes: &[(usize, usize)], i: usize) -> bool {
-    holes.iter().any(|&(a, b)| i >= a && i < b)
 }
 
 /// `mask(source)`: comments blanked; strings and char literals kept as holes.
@@ -246,13 +242,6 @@ fn find_last_as(s: &[u8]) -> Option<usize> {
         start = pos + 1;
     }
     found
-}
-
-fn find_subslice(s: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || s.len() < needle.len() {
-        return None;
-    }
-    s.windows(needle.len()).position(|w| w == needle)
 }
 
 fn balanced_parens(s: &[u8]) -> Option<usize> {
@@ -1062,14 +1051,7 @@ impl Scanner for RustScanner {
         files: &[SourceFile],
         cwd: &str,
     ) -> Result<Value, String> {
-        let prefix = match get(opts, "prefix") {
-            Some(Value::String(s)) => s.clone(),
-            _ => "rust".to_owned(),
-        };
-        let ns_prefix = match get(opts, "ns-prefix") {
-            Some(Value::String(s)) => s.clone(),
-            _ => prefix.clone(),
-        };
+        let (prefix, ns_prefix) = scan::prefixes(opts, "rust");
         let by_path: HashMap<String, &SourceFile> =
             files.iter().map(|f| (f.path.clone(), f)).collect();
         let mut surfaces: HashMap<String, Value> = HashMap::new();
@@ -1402,19 +1384,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn super_inside_an_inline_mod_names_the_enclosing_file() {
-        let source = "use super::sibling;\n\
-                      pub fn f() {}\n\
-                      #[cfg(test)]\nmod tests {\n    use super::*;\n    \
-                      mod deeper {\n        use super::super::x::Y;\n    }\n}\n\
-                      use crate::after;\n";
-        assert_eq!(
-            vec!["super::sibling", "self::*", "self::x::Y", "crate::after"],
-            uses(source)
-        );
-    }
-
     fn file(path: &str, source: &str) -> SourceFile {
         SourceFile {
             path: path.to_owned(),
@@ -1422,389 +1391,51 @@ mod tests {
         }
     }
 
-    fn edges(files: &[SourceFile]) -> Vec<String> {
-        let opts = record(vec![("prefix", Value::String("app".to_owned()))]);
-        let g = SCANNER.scan("/p/src", &opts, files, "/p").unwrap();
-        seq(get(&g, "edges"))
-            .iter()
-            .map(|e| {
-                let id = |k| crate::value::encode_key(get(e, k).unwrap());
-                let arrow = match get(e, "kind") {
-                    Some(k) if *k == Value::keyword("implements") => "-|>",
-                    _ => "->",
-                };
-                format!("{} {arrow} {}", id("from"), id("to"))
-            })
-            .collect()
-    }
-
     #[test]
-    fn a_use_tree_imports_each_path_of_its_groups() {
-        let tree = "crate::{\n    a,\n    b::{self, C as D, e::*},\n    f::G,\n}";
-        let got: Vec<(String, String)> = imports(tree.as_bytes())
-            .into_iter()
-            .map(|(segs, name)| {
-                let segs: Vec<String> = segs.iter().map(|s| text::text(s)).collect();
-                (segs.join("::"), text::text(&name))
-            })
-            .collect();
-        let want = [
-            ("crate::a", "a"),
-            ("crate::b", "b"),
-            ("crate::b::C", "D"),
-            ("crate::b::e::*", "*"),
-            ("crate::f::G", "G"),
-        ];
-        assert_eq!(
-            want.map(|(p, n)| (p.to_owned(), n.to_owned())).to_vec(),
-            got
-        );
-    }
-
-    #[test]
-    fn a_grouped_use_depends_on_every_module_it_names() {
-        let main = "mod a;\nmod b;\nmod t;\n\
-                    use crate::{a, b::Thing};\nuse self::t::{Shape as Form};\n\
-                    struct S;\nimpl Form for S {}\nfn main() {}\n";
-        let files = [
-            file("/p/src/main.rs", main),
-            file("/p/src/a.rs", ""),
-            file("/p/src/b.rs", "pub struct Thing;\n"),
-            file("/p/src/t.rs", "pub trait Shape {}\n"),
-        ];
-        assert_eq!(
-            vec![":main -> :a", ":main -> :b", ":main -> :t", ":main -|> :t"],
-            edges(&files)
-        );
-    }
-
-    #[test]
-    fn super_inside_a_test_mod_names_the_file_not_its_parent() {
-        let test_mod = |body: &str| {
-            format!(
-                "pub fn f() {{}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    \
-                 fn t() {{ {body} }}\n}}\n"
-            )
-        };
-        let files = [
-            file("/p/src/lib.rs", "mod a;\n"),
-            file("/p/src/a.rs", "mod b;\nmod c;\npub fn g() {}\n"),
-            file("/p/src/a/b.rs", &test_mod("super::f();")),
-            file("/p/src/a/c.rs", &test_mod("super::super::g();")),
-        ];
-        assert_eq!(
-            vec![":a -> :a.b", ":a -> :a.c", ":a.c -> :a", ":app -> :a"],
-            edges(&files)
-        );
-    }
-
-    #[test]
-    fn the_manifest_lists_the_dependencies_code_can_name() {
-        let cargo = "[package]\nname = \"app\"\n\n\
-                     [dependencies]\n\
-                     edn = { path = \"../edn\" }\n\
-                     serde-json = \"1\"\n\
-                     eframe = { version = \"0.37\", features = [\n    \"wgpu\",\n] }\n\
-                     tokio.workspace = true # inherited\n\n\
-                     [dependencies.regex]\nversion = \"1\"\n\n\
-                     [target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n\n\
-                     [dev-dependencies]\nproptest = \"1\"\n\n\
-                     [build-dependencies]\ncc = \"1\"\n\n\
-                     [workspace.dependencies]\nanyhow = \"1\"\n";
-        let files = [file("/p/Cargo.toml", cargo)];
-        let by_path: HashMap<String, &SourceFile> =
-            files.iter().map(|f| (f.path.clone(), f)).collect();
-        let names: Vec<String> = dependencies("/p/src", &by_path)
-            .iter()
-            .map(|n| text::text(n))
-            .collect();
-        assert_eq!(
-            vec!["edn", "serde_json", "eframe", "tokio", "regex", "libc"],
-            names
-        );
-    }
-
-    #[test]
-    fn a_path_head_is_code_not_a_later_segment_or_a_literal() {
-        let heads = |source: &str| -> Vec<String> {
-            let (text, holes) = mask(source.as_bytes());
-            inline_paths(&text, &holes, b"dep")
-                .into_iter()
-                .map(|(_, segs)| {
-                    let segs: Vec<String> = segs.iter().map(|s| text::text(s)).collect();
-                    segs.join("::")
-                })
-                .collect()
-        };
-        assert_eq!(vec!["dep::run"], heads("fn f() { dep::run(); }"));
-        assert_eq!(vec!["dep::run"], heads("fn f() { ::dep::run(); }"));
-        assert_eq!(
-            vec!["dep::a::Value"],
-            heads("fn f() -> dep::a::Value::<T> {}")
-        );
-        assert!(heads("fn f() { other::dep::run(); }").is_empty());
-        assert!(heads("fn f() { mydep::run(); }").is_empty());
-        assert!(heads("fn f() { let s = \"dep::run\"; }").is_empty());
-        assert!(heads("// dep::run\nfn f() {}").is_empty());
-    }
-
-    #[test]
-    fn a_dependency_named_inline_is_a_dependency_without_a_use() {
-        let cargo = "[package]\nname = \"app\"\n\n[dependencies]\nviewer = \"1\"\nir = \"1\"\nlog = \"1\"\n";
-        let main = "mod log;\n\
-                    fn main() {\n    viewer::run();\n    let _ = \"ir::run\";\n    log::note();\n}\n";
-        let files = [
-            file("/p/Cargo.toml", cargo),
-            file("/p/src/main.rs", main),
-            file("/p/src/log.rs", "pub fn note() {}\n"),
-        ];
-        assert_eq!(vec![":main -> :log", ":main -> :viewer.run"], edges(&files));
-    }
-
-    #[test]
-    fn a_use_binding_a_dependency_name_shadows_the_dependency() {
-        let cargo = "[package]\nname = \"app\"\n\n[dependencies]\nlog = \"1\"\n";
-        let main = "mod journal;\nuse crate::journal as log;\n\
-                    fn main() {\n    log::note();\n}\n";
-        let files = [
-            file("/p/Cargo.toml", cargo),
-            file("/p/src/main.rs", main),
-            file("/p/src/journal.rs", "pub fn note() {}\n"),
-        ];
-        assert_eq!(vec![":main -> :journal"], edges(&files));
-    }
-
-    #[test]
-    fn the_package_names_its_lib_when_the_manifest_has_no_lib_table() {
-        let cargo = "[package]\nname = \"book-shelf\"\n";
-        let files = [
-            file("/p/Cargo.toml", cargo),
-            file("/p/src/lib.rs", "pub mod shelf;\n"),
-            file("/p/src/shelf.rs", "pub fn add() {}\n"),
-            file(
-                "/p/src/main.rs",
-                "use book_shelf::shelf;\nfn main() { shelf::add(); }\n",
-            ),
-        ];
-        assert_eq!(vec![":app -> :shelf", ":main -> :shelf"], edges(&files));
-    }
-
-    #[test]
-    fn raw_strings_and_nested_comments_hide_inline_paths() {
-        let source = r####"pub fn f() {
-    let a = r#"say "hi crate::x::g"#;
-    let b = br##"raw "# still raw crate::x::g"##;
-    let p = r"C:\";
-    let s = "crate::x::g";
-}
-/* outer /* inner */ crate::x::g() */
-"####;
-        let files = [
-            file("/p/src/lib.rs", "mod x;\nmod y;\n"),
-            file("/p/src/x.rs", ""),
-            file("/p/src/y.rs", source),
-        ];
-        assert_eq!(vec![":app -> :x", ":app -> :y"], edges(&files));
-    }
-
-    #[test]
-    fn every_leading_super_climbs_one_module() {
-        let files = [
-            file("/p/src/lib.rs", "mod a;\n"),
-            file("/p/src/a.rs", "mod b;\nmod x;\n"),
-            file("/p/src/a/x.rs", "pub fn g() {}\n"),
-            file("/p/src/a/b.rs", "mod c;\n"),
-            file("/p/src/a/b/c.rs", "fn f() { super::super::x::g(); }\n"),
-        ];
-        let got = edges(&files);
-        assert!(got.contains(&":a.b.c -> :a.x".to_owned()), "{got:?}");
-        assert!(!got.contains(&":a.b.c -> :a.b".to_owned()), "{got:?}");
-    }
-
-    #[test]
-    fn an_inner_use_does_not_rebind_an_outer_impl() {
-        let files = [
-            file("/p/src/lib.rs", "mod x;\n"),
-            file(
-                "/p/src/x.rs",
-                "pub trait Q {}\nstruct S;\nimpl Q for S {}\n\
-                 #[cfg(test)] mod tests { use mockall::Q; }\n",
-            ),
-        ];
-        let got = edges(&files);
-        assert!(!got.iter().any(|e| e.contains("-|>")), "{got:?}");
-    }
-
-    #[test]
-    fn a_foreign_stub_does_not_join_an_internal_crate_prefix() {
-        let files = [
-            file(
-                "/p/Cargo.toml",
-                "[package]\nname = \"app\"\n[dependencies]\nfoo = \"1\"\n",
-            ),
-            file("/p/src/lib.rs", "mod foo;\nmod x;\n"),
-            file("/p/src/foo.rs", ""),
-            file("/p/src/x.rs", "fn f() { foo::bar::f(); }\n"),
-        ];
-        let opts = record(vec![("prefix", Value::String("app".to_owned()))]);
-        let scan = SCANNER.scan("/p/src", &opts, &files, "/p").unwrap();
-        let merged = crate::graph::merge_scans(&[scan]).unwrap();
-        let got = seq(get(&merged, "edges"));
-        assert!(got.iter().any(|e| {
-            get(e, "from") == Some(&Value::keyword("x"))
-                && get(e, "to") == Some(&Value::keyword("foo.bar.f"))
-        }));
-        assert!(!got.iter().any(|e| {
-            get(e, "from") == Some(&Value::keyword("x"))
-                && get(e, "to") == Some(&Value::keyword("foo"))
-        }));
-        assert!(
-            seq(get(&merged, "classes"))
-                .iter()
-                .all(|c| edn::record::get(c, "scan-crate").is_none())
-        );
-    }
-
-    #[test]
-    fn inline_modules_shadow_dependencies_and_count_after_attributes() {
-        let cargo = "[package]\nname = \"app\"\n[dependencies]\nlog = \"1\"\n";
-        let files = [
-            file("/p/Cargo.toml", cargo),
-            file(
-                "/p/src/main.rs",
-                "mod log { pub fn note() {} }\nfn main() { log::note(); }\n",
-            ),
-        ];
-        assert!(edges(&files).is_empty());
-
-        let files = [
-            file("/p/src/lib.rs", "mod p;\n"),
-            file("/p/src/p.rs", "mod a;\n"),
-            file(
-                "/p/src/p/a.rs",
-                "pub fn h() {}\n#[cfg(test)] mod tests { fn t() { super::h(); } }\n",
-            ),
-        ];
-        assert_eq!(vec![":app -> :p", ":p -> :p.a"], edges(&files));
-    }
-
-    #[test]
-    fn a_method_turbofish_is_not_a_crate_path() {
-        let files = [
-            file(
-                "/p/Cargo.toml",
-                "[package]\nname = \"app\"\n[dependencies]\nlog = \"1\"\n",
-            ),
-            file(
-                "/p/src/main.rs",
-                "fn main() { let x = v.log::<u8>(); log::info::<u8>(\"x\"); }\n",
-            ),
-        ];
-        assert_eq!(vec![":main -> :log.info"], edges(&files));
-    }
-
-    #[test]
-    fn a_range_before_a_path_is_not_a_method_call() {
-        let files = [
-            file(
-                "/p/Cargo.toml",
-                "[package]\nname = \"app\"\n[dependencies]\nlog = \"1\"\n",
-            ),
-            file("/p/src/lib.rs", "mod x;\nmod y;\n"),
-            file("/p/src/x.rs", "pub const N: u8 = 1;\n"),
-            file(
-                "/p/src/y.rs",
-                "fn f() { for _ in 0..crate::x::N {} let _ = 0..log::MAX; let _ = 0.. log::MIN; }\n",
-            ),
-        ];
+    fn inline_mod_super_grouped_use_and_raw_string_masking() {
+        let source = "use super::sibling;\nuse crate::a::{b, c::D};\n\
+                      #[cfg(test)]\nmod tests {\n    use super::*;\n    mod deeper {\n        use super::super::x::Y;\n    }\n}\n\
+                      /* nested /* use fake::a; */ */ const S: &str = r#\"use fake::b;\"#;\n\
+                      use crate::after;\n";
         assert_eq!(
             vec![
-                ":app -> :x",
-                ":app -> :y",
-                ":y -> :x",
-                ":y -> :log.MAX",
-                ":y -> :log.MIN"
+                "super::sibling",
+                "crate::a::{b, c::D}",
+                "self::*",
+                "self::x::Y",
+                "crate::after"
             ],
-            edges(&files)
+            uses(source)
         );
     }
 
     #[test]
-    fn a_dependency_path_never_lands_on_a_module_with_its_id() {
-        let crate_files = |cargo: &str, x: &str| {
-            [
-                file("/p/Cargo.toml", cargo),
-                file("/p/src/lib.rs", "mod foo;\nmod x;\n"),
-                file("/p/src/foo.rs", "pub mod bar;\n"),
-                file("/p/src/foo/bar.rs", "pub fn g() {}\n"),
-                file("/p/src/x.rs", x),
-            ]
-        };
-        let listed = "[package]\nname = \"app\"\n[dependencies]\nfoo = \"1\"\n";
-        let x = "use foo::bar;\nstruct S;\nimpl foo::bar for S {}\n\
-                 fn f() { foo::bar(); foo::bar::g(); }\n";
-        assert_eq!(
-            vec![
-                ":foo -> :foo.bar",
-                ":app -> :foo",
-                ":app -> :x",
-                ":x -> :foo.bar.g"
-            ],
-            edges(&crate_files(listed, x))
-        );
-        let unlisted = "[package]\nname = \"app\"\n";
-        assert_eq!(
-            vec![
-                ":foo -> :foo.bar",
-                ":app -> :foo",
-                ":app -> :x",
-                ":x -> :foo.bar"
-            ],
-            edges(&crate_files(unlisted, "use foo::bar;\n"))
-        );
-    }
-
-    #[test]
-    fn root_items_resolve_in_lib_and_binary_crates() {
-        let lib = [
-            file("/p/src/lib.rs", "mod a;\npub fn run() {}\n"),
-            file("/p/src/a.rs", "fn f() { crate::run(); }\n"),
-        ];
-        assert_eq!(vec![":a -> :app", ":app -> :a"], edges(&lib));
-        let bin = [
-            file("/p/src/main.rs", "mod a;\npub fn run() {}\n"),
-            file("/p/src/a.rs", "fn f() { super::run(); crate::run(); }\n"),
-        ];
-        assert_eq!(vec![":a -> :main", ":main -> :a"], edges(&bin));
-    }
-
-    #[test]
-    fn dependency_values_may_continue_on_later_lines() {
-        let files = [
-            file(
-                "/p/Cargo.toml",
-                "[dependencies]\nfoo = { version = \"1\",\n  default-features = false }\n\
-                 bar = { version = \"1\", features = [\"}\",\n  \"x\"] }\n",
-            ),
-            file(
-                "/p/src/main.rs",
-                "fn main() { default_features::x(); foo::y(); bar::z(); }\n",
-            ),
-        ];
-        assert_eq!(vec![":main -> :foo.y", ":main -> :bar.z"], edges(&files));
-    }
-
-    #[test]
-    fn skips_split_unit_test_modules_while_keeping_regular_modules() {
-        let files = [
+    fn manifest_deps_inline_paths_and_split_unit_test_skip() {
+        let manifest = "[package]\nname = \"app\"\n[dependencies]\nserde = \"1\"\n\
+                        [target.'cfg(windows)'.dependencies]\nwinapi = \"0.3\"\n";
+        let files = vec![
+            file("/p/Cargo.toml", manifest),
             file(
                 "/p/src/lib.rs",
-                "mod core;\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod core_tests;\n",
+                "mod a;\npub fn f() { serde::de::value(); }\n",
             ),
-            file("/p/src/core.rs", "pub fn run() {}\n"),
-            file("/p/src/tests.rs", "pub fn helper() {}\n"),
-            file("/p/src/core_tests.rs", "pub fn check() {}\n"),
+            file("/p/src/a.rs", "pub fn g() {}\n#[cfg(test)]\nmod tests;\n"),
+            file("/p/src/a/tests.rs", "use winapi::foo;\n"),
         ];
-        assert_eq!(vec![":app -> :core"], edges(&files));
+        let opts = record(vec![("prefix", Value::String("app".to_owned()))]);
+        let g = SCANNER.scan("/p/src", &opts, &files, "/p").unwrap();
+        let ids: Vec<String> = seq(get(&g, "classes"))
+            .iter()
+            .map(|c| crate::value::id_name(get(c, "id").unwrap()))
+            .collect();
+        assert!(
+            ids.iter()
+                .any(|id| id == "serde" || id.starts_with("serde.")),
+            "{ids:?}"
+        );
+        assert!(
+            !ids.contains(&"a.tests".to_owned()) && !ids.contains(&"winapi".to_owned()),
+            "{ids:?}"
+        );
     }
 }

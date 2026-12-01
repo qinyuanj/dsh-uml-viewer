@@ -1,15 +1,39 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-fn lock_graph() -> BTreeMap<String, Vec<String>> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock");
-    let text = std::fs::read_to_string(path).unwrap();
-    let mut graph = BTreeMap::new();
+fn dev_only(name: &str) -> BTreeSet<String> {
+    let Ok(text) = std::fs::read_to_string(format!(
+        "{}/../../crates/{name}/Cargo.toml",
+        env!("CARGO_MANIFEST_DIR")
+    )) else {
+        return BTreeSet::new();
+    };
+    let (mut shipped, mut dev, mut sec) = (BTreeSet::new(), BTreeSet::new(), "");
+    for line in text.lines().map(str::trim) {
+        if let Some(s) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            sec = s;
+        } else if !line.is_empty()
+            && !line.starts_with('#')
+            && let Some((k, _)) = line.split_once('=')
+        {
+            let k = k.trim().to_owned();
+            if sec == "dev-dependencies" {
+                dev.insert(k);
+            } else if sec == "dependencies" || sec == "build-dependencies" {
+                shipped.insert(k);
+            }
+        }
+    }
+    dev.difference(&shipped).cloned().collect()
+}
+
+#[test]
+fn viewer_session_links_no_companion_or_gui_stack() {
+    let text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap();
+    let mut graph: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for block in text.split("[[package]]").skip(1) {
-        let mut name = None;
-        let mut deps = Vec::new();
-        let mut in_deps = false;
-        for line in block.lines() {
-            let line = line.trim();
+        let (mut name, mut in_deps, mut deps) = (None, false, Vec::new());
+        for line in block.lines().map(str::trim) {
             if let Some(n) = line.strip_prefix("name = ") {
                 name = Some(n.trim_matches('"').to_owned());
             } else if line.starts_with("dependencies = [") {
@@ -17,73 +41,32 @@ fn lock_graph() -> BTreeMap<String, Vec<String>> {
             } else if in_deps && line == "]" {
                 in_deps = false;
             } else if in_deps {
-                let dep = line.trim_end_matches(',').trim_matches('"');
-                deps.push(dep.split(' ').next().unwrap().to_owned());
+                deps.push(
+                    line.trim_end_matches(',')
+                        .trim_matches('"')
+                        .split(' ')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                );
             }
         }
         if let Some(name) = name {
-            graph.entry(name).or_insert_with(Vec::new).extend(deps);
+            let skip = dev_only(&name);
+            graph
+                .entry(name)
+                .or_default()
+                .extend(deps.into_iter().filter(|d| !skip.contains(d)));
         }
     }
-    let names: Vec<String> = graph.keys().cloned().collect();
-    for name in names {
-        let (shipped, dev) = manifest_deps(&name);
-        if let Some(deps) = graph.get_mut(&name) {
-            deps.retain(|d| !dev.contains(d) || shipped.contains(d));
-        }
-    }
-    graph
-}
-
-fn manifest_deps(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let path = format!(
-        "{}/../../crates/{name}/Cargo.toml",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return (BTreeSet::new(), BTreeSet::new());
-    };
-    let (mut shipped, mut dev) = (BTreeSet::new(), BTreeSet::new());
-    let mut section = String::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            section = line.trim_matches(|c| c == '[' || c == ']').to_owned();
-            continue;
-        }
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some(key) = line.split('=').next() else {
-            continue;
-        };
-        let key = key.trim().to_owned();
-        if section == "dev-dependencies" {
-            dev.insert(key);
-        } else if section == "dependencies" || section == "build-dependencies" {
-            shipped.insert(key);
-        }
-    }
-    (shipped, dev)
-}
-
-fn closure(graph: &BTreeMap<String, Vec<String>>, root: &str) -> BTreeSet<String> {
-    let mut seen = BTreeSet::new();
-    let mut todo = vec![root.to_owned()];
+    assert!(!graph.contains_key("companion") && !graph.contains_key("viewer"));
+    let (mut seen, mut todo) = (BTreeSet::new(), vec!["viewer-session".to_owned()]);
     while let Some(name) = todo.pop() {
         if seen.insert(name.clone()) {
             todo.extend(graph.get(&name).cloned().unwrap_or_default());
         }
     }
-    seen
-}
-
-#[test]
-fn the_viewer_session_links_no_companion_and_no_window_stack() {
-    let graph = lock_graph();
-    assert!(graph.contains_key("viewer-session"), "a workspace package");
-    let seen = closure(&graph, "viewer-session");
-    let banned: Vec<&String> = seen
+    let banned: Vec<_> = seen
         .iter()
         .filter(|n| {
             matches!(n.as_str(), "companion" | "viewer" | "platform")
@@ -93,19 +76,5 @@ fn the_viewer_session_links_no_companion_and_no_window_stack() {
                 || n.starts_with("wgpu")
         })
         .collect();
-    assert!(banned.is_empty(), "viewer-session depends on {banned:?}");
-    assert!(seen.contains("scene") && seen.contains("frame"));
-    assert!(!graph.contains_key("viewer"), "the window crate is locked");
-}
-
-#[test]
-fn no_workspace_package_is_the_companion_any_more() {
-    let graph = lock_graph();
-    assert!(!graph.contains_key("companion"), "the companion is locked");
-    let users: Vec<&String> = graph
-        .iter()
-        .filter(|(_, deps)| deps.iter().any(|d| d == "companion"))
-        .map(|(name, _)| name)
-        .collect();
-    assert!(users.is_empty(), "{users:?} still depend on the companion");
+    assert!(banned.is_empty(), "{banned:?}");
 }

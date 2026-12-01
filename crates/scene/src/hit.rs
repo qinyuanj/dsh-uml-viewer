@@ -34,24 +34,6 @@ pub fn class_by_id<'a>(scene: &'a Value, id: &Value) -> Option<&'a Value> {
         .map(|v| v as _)
 }
 
-pub fn package_by_id<'a>(scene: &'a Value, id: &Value) -> Option<&'a Value> {
-    seq(edn::record::get(scene, "packages"))
-        .iter()
-        .find(|&c| edn::record::get(c, "id") == Some(id))
-        .map(|v| v as _)
-}
-
-#[cfg(test)]
-pub(crate) fn connected_edges(scene: &Value, id: &Value) -> Vec<Value> {
-    seq(edn::record::get(scene, "edges"))
-        .iter()
-        .filter(|e| {
-            edn::record::get(e, "from") == Some(id) || edn::record::get(e, "to") == Some(id)
-        })
-        .cloned()
-        .collect()
-}
-
 /// Collapsed dependency triangles above/below each class box.
 pub fn dep_indicators(scene: &Value) -> Value {
     let mut out: Vec<Value> = Vec::new();
@@ -271,6 +253,3 @@ pub fn at(scene: &Value, x: f64, y: f64) -> Option<Value> {
     }
     None
 }
-
-#[cfg(test)]
-mod tests;

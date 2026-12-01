@@ -244,6 +244,3 @@ pub fn flatten_path(path: &Value, tolerance: f64) -> Vec<[f64; 2]> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,27 +1,18 @@
-//! Pure application transitions (port of `love/uml/application/events.lua`):
-//! navigation, camera, selection, search location and proposal CRUD.
+//! Pure application transitions: navigation, camera fit, selection, breadcrumbs and locate.
 
-use crate::document::{self, Boundary, Drag, ViewState};
+use crate::document::{self, ViewState};
 use crate::geom;
 use crate::hierarchy as H;
 use crate::hit;
 use edn::Value;
 use edn::record::{drop_keys, flag, get, local_name, name, num, seq};
 
-/// Canvas geometry for camera math: window size, usable view width and the
-/// optional pointer/control/shift modifiers.
+/// Canvas geometry for camera math: window size and optional usable view width.
 #[derive(Debug, Clone, Default)]
 pub struct Dims {
     pub window_w: f64,
     pub window_h: f64,
     pub view_w: Option<f64>,
-    pub pointer: Option<(f64, f64)>,
-    pub control: bool,
-    pub shift: bool,
-    pub horizontal: bool,
-    pub key_code: Option<i64>,
-    pub raw_key: Option<String>,
-    pub count: Option<f64>,
 }
 
 impl Dims {
@@ -42,18 +33,20 @@ impl Dims {
     }
 }
 
-pub(crate) const ZOOM_MIN: f64 = 0.1;
-pub(crate) const ZOOM_MAX: f64 = 10.0;
-pub const ZOOM_STEP: f64 = 1.1;
-pub(crate) const DRAG_THRESHOLD: f64 = 3.0;
+const ZOOM_MIN: f64 = 0.1;
+const ZOOM_MAX: f64 = 10.0;
 
 fn clamp_zoom(z: f64) -> f64 {
     z.clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
+fn zoom_of(s: &ViewState) -> f64 {
+    if s.zoom == 0.0 { 1.0 } else { s.zoom }
+}
+
 fn rebuild(mut s: ViewState) -> ViewState {
     if let Some(doc) = s.document.clone()
-        && edn::record::flag(&doc, "hierarchical")
+        && flag(&doc, "hierarchical")
     {
         s.scene = document::compile_view(&doc, &s.snapshots, &s.focus.clone(), &s.extra.clone());
         s = document::drop_missing_detail(s);
@@ -99,119 +92,6 @@ pub fn show_proposal(s: &ViewState, id: Option<&Value>) -> ViewState {
     navigate(n)
 }
 
-fn with_proposals(doc: &Value, proposals: Value) -> Value {
-    let mut out = doc.clone();
-    out.assoc(Value::keyword("proposals"), proposals);
-    out
-}
-
-fn persist(s: ViewState, doc: Value, boundary: Option<&dyn Boundary>) -> ViewState {
-    let doc = match boundary {
-        Some(b) => document::write_proposals(s.path.as_deref(), &doc, b),
-        None => doc,
-    };
-    let mut n = s;
-    n.document = Some(doc);
-    rebuild(n)
-}
-
-/// Create a proposal with id `p-<now>[-n]` and the caller's `name`. The
-/// front end reads the clock and formats the default local-time name.
-pub fn add_proposal(
-    s: &ViewState,
-    now: i64,
-    name: &str,
-    boundary: Option<&dyn Boundary>,
-) -> ViewState {
-    let Some(doc) = s.document.clone() else {
-        return s.clone();
-    };
-    let base = format!("p-{now}");
-    let mut id = Value::keyword(&base);
-    let mut n = 0;
-    while crate::policy::proposal_by_id(&doc, Some(&id)).is_some() {
-        n += 1;
-        id = Value::keyword(&format!("{base}-{n}"));
-    }
-    let mut proposals: Vec<Value> = H::named_proposals(&doc);
-    proposals.push(Value::Map(vec![
-        (Value::keyword("id"), id.clone()),
-        (Value::keyword("name"), Value::String(name.to_owned())),
-        (Value::keyword("layers"), Value::Vector(vec![])),
-        (
-            Value::keyword("notice"),
-            Value::String(crate::policy::PROPOSAL_NOTICE.into()),
-        ),
-    ]));
-    let mut state = s.clone();
-    state.focus = vec![];
-    state.extra.assoc(Value::keyword("proposal-id"), id);
-    state
-        .extra
-        .assoc(Value::keyword("proposal"), Value::Bool(true));
-    persist(
-        state,
-        with_proposals(&doc, Value::Vector(proposals)),
-        boundary,
-    )
-}
-
-/// Rename a proposal; blank names are ignored.
-pub fn rename_proposal(
-    s: &ViewState,
-    id: Option<&Value>,
-    new_name: &str,
-    boundary: Option<&dyn Boundary>,
-) -> ViewState {
-    let (Some(id), Some(doc)) = (id, s.document.as_ref()) else {
-        return s.clone();
-    };
-    if new_name.trim().is_empty() {
-        return s.clone();
-    }
-    let proposals: Vec<Value> = H::named_proposals(doc)
-        .into_iter()
-        .map(|p| {
-            let mut out = p.clone();
-            if get(&p, "id") == Some(id) {
-                edn::record::put(&mut out, "name", Value::String(new_name.to_owned()));
-            }
-            out
-        })
-        .collect();
-    persist(
-        s.clone(),
-        with_proposals(doc, Value::Vector(proposals)),
-        boundary,
-    )
-}
-
-pub fn delete_proposal(
-    s: &ViewState,
-    id: Option<&Value>,
-    boundary: Option<&dyn Boundary>,
-) -> ViewState {
-    let (Some(id), Some(doc)) = (id, s.document.as_ref()) else {
-        return s.clone();
-    };
-    let proposals: Vec<Value> = H::named_proposals(doc)
-        .into_iter()
-        .filter(|p| get(p, "id") != Some(id))
-        .collect();
-    let mut state = s.clone();
-    if get(&s.extra, "proposal-id") == Some(id) {
-        state.extra = drop_keys(&state.extra, &["proposal-id"]);
-        state
-            .extra
-            .assoc(Value::keyword("proposal"), Value::Bool(false));
-    }
-    persist(
-        state,
-        with_proposals(doc, Value::Vector(proposals)),
-        boundary,
-    )
-}
-
 pub fn cycle_declutter(s: &ViewState) -> ViewState {
     let mut n = s.clone();
     let next = H::next_declutter(get(&s.extra, "declutter"));
@@ -219,17 +99,10 @@ pub fn cycle_declutter(s: &ViewState) -> ViewState {
     rebuild(n)
 }
 
-/// The declutter modes this version knows, in cycle order (#46). The resident
-/// validates an action's mode against this list before acting on it (#84), so
-/// an unknown name is refused rather than silently ignored.
 pub fn declutter_modes() -> Vec<Value> {
     H::declutter_modes()
 }
 
-/// Set the declutter mode directly (#46): the panel's More menu names the mode
-/// its Remove arrows toggle wants instead of cycling to it. An unknown mode
-/// leaves the view as it is; the resident refuses it with an `error` event
-/// before this boundary (#84), so the no-op is the last line of defence.
 pub fn set_declutter(s: &ViewState, mode: &Value) -> ViewState {
     if !H::declutter_modes().iter().any(|known| known == mode) {
         return s.clone();
@@ -280,30 +153,19 @@ pub fn back(s: &ViewState) -> ViewState {
     navigate(n)
 }
 
-/// One level of the current tree path: the tree root first, the component the
-/// view shows last. The panel draws them as its breadcrumbs (#45).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Crumb {
-    /// The component this level shows; `None` is the source diagram's root,
-    /// which is the whole project.
     pub id: Option<Value>,
-    /// The level's name, as the tree shows it.
     pub name: String,
-    /// What the level's view is; how returning to it is applied.
     pub view: CrumbView,
 }
 
-/// The navigation state one breadcrumb level restores.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CrumbView {
-    /// The source namespace tree, `depth` segments into the focus.
     Source { depth: usize },
-    /// The proposal view with this layer open (`None` is its root).
     Proposal { layer: Option<Value> },
 }
 
-/// The path from the tree root to the current component, in the same branch
-/// [`document::compile_view`] renders. Empty before a diagram is loaded.
 pub fn breadcrumbs(s: &ViewState) -> Vec<Crumb> {
     let Some(doc) = &s.document else {
         return Vec::new();
@@ -348,9 +210,6 @@ pub fn breadcrumbs(s: &ViewState) -> Vec<Crumb> {
     out
 }
 
-/// Return to the level `target` names — a breadcrumb id, or `None` for the
-/// source diagram's root. `None` when the current path carries no such level;
-/// the level already shown is not a move.
 pub fn back_to(s: &ViewState, target: Option<&Value>) -> Option<ViewState> {
     let crumbs = breadcrumbs(s);
     let index = crumbs
@@ -464,7 +323,13 @@ fn proposal_path(
     {
         return vec![root, layer_crumb(declared)];
     }
-    match open_layer_name(&s.scene, layer) {
+    match seq(get(&s.scene, "packages"))
+        .iter()
+        .find(|p| get(p, "id") == Some(layer))
+        .and_then(|p| match get(p, "label") {
+            Some(Value::String(text)) => Some(text.clone()),
+            _ => None,
+        }) {
         Some(name) => vec![
             root,
             Crumb {
@@ -479,22 +344,12 @@ fn proposal_path(
     }
 }
 
-fn open_layer_name(scene: &Value, layer: &Value) -> Option<String> {
-    seq(get(scene, "packages"))
-        .iter()
-        .find(|package| get(package, "id") == Some(layer))
-        .and_then(|package| match get(package, "label") {
-            Some(Value::String(text)) => Some(text.clone()),
-            _ => None,
-        })
-}
-
 fn group_path(nses: Option<&Value>, target: &Value) -> Option<Vec<Value>> {
     for node in seq(nses) {
         if !matches!(node, Value::Map(_)) {
             continue;
         }
-        if same_id(get(node, "id"), target) {
+        if get(node, "id").and_then(local_name) == local_name(target) {
             return Some(vec![node.clone()]);
         }
         if let Some(mut below) = group_path(get(node, "nses"), target) {
@@ -505,102 +360,16 @@ fn group_path(nses: Option<&Value>, target: &Value) -> Option<Vec<Value>> {
     None
 }
 
-fn same_id(candidate: Option<&Value>, want: &Value) -> bool {
-    candidate.and_then(local_name) == local_name(want)
-}
-
-pub fn zoom_of(s: &ViewState) -> f64 {
-    if s.zoom == 0.0 { 1.0 } else { s.zoom }
-}
-
-pub fn on_scroll(s: &ViewState, amount: f64, dims: &Dims) -> ViewState {
-    let mut n = s.clone();
-    let z = zoom_of(s);
-    let size = get(&s.scene, "size");
-    let horizontal = dims.horizontal;
-    let (minimum, span) = if horizontal {
-        (
-            size.and_then(|s| get(s, "min-x"))
-                .and_then(num)
-                .unwrap_or(0.0),
-            size.and_then(|s| get(s, "w"))
-                .and_then(num)
-                .unwrap_or(800.0),
-        )
-    } else {
-        (
-            size.and_then(|s| get(s, "min-y"))
-                .and_then(num)
-                .unwrap_or(0.0),
-            size.and_then(|s| get(s, "h"))
-                .and_then(num)
-                .unwrap_or(600.0),
-        )
-    };
-    let visible = if horizontal { dims.vw() } else { dims.vh() };
-    let maximum = minimum.max(span - visible / z);
-    let current = if horizontal { s.cam_x } else { s.cam_y };
-    let value = (current + amount * 48.0 / z).max(minimum).min(maximum);
-    if horizontal {
-        n.cam_x = value;
-    } else {
-        n.cam_y = value;
-    }
-    n
-}
-
-pub fn world_xy(s: &ViewState, x: f64, y: f64) -> (f64, f64) {
-    let z = zoom_of(s);
-    (s.cam_x + x / z, s.cam_y + y / z)
-}
-
-/// Scale zoom by `factor`, keeping the world point under (ax, ay) fixed.
-pub fn zoom_at(s: &ViewState, factor: f64, ax: f64, ay: f64) -> ViewState {
-    let mut n = s.clone();
-    let old = zoom_of(s);
-    n.zoom = clamp_zoom(old * factor);
-    n.cam_x = s.cam_x + ax / old - ax / n.zoom;
-    n.cam_y = s.cam_y + ay / old - ay / n.zoom;
-    n
-}
-
-fn anchor(dims: &Dims, s: &ViewState) -> (f64, f64) {
-    if let Some(p) = dims.pointer.or(s.pointer) {
-        return p;
-    }
-    (dims.vw() / 2.0, dims.vh() / 2.0)
-}
-
-/// Fit the whole scene into the canvas, centred; small diagrams stay at 100%
-/// instead of being magnified. The canvas is the frame's whole viewport: the
-/// title and the scope line left the scene for the panel's top bar (#46, ADR
-/// 0015), so nothing reserves height any more.
+/// Fit the whole scene into the canvas, centred; small diagrams stay at 100%.
 pub fn fit(s: &ViewState, dims: &Dims) -> ViewState {
     let mut n = s.clone();
     n.fit_pending = false;
     let size = get(&s.scene, "size");
-    let x0 = size
-        .and_then(|s| get(s, "min-x"))
-        .and_then(num)
-        .unwrap_or(0.0);
-    let y0 = size
-        .and_then(|s| get(s, "min-y"))
-        .and_then(num)
-        .unwrap_or(0.0);
-    let w = (size
-        .and_then(|s| get(s, "w"))
-        .and_then(num)
-        .unwrap_or(800.0)
-        - x0)
-        .max(1.0);
-    let h = (size
-        .and_then(|s| get(s, "h"))
-        .and_then(num)
-        .unwrap_or(600.0)
-        - y0)
-        .max(1.0);
-    let vw = dims.vw();
-    let vh = dims.vh().max(1.0);
+    let field = |k: &str, d: f64| size.and_then(|s| get(s, k)).and_then(num).unwrap_or(d);
+    let (x0, y0) = (field("min-x", 0.0), field("min-y", 0.0));
+    let w = (field("w", 800.0) - x0).max(1.0);
+    let h = (field("h", 600.0) - y0).max(1.0);
+    let (vw, vh) = (dims.vw(), dims.vh().max(1.0));
     n.zoom = clamp_zoom((vw / w).min(vh / h).min(1.0));
     n.cam_x = x0 + w / 2.0 - vw / (2.0 * n.zoom);
     n.cam_y = y0 + h / 2.0 - vh / (2.0 * n.zoom);
@@ -615,140 +384,20 @@ pub fn settle(s: &ViewState, dims: &Dims) -> ViewState {
     }
 }
 
-/// Wheel input: control zooms around the cursor, otherwise pan (shift or a
-/// horizontal wheel pans sideways).
-pub fn on_wheel(s: &ViewState, dx: f64, dy: f64, dims: &Dims) -> ViewState {
-    if dims.control {
-        if dy == 0.0 {
-            return s.clone();
-        }
-        let (ax, ay) = anchor(dims, s);
-        return zoom_at(s, ZOOM_STEP.powf(dy), ax, ay);
-    }
-    let mut d = dims.clone();
-    d.horizontal = dx != 0.0 || dims.shift;
-    on_scroll(s, if dx != 0.0 { -dx } else { -dy }, &d)
-}
-
-/// `+`/`-`/`0` zoom directions (with control).
-pub fn zoom_dir(key: Option<&str>, dims: &Dims) -> Option<&'static str> {
-    let key = key?;
-    let c = dims.key_code;
-    let raw = dims.raw_key.as_deref().and_then(|r| r.chars().next());
-    if key == "+"
-        || key == "="
-        || key == "kp+"
-        || c == Some(61)
-        || c == Some(107)
-        || c == Some(521)
-        || raw == Some('+')
-        || raw == Some('=')
-    {
-        return Some("in");
-    }
-    if key == "-"
-        || key == "_"
-        || key == "minus"
-        || key == "subtract"
-        || key == "kp-"
-        || c == Some(45)
-        || c == Some(109)
-        || raw == Some('-')
-        || raw == Some('_')
-        || raw == Some('\u{1f}')
-    {
-        return Some("out");
-    }
-    if key == "0" || key == "kp0" || c == Some(48) || c == Some(96) || raw == Some('0') {
-        return Some("reset");
-    }
-    None
-}
-
-fn key_name(key: Option<&Value>) -> Option<String> {
-    match key? {
-        Value::String(s) => Some(s.clone()),
-        Value::Keyword(_) => Some(name(key?)),
-        Value::Integer(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-pub fn on_key(s: &ViewState, key: Option<&Value>, dims: &Dims) -> ViewState {
-    let key = key_name(key);
-    let dir = if dims.control {
-        zoom_dir(key.as_deref(), dims)
-    } else {
-        None
-    };
-    if let Some(dir) = dir {
-        match dir {
-            "reset" => return fit(s, dims),
-            "in" => {
-                let (ax, ay) = anchor(dims, s);
-                return zoom_at(s, ZOOM_STEP, ax, ay);
-            }
-            _ => {
-                let (ax, ay) = anchor(dims, s);
-                return zoom_at(s, 1.0 / ZOOM_STEP, ax, ay);
-            }
-        }
-    }
-    let mut d = dims.clone();
-    match key.as_deref() {
-        Some("left") | Some("right") => {
-            d.horizontal = true;
-            on_scroll(
-                s,
-                if key.as_deref() == Some("left") {
-                    -2.0
-                } else {
-                    2.0
-                },
-                &d,
-            )
-        }
-        Some("up") | Some("down") => {
-            d.horizontal = false;
-            on_scroll(
-                s,
-                if key.as_deref() == Some("up") {
-                    -2.0
-                } else {
-                    2.0
-                },
-                &d,
-            )
-        }
-        Some("escape") | Some("esc") => escape(s),
-        Some("p") | Some("P") => show_proposal(s, None),
-        Some("r") => {
-            let mut n = s.clone();
-            n.waiting = false;
-            n.mtime = None;
-            n.metrics_stamp = None;
-            n
-        }
-        _ => s.clone(),
-    }
-}
-
 /// The layer a hit drills into (drillable class, child row, proposal package).
 pub fn layer_id(hit_value: Option<&Value>) -> Option<Value> {
     let hit_value = hit_value?;
-    let kind = get(hit_value, "kind").map(name)?;
-    match kind.as_str() {
-        "class" if edn::record::flag(hit_value, "drill?") => get(hit_value, "id").cloned(),
+    match get(hit_value, "kind").map(name)?.as_str() {
+        "class" if flag(hit_value, "drill?") => get(hit_value, "id").cloned(),
         "child" => get(hit_value, "parent").cloned(),
         "package" if H::proposal_package_id(get(hit_value, "id")) => get(hit_value, "id").cloned(),
         _ => None,
     }
 }
 
-pub(crate) fn detail_id_for(hit_value: Option<&Value>) -> Option<Value> {
-    let hit_value = hit_value?;
-    match get(hit_value, "kind").map(name).as_deref() {
-        Some("class") | Some("child") | Some("port") => get(hit_value, "id").cloned(),
+fn detail_id_for(hit_value: Option<&Value>) -> Option<Value> {
+    match get(hit_value?, "kind").map(name).as_deref() {
+        Some("class" | "child" | "port") => get(hit_value?, "id").cloned(),
         _ => None,
     }
 }
@@ -764,7 +413,6 @@ pub fn select(s: &ViewState, hit_value: Option<&Value>) -> ViewState {
     n
 }
 
-/// Open a class card for a hit (double-click): select it and show its detail.
 pub fn open_detail(s: &ViewState, hit_value: Option<&Value>) -> ViewState {
     let mut n = select(s, hit_value);
     if let Some(id) = detail_id_for(hit_value) {
@@ -773,127 +421,6 @@ pub fn open_detail(s: &ViewState, hit_value: Option<&Value>) -> ViewState {
     n
 }
 
-/// Right-click opens the element menu for classes, child rows and proposal
-/// packages.
-pub fn element_menu(selection: Option<&Value>) -> bool {
-    let Some(selection) = selection else {
-        return false;
-    };
-    let kind = get(selection, "kind")
-        .and_then(local_name)
-        .unwrap_or_default()
-        .to_owned();
-    kind == "class" || kind == "child" || layer_id(Some(selection)).is_some()
-}
-
-/// Right-button press: select what it hits (blank clears), so the element
-/// menu that opens on the release names the element under the pointer.
-pub fn on_secondary_press(s: &ViewState, x: f64, y: f64) -> ViewState {
-    let (wx, wy) = world_xy(s, x, y);
-    select(s, hit::at(&s.scene, wx, wy).as_ref())
-}
-
-pub fn on_move(s: &ViewState, x: f64, y: f64) -> ViewState {
-    let mut n = s.clone();
-    let (wx, wy) = world_xy(s, x, y);
-    n.hover = hit::at(&s.scene, wx, wy);
-    n.pointer = Some((x, y));
-    n
-}
-
-pub fn on_leave(s: &ViewState) -> ViewState {
-    if s.hover.is_none() && s.pointer.is_none() {
-        return s.clone();
-    }
-    let mut n = s.clone();
-    n.hover = None;
-    n.pointer = None;
-    n
-}
-
-pub fn on_press(s: &ViewState, x: f64, y: f64) -> ViewState {
-    let (wx, wy) = world_xy(s, x, y);
-    let hit_value = hit::at(&s.scene, wx, wy);
-    match hit_value
-        .as_ref()
-        .and_then(|h| get(h, "kind"))
-        .map(name)
-        .as_deref()
-    {
-        Some("child") | Some("port") => open_detail(s, hit_value.as_ref()),
-        _ => select(s, hit_value.as_ref()),
-    }
-}
-
-/// Left-button lifecycle: a press on a class/child/port/triangle clicks;
-/// elsewhere it arms a pan drag past the threshold.
-pub fn on_left_press(s: &ViewState, x: f64, y: f64) -> ViewState {
-    let (wx, wy) = world_xy(s, x, y);
-    let hit_value = hit::at(&s.scene, wx, wy);
-    let grabs = matches!(
-        hit_value
-            .as_ref()
-            .and_then(|h| get(h, "kind"))
-            .map(name)
-            .as_deref(),
-        Some("class" | "child" | "port" | "dep")
-    );
-    if grabs {
-        return on_press(s, x, y);
-    }
-    let mut n = s.clone();
-    n.drag = Some(Drag {
-        x,
-        y,
-        cam_x: s.cam_x,
-        cam_y: s.cam_y,
-        moved: false,
-    });
-    n
-}
-
-pub fn on_drag(s: &ViewState, x: f64, y: f64) -> ViewState {
-    let Some(d) = s.drag.clone() else {
-        return on_move(s, x, y);
-    };
-    let (dx, dy) = (x - d.x, y - d.y);
-    if !d.moved && dx.abs() < DRAG_THRESHOLD && dy.abs() < DRAG_THRESHOLD {
-        return s.clone();
-    }
-    let mut n = s.clone();
-    let z = zoom_of(s);
-    n.drag = Some(Drag {
-        moved: true,
-        ..d.clone()
-    });
-    n.cam_x = d.cam_x - dx / z;
-    n.cam_y = d.cam_y - dy / z;
-    n.pointer = Some((x, y));
-    n
-}
-
-pub fn on_release(s: &ViewState, _x: f64, _y: f64) -> ViewState {
-    let Some(d) = s.drag.clone() else {
-        return s.clone();
-    };
-    let mut n = s.clone();
-    n.drag = None;
-    if d.moved {
-        return n;
-    }
-    on_press(&n, d.x, d.y)
-}
-
-pub fn on_double_press(s: &ViewState, x: f64, y: f64) -> ViewState {
-    let (wx, wy) = world_xy(s, x, y);
-    let hit_value = hit::at(&s.scene, wx, wy);
-    if let Some(layer) = layer_id(hit_value.as_ref()) {
-        return drill(s, &layer);
-    }
-    open_detail(s, hit_value.as_ref())
-}
-
-/// Escape: back one level, else clear the selection.
 pub fn escape(s: &ViewState) -> ViewState {
     let layer = get(&s.extra, "open-layer").is_some_and(|l| !matches!(l, Value::Nil));
     if layer || !s.focus.is_empty() {
@@ -904,12 +431,11 @@ pub fn escape(s: &ViewState) -> ViewState {
     n
 }
 
-/// Centre a class with the same canvas math as fit/zoom.
 pub fn center(s: &ViewState, id: &Value, dims: &Dims) -> ViewState {
-    let Some(c) = hit::class_by_id(&s.scene, id) else {
-        return s.clone();
-    };
-    let Some(r) = get(c, "rect").and_then(geom::Rect::from_value) else {
+    let Some(r) = hit::class_by_id(&s.scene, id)
+        .and_then(|c| get(c, "rect"))
+        .and_then(geom::Rect::from_value)
+    else {
         return s.clone();
     };
     let mut n = s.clone();
@@ -920,41 +446,22 @@ pub fn center(s: &ViewState, id: &Value, dims: &Dims) -> ViewState {
     n
 }
 
-/// Activate a search target: enter its namespace (or proposal layer),
-/// select it, open its card and centre it. Unknown targets are no-ops.
+/// Activate a search target: enter its namespace (or proposal layer), select it,
+/// open its card and centre it. Unknown targets are no-ops.
 pub fn locate(s: &ViewState, id: &Value, dims: &Dims) -> ViewState {
-    let present = {
-        let in_doc = |c: &Value| get(c, "id") == Some(id);
-        let mut present = s
-            .document
-            .as_ref()
-            .is_some_and(|d| match get(d, "classes") {
-                Some(Value::Vector(cs)) => cs.iter().any(&in_doc),
-                _ => false,
-            });
-        if !present {
-            present = s
-                .document
-                .as_ref()
-                .is_some_and(|d| match get(d, "packages") {
-                    Some(Value::Vector(ps)) => ps.iter().any(|p| match get(p, "classes") {
-                        Some(Value::Vector(cs)) => cs.iter().any(&in_doc),
-                        _ => false,
-                    }),
-                    _ => false,
-                });
-        }
-        present
-    };
-    let hierarchical = s
-        .document
-        .as_ref()
-        .is_some_and(|d| edn::record::flag(d, "hierarchical"));
+    let in_doc = |c: &Value| get(c, "id") == Some(id);
+    let present = s.document.as_ref().is_some_and(|d| {
+        seq(get(d, "classes")).iter().any(in_doc)
+            || seq(get(d, "packages"))
+                .iter()
+                .any(|p| seq(get(p, "classes")).iter().any(in_doc))
+    });
+    let hierarchical = s.document.as_ref().is_some_and(|d| flag(d, "hierarchical"));
     if !present && !hierarchical {
         return s.clone();
     }
     if !present && hierarchical {
-        let doc = s.document.clone().unwrap();
+        let doc = s.document.as_ref().unwrap();
         let id_name = name(id);
         let parts: Vec<&str> = id_name.split('.').collect();
         if parts.len() < 2 {
@@ -964,11 +471,8 @@ pub fn locate(s: &ViewState, id: &Value, dims: &Dims) -> ViewState {
             .iter()
             .map(|p| Value::keyword(p))
             .collect();
-        let candidate = document::compile_view(&doc, &s.snapshots, &parent, &Value::Map(vec![]));
-        let found = hit::class_by_id(&candidate, id)
-            .map(|c| edn::record::flag(c, "drill?"))
-            .unwrap_or(false);
-        if !found {
+        let candidate = document::compile_view(doc, &s.snapshots, &parent, &Value::Map(vec![]));
+        if !hit::class_by_id(&candidate, id).is_some_and(|c| flag(c, "drill?")) {
             return s.clone();
         }
     }
@@ -980,43 +484,30 @@ pub fn locate(s: &ViewState, id: &Value, dims: &Dims) -> ViewState {
         let doc = n.document.clone().unwrap();
         n.scene = document::compile_view(&doc, &n.snapshots, &n.focus.clone(), &n.extra.clone());
         hit::class_by_id(&n.scene, id)
-            .map(|c| !edn::record::flag(c, "dummy?") && !edn::record::flag(c, "proposal-group?"))
-            .unwrap_or(false)
+            .is_some_and(|c| !flag(c, "dummy?") && !flag(c, "proposal-group?"))
     };
-    let pid = get(&n.extra, "proposal-id").cloned();
-
-    let found = match pid.filter(|p| !matches!(p, Value::Nil)) {
+    let found = match get(&n.extra, "proposal-id")
+        .cloned()
+        .filter(|p| !matches!(p, Value::Nil))
+    {
         Some(pid) => {
             let mut found = compile(&mut n, None);
             if !found {
                 let doc = n.document.clone().unwrap();
-                let proposals = H::named_proposals(&doc);
-                'outer: for p in proposals {
+                'outer: for p in H::named_proposals(&doc) {
                     if get(&p, "id") != Some(&pid) {
                         continue;
                     }
-                    for layer in edn::record::seq(get(&p, "layers")) {
-                        if !found {
-                            found = compile(
-                                &mut n,
-                                Some(Value::keyword(&format!(
-                                    "proposal.{}",
-                                    local_name(get(layer, "id").unwrap())
-                                        .unwrap_or_default()
-                                        .to_owned()
-                                ))),
-                            );
-                        }
-                        if !found {
-                            found = locate_groups(&mut n, get(layer, "nses"), &compile);
-                        }
+                    for layer in seq(get(&p, "layers")) {
+                        found = compile(&mut n, Some(layer_box_id(layer)))
+                            || locate_groups(&mut n, get(layer, "nses"), &compile);
                         if found {
                             break 'outer;
                         }
                     }
                 }
             }
-            return finish_locate(s, n, found, id, dims);
+            found
         }
         None => {
             let id_name = name(id);
@@ -1027,32 +518,16 @@ pub fn locate(s: &ViewState, id: &Value, dims: &Dims) -> ViewState {
             compile(&mut n, None)
         }
     };
-    finish_locate(s, n, found, id, dims)
-}
-
-fn finish_locate(
-    s: &ViewState,
-    mut n: ViewState,
-    found: bool,
-    id: &Value,
-    dims: &Dims,
-) -> ViewState {
     if !found {
         return s.clone();
     }
     n.hover = None;
     n.pointer = None;
-    n.drag = None;
-    let mut n = open_detail(&n, Some(&parse_hit(id)));
-    n = center(&n, id, dims);
-    n
-}
-
-fn parse_hit(id: &Value) -> Value {
-    Value::Map(vec![
+    let hit = Value::Map(vec![
         (Value::keyword("kind"), Value::keyword("class")),
         (Value::keyword("id"), id.clone()),
-    ])
+    ]);
+    center(&open_detail(&n, Some(&hit)), id, dims)
 }
 
 fn locate_groups(
@@ -1060,26 +535,18 @@ fn locate_groups(
     nses: Option<&Value>,
     compile: &dyn Fn(&mut ViewState, Option<Value>) -> bool,
 ) -> bool {
-    for x in edn::record::seq(nses) {
-        if !matches!(x, Value::Map(_)) {
-            continue;
-        }
-        if compile(n, get(x, "id").cloned()) {
-            return true;
-        }
-        if locate_groups(n, get(x, "nses"), compile) {
+    for x in seq(nses) {
+        if matches!(x, Value::Map(_))
+            && (compile(n, get(x, "id").cloned()) || locate_groups(n, get(x, "nses"), compile))
+        {
             return true;
         }
     }
     false
 }
 
-/// Close the detail card (its own close control).
 pub fn close_detail(s: &ViewState) -> ViewState {
     let mut n = s.clone();
     n.detail_id = None;
     n
 }
-
-#[cfg(test)]
-mod tests;

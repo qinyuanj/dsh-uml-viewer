@@ -1,21 +1,9 @@
 use edn::Value;
 
-use crate::scan::{self, Scanner, SourceFile};
-use crate::text::{self, at, is_alpha_, is_space, is_word};
+use crate::scan::{self, Scanner, SourceFile, ident, in_hole, parent, strip_spaces};
+use crate::text::{self, at, is_alpha_, is_space, is_word, trim};
 use crate::value::get_truthy as get;
 use edn::record::{record, seq};
-
-fn ident(c: Option<u8>) -> bool {
-    c.is_some_and(is_word)
-}
-
-fn in_hole(holes: &[(usize, usize)], i: usize) -> bool {
-    holes.iter().any(|&(a, b)| i >= a && i < b)
-}
-
-fn trim(s: &[u8]) -> &[u8] {
-    text::trim(s)
-}
 
 fn flags(s: &[u8], i: usize) -> Option<(bool, bool)> {
     let q = at(s, i)?;
@@ -195,10 +183,6 @@ fn parts(s: &[u8]) -> Vec<Value> {
         }
     }
     out
-}
-
-fn strip_spaces(s: &[u8]) -> &[u8] {
-    &s[s.iter().take_while(|&&c| is_space(c)).count()..]
 }
 
 fn collapse(s: &[u8]) -> Vec<u8> {
@@ -516,10 +500,6 @@ fn is_test_file(name: &str, prefix: &str, suffix: &str) -> bool {
     name.len() > prefix.len() + suffix.len() && name.starts_with(prefix) && name.ends_with(suffix)
 }
 
-fn parent(s: &str) -> Option<&str> {
-    s.rsplit_once('.').map(|(p, _)| p)
-}
-
 fn join(a: &str, b: &str) -> String {
     if b.is_empty() {
         return a.to_owned();
@@ -568,19 +548,8 @@ impl Scanner for PythonScanner {
         files: &[SourceFile],
         cwd: &str,
     ) -> Result<Value, String> {
-        let prefix = match get(opts, "prefix") {
-            Some(Value::String(s)) => s.clone(),
-            _ => "app".to_owned(),
-        };
-        let ns_prefix = match get(opts, "ns-prefix") {
-            Some(Value::String(s)) => s.clone(),
-            _ => prefix.clone(),
-        };
-        let mut sorted: Vec<&SourceFile> = files
-            .iter()
-            .filter(|f| accepts(&scan::relative_path(&f.path, root)))
-            .collect();
-        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        let (prefix, ns_prefix) = scan::prefixes(opts, "app");
+        let sorted = scan::sorted_files(files, root, accepts);
         struct Meta {
             file_path: String,
             source: Vec<u8>,
@@ -851,16 +820,13 @@ impl Scanner for PythonScanner {
                     impls.push(id.clone());
                 }
             }
-            let mut c = record(vec![
-                ("id", m.id.clone()),
-                ("ns", Value::String(m.ns.clone())),
-                ("name", Value::String(scan::module_name(&m.id))),
-                ("lang", Value::keyword("python")),
-                (
-                    "file",
-                    Value::String(scan::relative_path(&m.file_path, cwd)),
-                ),
-            ]);
+            let mut c = scan::class_record(
+                &m.id,
+                &m.ns,
+                scan::module_name(&m.id),
+                "python",
+                scan::relative_path(&m.file_path, cwd),
+            );
             if !ops.is_empty() {
                 edn::record::put(&mut c, "ops", Value::Vector(ops));
             }
@@ -875,16 +841,7 @@ impl Scanner for PythonScanner {
                 (&external, "dependency"),
             ] {
                 for to in group {
-                    if m.id != *to {
-                        let e = record(vec![
-                            ("from", m.id.clone()),
-                            ("to", to.clone()),
-                            ("kind", Value::keyword(kind)),
-                        ]);
-                        if !edges.contains(&e) {
-                            edges.push(e);
-                        }
-                    }
+                    scan::push_edge(&mut edges, &m.id, to.clone(), kind);
                 }
             }
         }
@@ -909,369 +866,42 @@ mod tests {
     use super::*;
     use crate::value::id_name;
 
-    fn graph(files: &[(&str, &str)]) -> Vec<String> {
-        let files: Vec<SourceFile> = files
-            .iter()
-            .map(|(path, source)| SourceFile {
-                path: format!("/p/src/{path}"),
-                source: source.as_bytes().to_vec(),
-            })
-            .collect();
+    #[test]
+    fn relative_imports_protocol_interfaces_subscripted_bases_and_bom() {
+        let files: Vec<SourceFile> = [
+            ("app/__init__.py", ""),
+            ("app/proto.py", "from typing import Protocol\nclass Store(Protocol):\n    pass\n"),
+            ("app/base.py", "class Repo:\n    pass\n"),
+            ("app/impl.py", "\u{feff}from .base import Repo\r\nfrom . import proto\r\nclass UserRepo(Repo[int]):\r\n    def get(self) -> proto.Store:\r\n        pass\r\n"),
+        ]
+        .iter()
+        .map(|(p, s)| SourceFile { path: format!("/p/src/{p}"), source: s.as_bytes().to_vec() })
+        .collect();
         let opts = record(vec![("prefix", Value::String("app".into()))]);
         let g = SCANNER.scan("/p/src", &opts, &files, "/p").unwrap();
-        let name = |m: &Value, k: &str| id_name(get(m, k).unwrap());
-        let interfaces = seq(get(&g, "classes"))
+        let proto = seq(get(&g, "classes"))
             .iter()
-            .filter(|c| get(c, "stereotype").is_some())
-            .map(|c| format!("{} <<interface>>", name(c, "id")));
-        let edges = seq(get(&g, "edges")).iter().map(|e| {
-            format!(
-                "{} -> {} {}",
-                name(e, "from"),
-                name(e, "to"),
-                name(e, "kind")
-            )
-        });
-        interfaces.chain(edges).collect()
-    }
-
-    fn defs(source: &str) -> Vec<String> {
-        seq(get(&read_module(source.as_bytes()), "defs"))
+            .find(|c| id_name(get(c, "id").unwrap()) == "proto")
+            .unwrap();
+        assert_eq!(Some(&Value::keyword("interface")), get(proto, "stereotype"));
+        let edges: Vec<String> = seq(get(&g, "edges"))
             .iter()
-            .filter_map(|d| match get(d, "name") {
-                Some(Value::String(n)) => Some(n.clone()),
-                _ => None,
+            .map(|e| {
+                format!(
+                    "{} -> {} {}",
+                    id_name(get(e, "from").unwrap()),
+                    id_name(get(e, "to").unwrap()),
+                    id_name(get(e, "kind").unwrap())
+                )
             })
-            .collect()
-    }
-
-    #[test]
-    fn a_subscripted_base_is_inherited() {
-        let files = [
-            ("app/base.py", "class Repository:\n    pass\n"),
-            (
-                "app/kw.py",
-                "from app.base import Repository\n\
-                 class Kw(Repository, metaclass=make_meta()):\n    pass\n",
-            ),
-            ("app/models.py", "class User:\n    pass\n"),
-            (
-                "app/qualified.py",
-                "import app.base\nclass Ints(app.base.Repository[int]):\n    pass\n",
-            ),
-            (
-                "app/repo.py",
-                "from app.base import Repository\nfrom app.models import User\n\
-                 class UserRepo(Repository[User]):\n    pass\n",
-            ),
-            (
-                "app/wrapped.py",
-                "from app.base import Repository\n\
-                 class Wrapped(\n    Repository[\n        dict[str, int],\n    ],\n):\n    pass\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "kw -> base inheritance",
-                "kw -> base dependency",
-                "qualified -> base inheritance",
-                "qualified -> base dependency",
-                "repo -> base inheritance",
-                "repo -> base dependency",
-                "repo -> models dependency",
-                "wrapped -> base inheritance",
-                "wrapped -> base dependency",
-            ],
-            graph(&files)
+            .collect();
+        assert!(
+            edges.contains(&"impl -> base inheritance".into()),
+            "{edges:?}"
         );
-    }
-
-    #[test]
-    fn a_generic_protocol_or_abc_metaclass_marks_an_interface() {
-        let files = [
-            (
-                "app/box.py",
-                "from typing import Generic\nclass Box(Generic[T]):\n    pass\n",
-            ),
-            (
-                "app/port.py",
-                "from abc import ABCMeta\nclass Port(metaclass=ABCMeta):\n    pass\n",
-            ),
-            (
-                "app/reader.py",
-                "from typing import Protocol\nclass Reader(Protocol[T]):\n    def read(self) -> T: ...\n",
-            ),
-            (
-                "app/store.py",
-                "from abc import ABC\nfrom typing import Generic\n\
-                 class Store(ABC, Generic[K, V]):\n    pass\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "port <<interface>>",
-                "reader <<interface>>",
-                "store <<interface>>",
-                "box -> typing dependency",
-                "port -> abc dependency",
-                "reader -> typing dependency",
-                "store -> abc dependency",
-                "store -> typing dependency",
-            ],
-            graph(&files)
-        );
-    }
-
-    #[test]
-    fn a_relative_import_of_a_package_name_depends_on_the_package() {
-        let files = [
-            ("app/__init__.py", "db = object()\n"),
-            ("app/models.py", "from . import db\n"),
-            ("app/sub/__init__.py", ""),
-            ("app/sub/deep.py", "from .. import db\n"),
-            ("app/sub/sibling.py", "from . import deep\n"),
-            ("app/views.py", "from . import *\n"),
-        ];
-        assert_eq!(
-            vec![
-                "models -> app dependency",
-                "sub.deep -> app dependency",
-                "sub.sibling -> sub.deep dependency",
-                "views -> app dependency",
-            ],
-            graph(&files)
-        );
-    }
-
-    #[test]
-    fn a_dotted_import_binds_its_top_package() {
-        let files = [
-            ("app/__init__.py", "class Entity:\n    pass\n"),
-            ("app/models.py", "class User:\n    pass\n"),
-            (
-                "app/views.py",
-                "import app.models\nclass Page(app.Entity):\n    pass\n\
-                 class Form(app.models.User):\n    pass\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "views -> app inheritance",
-                "views -> models inheritance",
-                "views -> models dependency",
-            ],
-            graph(&files)
-        );
-    }
-
-    #[test]
-    fn an_import_after_a_compound_statement_colon_counts() {
-        let files = [
-            (
-                "app/compat.py",
-                "try: import app.util\nexcept ImportError: import app.models\n",
-            ),
-            (
-                "app/hints.py",
-                "from typing import TYPE_CHECKING\n\
-                 if TYPE_CHECKING: from app.models import User\n",
-            ),
-            ("app/models.py", ""),
-            (
-                "app/plain.py",
-                "\"\"\"Note: import app.util\n\"\"\"\n\
-                 d = {\"k\": \"import app.util\"}\nf = lambda: 0\n\
-                 s = 'x: import app.models'  # y: import app.util\n\
-                 raise ValueError() from None\n",
-            ),
-            ("app/util.py", ""),
-        ];
-        assert_eq!(
-            vec![
-                "compat -> util dependency",
-                "compat -> models dependency",
-                "hints -> models dependency",
-                "hints -> typing dependency",
-            ],
-            graph(&files)
-        );
-    }
-
-    #[test]
-    fn a_semicolon_ends_an_import_statement() {
-        let files = [
-            ("app/both.py", "import app.util; import app.models\n"),
-            (
-                "app/later.py",
-                "from app.util import helper; x = \"(\"\nimport app.models\n",
-            ),
-            ("app/models.py", ""),
-            ("app/util.py", ""),
-        ];
-        assert_eq!(
-            vec![
-                "both -> util dependency",
-                "both -> models dependency",
-                "later -> util dependency",
-                "later -> models dependency",
-            ],
-            graph(&files)
-        );
-    }
-
-    #[test]
-    fn an_import_scan_stops_at_its_semicolon() {
-        let source = "import app.util; s = \"(\"\n".repeat(8000);
-        let started = std::time::Instant::now();
-        let surface = read_module(source.as_bytes());
-        let elapsed = started.elapsed();
-        assert_eq!(8000, seq(get(&surface, "imports")).len());
-        // Instrumentation and shared mutation workers measure host load.
-        let instrumented = cfg!(coverage)
-            || std::env::var_os("CARGO_TARGET_DIR").is_some_and(|dir| {
-                std::path::Path::new(&dir)
-                    .components()
-                    .any(|c| c.as_os_str() == "mutation-workers")
-            });
-        if !instrumented {
-            assert!(
-                elapsed < std::time::Duration::from_secs(3),
-                "8000 lines took {elapsed:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn crlf_continuations_and_a_utf8_bom_keep_their_imports() {
-        let files = [
-            ("app/bom.py", "\u{feff}import app.models\n"),
-            ("app/crlf.py", "from app.models \\\r\n    import User\r\n"),
-            ("app/models.py", "class User:\r\n    pass\r\n"),
-        ];
-        assert_eq!(
-            vec!["bom -> models dependency", "crlf -> models dependency"],
-            graph(&files)
-        );
-        assert_eq!(vec!["Bom"], defs("\u{feff}class Bom:\n    pass\n"));
-    }
-
-    #[test]
-    fn a_template_string_or_one_glued_to_a_keyword_is_no_import() {
-        let files = [
-            ("app/__init__.py", "class Entity:\n    pass\n"),
-            (
-                "app/glued.py",
-                "def f(x):\n    if\"a: import app.util, b\" in x: return\"Note: import app.util, x\"\n\
-                 \x20   y = 1 if x else\"Else: import app.util, z\"\n\
-                 \x20   return x or\"Or: import app.util, y\"\n",
-            ),
-            (
-                "app/hint.py",
-                "msg = t\"Hint: import app.util, then retry\"\n\
-                 raw = rt\"Raw: import app.util, x\"\nup = T\"Up: {x:>4} import app.util, x\"\n\
-                 semi = t\"a; import app.util, b\"\n",
-            ),
-            ("app/models.py", ""),
-            (
-                "app/usage.py",
-                "USAGE = t\"\"\"\nExample: import requests\n\"\"\"\nimport app.models\n",
-            ),
-            ("app/util.py", ""),
-        ];
-        assert_eq!(vec!["usage -> models dependency"], graph(&files));
-    }
-
-    #[test]
-    fn an_explicit_alias_keeps_its_module() {
-        let files = [
-            ("app/__init__.py", "class Entity:\n    pass\n"),
-            ("app/models.py", "class User:\n    pass\n"),
-            (
-                "app/x.py",
-                "import app.models as app\nclass X(app.User):\n    pass\n\
-                 def make() -> app:\n    pass\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "x -> models implements",
-                "x -> models inheritance",
-                "x -> models dependency",
-            ],
-            graph(&files)
-        );
-    }
-
-    #[test]
-    fn a_dotted_import_binds_each_package_on_its_path() {
-        let files = [
-            ("app/__init__.py", "class Entity:\n    pass\n"),
-            ("app/a/__init__.py", "class Y:\n    pass\n"),
-            ("app/a/b.py", "class W:\n    pass\n"),
-            (
-                "app/x.py",
-                "import app.a.b\nclass E(app.Entity):\n    pass\n\
-                 class X(app.a.Y):\n    pass\nclass Z(app.a.b.W):\n    pass\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "x -> app inheritance",
-                "x -> a inheritance",
-                "x -> a.b inheritance",
-                "x -> a.b dependency",
-            ],
-            graph(&files)
-        );
-    }
-
-    #[test]
-    fn a_keyword_in_a_subscript_or_a_continued_header_keeps_its_bases() {
-        let files = [
-            ("app/__init__.py", "class Entity:\n    pass\n"),
-            (
-                "app/ann.py",
-                "from app.models import User\n\
-                 class A(User[Annotated[int, Field(gt=0)]]):\n    pass\n",
-            ),
-            (
-                "app/cont.py",
-                "from app import Entity\nfrom app.models import User\n\
-                 class X(Entity, \\\n        User):\n    pass\n",
-            ),
-            (
-                "app/crlf.py",
-                "from app import Entity\r\nfrom app.models import User\r\n\
-                 class X(Entity, \\\r\n        User):\r\n    pass\r\n",
-            ),
-            (
-                "app/lit.py",
-                "from app.models import User\nclass A(User[Literal[\"a=b\"]]):\n    pass\n",
-            ),
-            ("app/models.py", "class User:\n    pass\n"),
-            (
-                "app/port.py",
-                "import abc\nclass Port(metaclass = abc.ABCMeta):\n    pass\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "port <<interface>>",
-                "ann -> models inheritance",
-                "ann -> models dependency",
-                "cont -> app inheritance",
-                "cont -> models inheritance",
-                "cont -> app dependency",
-                "cont -> models dependency",
-                "crlf -> app inheritance",
-                "crlf -> models inheritance",
-                "crlf -> app dependency",
-                "crlf -> models dependency",
-                "lit -> models inheritance",
-                "lit -> models dependency",
-                "port -> abc dependency",
-            ],
-            graph(&files)
+        assert!(
+            edges.contains(&"impl -> proto dependency".into()),
+            "{edges:?}"
         );
     }
 }

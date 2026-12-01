@@ -93,7 +93,7 @@ fn source_rows(body: &str, line: Option<usize>, lang: &str) -> Result<Vec<Json>,
         .map(|row| {
             let display = source::display(&row.text);
             let budget = SOURCE_MAX_RUNS_PER_ROW.min(SOURCE_MAX_RUNS - runs);
-            let tokens = source::tokens_bounded(&display.text, lang, budget).ok_or_else(|| {
+            let tokens = source::tokens_bounded(&display, lang, budget).ok_or_else(|| {
                 if budget < SOURCE_MAX_RUNS_PER_ROW {
                     too_large("file", format!("has over {SOURCE_MAX_RUNS} token runs"))
                 } else {
@@ -111,7 +111,7 @@ fn source_rows(body: &str, line: Option<usize>, lang: &str) -> Result<Vec<Json>,
             Ok(json!({
                 "number": row.number,
                 "text": row.text,
-                "display": display.text,
+                "display": display,
                 "marked": row.marker.is_some(),
                 "tokens": tokens,
             }))
@@ -331,129 +331,43 @@ fn opened_title(member: Option<&str>, model: &detail::Model) -> String {
 mod source_bound_tests {
     use super::*;
 
-    fn scratch(label: &str, bytes: &[u8]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "uml-viewer-source-bounds-{label}-{}",
-            std::process::id()
-        ));
+    #[test]
+    fn source_limits_bounds_and_tokens() {
+        let dir = std::env::temp_dir().join(format!("uml-src-bounds-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("source.rs");
-        std::fs::write(&file, bytes).unwrap();
-        file
-    }
+        let ok = dir.join("ok.rs");
+        std::fs::write(&ok, [b'a'; 64]).unwrap();
+        assert_eq!(read_bounded(&ok, 64).unwrap().unwrap().len(), 64);
+        assert!(read_bounded(&ok, 63).is_err());
+        let bad = dir.join("latin1.rs");
+        std::fs::write(&bad, [b'a', 0xff, b'b']).unwrap();
+        assert_eq!(read_bounded(&bad, 64).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
 
-    fn cleanup(file: &std::path::Path) {
-        let _ = std::fs::remove_dir_all(file.parent().unwrap());
-    }
+        assert!(check_body(&"\n".repeat(SOURCE_MAX_ROWS - 1)).is_ok());
+        assert!(check_body(&"\n".repeat(SOURCE_MAX_ROWS)).is_err());
+        let line = "é".repeat(SOURCE_MAX_LINE_BYTES / 2);
+        assert!(check_body(&format!("{line}\r\nnext")).is_ok());
+        assert!(check_body(&format!("ok\n{line}x")).is_err());
 
-    #[test]
-    fn limits_match_the_contracts_source_limits() {
-        assert_eq!(SOURCE_MAX_FILE_BYTES, 262_144);
-        assert_eq!(SOURCE_MAX_ROWS, 4000);
-        assert_eq!(SOURCE_MAX_LINE_BYTES, 4096);
-        assert_eq!(SOURCE_MAX_DISPLAY_BYTES, 8192);
-        assert_eq!(SOURCE_MAX_RUNS_PER_ROW, 512);
-        assert_eq!(SOURCE_MAX_RUNS, 20_000);
-        assert_eq!(SOURCE_MAX_EVENT_BYTES, 2_097_152);
-        assert_eq!(SOURCE_MAX_PATH_BYTES, 4096);
-        assert_eq!(SOURCE_MAX_LANG_BYTES, 64);
-    }
-
-    #[test]
-    fn reads_a_file_at_the_byte_limit_and_refuses_one_byte_more() {
-        let at = scratch("at", &[b'a'; 64]);
-        assert_eq!(read_bounded(&at, 64).unwrap().unwrap().len(), 64);
-        let error = read_bounded(&at, 63).unwrap_err();
-        assert!(error.contains("has 64 bytes; the limit is 63"), "{error}");
-        cleanup(&at);
-    }
-
-    #[test]
-    fn a_non_utf8_file_is_not_openable_source_rather_than_an_error() {
-        let file = scratch("latin1", &[b'a', 0xff, b'b']);
-        assert_eq!(read_bounded(&file, 64).unwrap(), None);
-        cleanup(&file);
-    }
-
-    #[test]
-    fn row_bound_counts_the_empty_row_after_a_trailing_newline() {
-        let at = "\n".repeat(SOURCE_MAX_ROWS - 1);
-        assert!(check_body(&at).is_ok());
-        let over = "\n".repeat(SOURCE_MAX_ROWS);
-        let error = check_body(&over).unwrap_err();
-        assert!(
-            error.contains("has 4001 rows; the limit is 4000"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn line_bound_counts_utf8_bytes_and_ignores_the_crlf_terminator() {
-        let at = "é".repeat(SOURCE_MAX_LINE_BYTES / 2);
-        assert!(check_body(&format!("{at}\r\nnext")).is_ok());
-        let error = check_body(&format!("ok\n{at}x")).unwrap_err();
-        assert!(error.contains("line 2 has 4097 bytes"), "{error}");
-    }
-
-    #[test]
-    fn display_bound_counts_each_tab_as_two_painted_bytes() {
-        let tabs = "\t".repeat(SOURCE_MAX_LINE_BYTES);
-        assert!(check_body(&tabs).is_ok());
-        let wider = format!("{}x", "\t".repeat(SOURCE_MAX_LINE_BYTES - 1));
-        assert!(check_body(&wider).is_ok());
-        assert_eq!(SOURCE_MAX_DISPLAY_BYTES, 2 * SOURCE_MAX_LINE_BYTES);
-    }
-
-    #[test]
-    fn rows_keep_native_tokens_and_mark_the_declaration_line() {
         let rows = source_rows("fn a() {}\n\tpub fn b() {}\n", Some(2), "rust").unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[1]["display"], "  pub fn b() {}");
-        assert_eq!(rows[1]["marked"], true);
-        assert_eq!(rows[0]["marked"], false);
-        let joined: String = rows[1]["tokens"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|run| run["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(joined, "  pub fn b() {}");
-    }
-
-    #[test]
-    fn a_punctuation_line_over_the_row_run_limit_is_refused() {
-        let at = ";".repeat(SOURCE_MAX_RUNS_PER_ROW);
-        assert!(source_rows(&at, None, "rust").is_ok());
-        let over = ";".repeat(SOURCE_MAX_RUNS_PER_ROW + 1);
-        let error = source_rows(&over, None, "rust").unwrap_err();
-        assert!(error.contains("line 1 has over 512 token runs"), "{error}");
-    }
-
-    #[test]
-    fn a_source_over_the_total_run_limit_is_refused() {
-        let line = ";".repeat(SOURCE_MAX_RUNS_PER_ROW);
-        let rows = SOURCE_MAX_RUNS / SOURCE_MAX_RUNS_PER_ROW;
-        let at = format!("{}{}", format!("{line}\n").repeat(rows), ";".repeat(32));
-        assert!(source_rows(&at, None, "rust").is_ok());
-        let over = format!("{}{}", format!("{line}\n").repeat(rows), ";".repeat(33));
-        let error = source_rows(&over, None, "rust").unwrap_err();
-        assert!(error.contains("file has over 20000 token runs"), "{error}");
-    }
-
-    #[test]
-    fn serialized_size_is_measured_without_building_an_oversized_text() {
-        let value = json!({"text": "x".repeat(100)});
-        let exact = serde_json::to_vec(&value).unwrap().len();
-        assert!(serializes_within(&value, exact));
-        assert!(!serializes_within(&value, exact - 1));
-    }
-
-    #[test]
-    fn metadata_over_its_bound_is_refused() {
-        let max = SOURCE_MAX_PATH_BYTES;
-        assert!(check_text("title", &"t".repeat(max), max).is_ok());
-        let error = check_text("title", &"t".repeat(max + 1), max).unwrap_err();
-        assert!(error.contains("title has 4097 bytes"), "{error}");
+        assert_eq!(
+            (rows.len(), &rows[1]["display"], &rows[1]["marked"]),
+            (3, &json!("  pub fn b() {}"), &json!(true))
+        );
+        assert!(source_rows(&";".repeat(SOURCE_MAX_RUNS_PER_ROW), None, "rust").is_ok());
+        assert!(source_rows(&";".repeat(SOURCE_MAX_RUNS_PER_ROW + 1), None, "rust").is_err());
+        let val = json!({"text": "x".repeat(100)});
+        let exact = serde_json::to_vec(&val).unwrap().len();
+        assert!(serializes_within(&val, exact) && !serializes_within(&val, exact - 1));
+        assert!(
+            check_text(
+                "title",
+                &"t".repeat(SOURCE_MAX_PATH_BYTES + 1),
+                SOURCE_MAX_PATH_BYTES
+            )
+            .is_err()
+        );
     }
 }

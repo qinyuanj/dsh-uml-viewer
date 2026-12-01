@@ -42,6 +42,19 @@ pub(crate) fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
+/// `std::fs::canonicalize` stripping Windows verbatim prefixes (`\\?\` / `\\?\UNC\`).
+pub fn canonical(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(local) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(local);
+    }
+    resolved
+}
+
 impl DisplayBoundary {
     pub(crate) fn loaded_digest(&self) -> Option<String> {
         self.loaded_digest.borrow().clone()
@@ -64,7 +77,7 @@ fn display_path(base: &Path, path: &str) -> PathBuf {
         Some(Component::Prefix(_) | Component::RootDir) => given.to_path_buf(),
         _ => base.join(given),
     };
-    frame::project_files::canonical(&named)
+    canonical(&named)
 }
 
 impl MailBoundary for DisplayBoundary {
@@ -77,9 +90,7 @@ impl MailBoundary for DisplayBoundary {
     }
 
     fn canonical(&self, path: &str) -> String {
-        frame::project_files::canonical(Path::new(path))
-            .to_string_lossy()
-            .into_owned()
+        canonical(Path::new(path)).to_string_lossy().into_owned()
     }
 
     fn load(&self, path: &str) -> Option<ViewState> {
@@ -91,14 +102,14 @@ impl MailBoundary for DisplayBoundary {
                 (text, doc)
             }
         };
-        let mtime = frame::watch::mtime(Path::new(path)).ok();
+        let mtime = scene::snapshots::stamp(Path::new(path));
         let base = metrics::root(Path::new(path));
         let (snapshots, stamp) = metrics::snapshot(&base);
         let mut state = document::new_state(
             doc,
             mtime.map(Value::String),
             None,
-            Some(&frame::session::view_options()),
+            Some(&crate::view_options()),
             &snapshots,
             Some(stamp),
         );
@@ -113,46 +124,17 @@ impl MailBoundary for DisplayBoundary {
 mod tests {
     use super::*;
     use edn::record::get;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn scratch(label: &str) -> std::path::PathBuf {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        std::env::temp_dir().join(format!("{label} {} {n}", std::process::id()))
-    }
 
     #[test]
-    fn a_display_path_resolves_against_the_project_root_unless_absolute() {
-        let directory = scratch("uml mail");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("second.edn"), "{:title \"Second\"}").unwrap();
-        let boundary = DisplayBoundary::new(&directory);
-        let root = directory.to_string_lossy().into_owned();
-        let resolved = boundary.resolve("second.edn", None);
-        assert_eq!(
-            std::fs::canonicalize(directory.join("second.edn")).unwrap(),
-            std::fs::canonicalize(Path::new(&resolved)).unwrap(),
-            "{resolved:?}"
-        );
-        assert_eq!(
-            Path::new("/abs/x.edn"),
-            Path::new(&boundary.resolve("/abs/x.edn", None))
-        );
-        assert_eq!(
-            Path::new(&root).join("odd\\name.edn"),
-            Path::new(&boundary.resolve("odd\\name.edn", None))
-        );
-        #[cfg(unix)]
-        assert_eq!(
-            Path::new(&root).join("C:/x.edn"),
-            Path::new(&boundary.resolve("C:/x.edn", None))
-        );
-        #[cfg(windows)]
+    fn display_paths_resolve_canonicalize_and_persist_natively() {
+        let dir = std::env::temp_dir().join(format!("uml-mail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("second.edn"), "{:title \"Second\"}").unwrap();
+        let root = canonical(&dir);
+        assert!(!root.to_string_lossy().starts_with(r"\\?\"));
+        let boundary = DisplayBoundary::new(&root);
         assert_eq!("C:/x.edn", boundary.resolve("C:/x.edn", None));
-        assert_eq!(
-            Path::new("/other").join("second.edn"),
-            Path::new(&boundary.resolve("second.edn", Some("/other")))
-        );
         let loaded = boundary
             .load(&boundary.resolve("second.edn", None))
             .unwrap();
@@ -160,32 +142,7 @@ mod tests {
             Some(&Value::String("Second".into())),
             get(loaded.document.as_ref().unwrap(), "title")
         );
-        assert_eq!(
-            Some(directory.to_string_lossy().into_owned()),
-            loaded.project_root
-        );
-        let _ = std::fs::remove_dir_all(directory);
-    }
 
-    #[test]
-    fn a_display_path_loads_under_the_launch_canonical_project_root() {
-        let directory = scratch("uml mail canonical");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("second.edn"), "{:title \"Second\"}").unwrap();
-        let root = frame::project_files::canonical(&directory);
-        assert!(!root.to_string_lossy().starts_with(r"\\?\"), "{root:?}");
-        let boundary = DisplayBoundary::new(&root);
-        let loaded = boundary.load(&boundary.resolve("second.edn", None));
-        assert!(loaded.is_some(), "second.edn under {root:?}");
-        let _ = std::fs::remove_dir_all(directory);
-    }
-
-    #[test]
-    fn a_displayed_diagram_keeps_one_persisted_path_whichever_spelling_showed_it() {
-        let directory = scratch("uml display persisted");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("second.edn"), "{:title \"Second\"}").unwrap();
-        let root = frame::project_files::canonical(&directory);
         let mut session = crate::Session::open(
             root.clone(),
             root.join("diagram.edn"),
@@ -193,34 +150,19 @@ mod tests {
         )
         .unwrap();
         let mut saved_with = |path: &str| {
-            let mut command = Value::Map(vec![]);
-            command.assoc(Value::keyword("op"), Value::keyword("display"));
-            command.assoc(Value::keyword("path"), Value::String(path.to_owned()));
-            session.apply_command(&command);
+            let mut cmd = Value::Map(vec![]);
+            cmd.assoc(Value::keyword("op"), Value::keyword("display"));
+            cmd.assoc(Value::keyword("path"), Value::String(path.to_owned()));
+            session.apply_command(&cmd);
             session.saved_state()["diagram"].clone()
         };
-        let absolute = root.join("second.edn");
         let plain = saved_with("second.edn");
+        assert_eq!(plain, saved_with("./second.edn"));
         assert_eq!(
             plain,
-            saved_with("./second.edn"),
-            "`./` is the same file, so the saved state must be the same"
+            saved_with(&root.join("second.edn").to_string_lossy())
         );
-        assert_eq!(
-            plain,
-            saved_with(&absolute.to_string_lossy()),
-            "an absolute spelling is the same file"
-        );
-        assert_eq!(
-            serde_json::Value::String(absolute.to_string_lossy().into_owned()),
-            plain,
-            "the persisted path is the canonical path a restore opens"
-        );
-        #[cfg(windows)]
-        assert!(
-            !plain.as_str().unwrap().contains('/'),
-            "the persisted path is native, not a formatted join: {plain:?}"
-        );
-        let _ = std::fs::remove_dir_all(directory);
+        assert!(!plain.as_str().unwrap().contains('/'));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

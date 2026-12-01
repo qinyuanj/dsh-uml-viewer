@@ -3,12 +3,7 @@ use std::collections::HashMap;
 use crate::value::{contains, copy_map, encode_key, get_truthy, id, id_name, ids};
 use edn::Value;
 use edn::pair_order;
-use edn::record::{flag, get, num, put, record, remove, seq, truthy};
-
-fn matches_prefix(x: &Value, p: &Value) -> bool {
-    let (x, p) = (id_name(x), id_name(p));
-    x == p || x.starts_with(&format!("{p}."))
-}
+use edn::record::{flag, get, put, record, remove, seq, truthy};
 
 pub fn hierarchical(p: &Value) -> bool {
     edn::record::is_true(p, "hierarchical")
@@ -40,16 +35,6 @@ pub fn unassigned(p: &Value, g: &Value) -> Vec<Value> {
     }
     r.sort_by_key(|a| id_name(get(a, "id").unwrap()));
     r
-}
-
-fn kind_rank(k: Option<&Value>) -> i64 {
-    match k.map(id_name) {
-        Some(n) if n == "implements" || n == "inheritance" => 4,
-        Some(n) if n == "composition" => 3,
-        Some(n) if n == "aggregation" => 2,
-        Some(n) if n == "association" => 1,
-        _ => 0,
-    }
 }
 
 fn pair_names(pair: &Value) -> (String, String) {
@@ -175,169 +160,16 @@ pub fn collapse_graph(p: &Value, g: &Value) -> Value {
     ])
 }
 
-pub const PROPOSAL_NOTICE: &str = "PROPOSAL — not instantiated in code";
+pub use edn::policy::{
+    kind_rank, mark_violations, matches_prefix, named_proposals, proposal_layers, with_levels,
+};
 
-fn nse_entry(x: &Value) -> Value {
-    if !matches!(x, Value::Map(_)) {
-        return id(x);
-    }
-    let cid = id(get_truthy(x, "id")
-        .or_else(|| get_truthy(x, "label"))
-        .unwrap_or(&Value::Nil));
-    let nses: Vec<Value> = seq(get(x, "nses")).iter().map(nse_entry).collect();
-    let mut out = copy_map(x);
-    put(&mut out, "id", cid.clone());
-    put(
-        &mut out,
-        "label",
-        get_truthy(x, "label")
-            .unwrap_or(&Value::String(id_name(&cid)))
-            .clone(),
-    );
-    put(&mut out, "nses", Value::Vector(nses));
-    out
-}
-
-pub fn nse_ids(nses: &[Value]) -> Vec<Value> {
-    let mut r = Vec::new();
-    for x in nses {
-        if matches!(x, Value::Map(_)) {
-            r.extend(nse_ids(seq(get(x, "nses"))));
-        } else {
-            r.push(id(x));
-        }
-    }
-    r
-}
-
-fn layers_from(xs: &[Value]) -> Vec<Value> {
-    let mut r = Vec::new();
-    for (i, x) in xs.iter().enumerate() {
-        if matches!(x, Value::Map(_)) {
-            let fallback = Value::keyword(&format!("layer-{i}"));
-            let cid = id(get_truthy(x, "id")
-                .or_else(|| get_truthy(x, "label"))
-                .unwrap_or(&fallback));
-            let nses: Vec<Value> = seq(get(x, "nses")).iter().map(nse_entry).collect();
-            let mut out = copy_map(x);
-            put(&mut out, "id", cid.clone());
-            put(
-                &mut out,
-                "label",
-                get_truthy(x, "label")
-                    .unwrap_or(&Value::String(id_name(&cid)))
-                    .clone(),
-            );
-            put(&mut out, "nses", Value::Vector(nses));
-            r.push(out);
-        }
-    }
-    r
+pub fn apply_edge_kinds(edges: &[Value], kinds: &Value, omit: &[Value]) -> Vec<Value> {
+    edn::policy::apply_edge_kinds(edges, Some(kinds), omit)
 }
 
 pub fn normalize_proposal(p: &Value) -> Option<Value> {
-    if !matches!(p, Value::Map(_) | Value::Vector(_)) {
-        return None;
-    }
-    let layers = match p {
-        Value::Vector(items) => layers_from(items),
-        _ => layers_from(seq(get(p, "layers"))),
-    };
-    if layers.is_empty() {
-        return None;
-    }
-    let mut r = record(vec![
-        (
-            "notice",
-            get_truthy(p, "notice")
-                .unwrap_or(&Value::String(PROPOSAL_NOTICE.to_owned()))
-                .clone(),
-        ),
-        ("layers", Value::Vector(layers)),
-    ]);
-    if matches!(p, Value::Map(_)) {
-        put(&mut r, "omit", Value::Vector(ids(seq(get(p, "omit")))));
-    }
-    Some(r)
-}
-
-fn named(p: &Value, i: usize) -> Option<Value> {
-    if !matches!(p, Value::Map(_)) {
-        return None;
-    }
-    let cid = id(get_truthy(p, "id").unwrap_or(&Value::keyword(&format!("proposal-{i}"))));
-    let normalized = normalize_proposal(p);
-    let mut out = copy_map(p);
-    put(&mut out, "id", cid.clone());
-    let fallback = id_name(get_truthy(p, "label").unwrap_or(&cid));
-    put(
-        &mut out,
-        "name",
-        get_truthy(p, "name")
-            .unwrap_or(&Value::String(fallback))
-            .clone(),
-    );
-    put(
-        &mut out,
-        "layers",
-        normalized
-            .as_ref()
-            .and_then(|n| get(n, "layers"))
-            .cloned()
-            .unwrap_or(Value::Vector(Vec::new())),
-    );
-    put(&mut out, "omit", Value::Vector(ids(seq(get(p, "omit")))));
-    put(
-        &mut out,
-        "notice",
-        get_truthy(p, "notice")
-            .unwrap_or(&Value::String(PROPOSAL_NOTICE.to_owned()))
-            .clone(),
-    );
-    Some(out)
-}
-
-pub fn named_proposals(x: &Value) -> Vec<Value> {
-    let (xs, one) = (get(x, "proposals"), get(x, "proposal"));
-    let mut r = Vec::new();
-    if let Some(Value::Vector(items)) = xs {
-        for (i, p) in items.iter().enumerate() {
-            if let Some(n) = named(p, i) {
-                r.push(n);
-            }
-        }
-    } else if let Some(map @ Value::Map(_)) = one {
-        if (flag(map, "name") || !seq(get(map, "layers")).is_empty())
-            && let Some(n) = named(map, 0)
-        {
-            r.push(n);
-        }
-    } else if let Some(Value::Vector(_)) = one
-        && let Some(n) = normalize_proposal(one.unwrap())
-    {
-        r.push(record(vec![
-            ("id", Value::keyword("proposal")),
-            ("name", Value::String("Proposal".to_owned())),
-            ("layers", get(&n, "layers").cloned().unwrap_or(Value::Nil)),
-            ("notice", get(&n, "notice").cloned().unwrap_or(Value::Nil)),
-        ]));
-    }
-    r
-}
-
-pub fn proposal_layers(x: &Value) -> Vec<Value> {
-    if let Some(first) = named_proposals(x).into_iter().next() {
-        return seq(get(&first, "layers")).to_vec();
-    }
-    let value = match x {
-        Value::Map(_) if edn::record::get_raw(x, "proposal").is_some() => {
-            get(x, "proposal").cloned().unwrap_or(Value::Nil)
-        }
-        _ => x.clone(),
-    };
-    normalize_proposal(&value)
-        .map(|n| seq(get(&n, "layers")).to_vec())
-        .unwrap_or_default()
+    edn::policy::normalize_proposal(Some(p))
 }
 
 pub fn level_groups(p: &Value) -> Vec<Value> {
@@ -352,114 +184,14 @@ pub fn level_groups(p: &Value) -> Vec<Value> {
         }
     } else {
         for layer in proposal_layers(p) {
-            r.push(Value::Vector(nse_ids(seq(get(&layer, "nses")))));
+            r.push(Value::Vector(edn::policy::nse_ids(get(&layer, "nses"))));
         }
     }
     r
 }
 
 pub fn level_ranks(p: &Value) -> Value {
-    let mut r = Value::Map(Vec::new());
-    for (i, group) in level_groups(p).iter().enumerate() {
-        for x in seq(Some(group)) {
-            r.assoc(x.clone(), Value::Integer(i as i64));
-        }
-    }
-    r
-}
-
-pub fn rank_of<'a>(x: &Value, ranks: &'a Value) -> Option<&'a Value> {
-    let mut n = Some(id_name(x));
-    while let Some(current) = n {
-        if let Some(rank) = ranks.get(&Value::keyword(&current))
-            && truthy(Some(rank))
-        {
-            return Some(rank);
-        }
-        n = current
-            .rsplit_once('.')
-            .map(|(parent, _)| parent.to_owned());
-    }
-    None
-}
-
-fn violating_dependency(e: &Value, ranks: &Value) -> bool {
-    if get(e, "kind") != Some(&Value::keyword("dependency")) {
-        return false;
-    }
-    let f = rank_of(get(e, "from").unwrap(), ranks);
-    let t = rank_of(get(e, "to").unwrap(), ranks);
-    match (f, t) {
-        (Some(a), Some(b)) => num(a).zip(num(b)).is_some_and(|(a, b)| a < b),
-        _ => false,
-    }
-}
-
-pub fn mark_violations(edges: &[Value], ranks: &Value) -> Vec<Value> {
-    let mut r = Vec::new();
-    for e in edges {
-        let mut c = copy_map(e);
-        remove(&mut c, "violating");
-        if violating_dependency(e, ranks) {
-            put(&mut c, "violating", Value::Bool(true));
-        }
-        r.push(c);
-    }
-    r
-}
-
-fn with_levels(classes: &[Value], ranks: &Value, clear: bool) -> Vec<Value> {
-    let mut r = Vec::new();
-    for c in classes {
-        let mut out = if clear {
-            {
-                let mut m = copy_map(c);
-                remove(&mut m, "level");
-                m
-            }
-        } else {
-            copy_map(c)
-        };
-        let rank = if !flag(c, "foreign") {
-            get(c, "id").and_then(|cid| rank_of(cid, ranks))
-        } else {
-            None
-        };
-        if let Some(rank) = rank {
-            put(&mut out, "level", rank.clone());
-        }
-        r.push(out);
-    }
-    r
-}
-
-pub fn apply_edge_kinds(edges: &[Value], kinds: &Value, omit: &[Value]) -> Vec<Value> {
-    let empty = Value::Map(Vec::new());
-    let kinds = if truthy(Some(kinds)) { kinds } else { &empty };
-    let mut r = Vec::new();
-    for e in edges {
-        let pair = Value::Vector(vec![
-            get(e, "from").cloned().unwrap_or(Value::Nil),
-            get(e, "to").cloned().unwrap_or(Value::Nil),
-        ]);
-        let omitted = omit
-            .iter()
-            .any(|p| Value::Vector(ids(seq(Some(p)))) == pair);
-        if omitted {
-            continue;
-        }
-        let mut c = copy_map(e);
-        if let Some(k) = kinds.get(&pair)
-            && truthy(Some(k))
-        {
-            put(&mut c, "kind", k.clone());
-        }
-        if get(&c, "kind") != Some(&Value::keyword("dependency")) {
-            remove(&mut c, "violating");
-        }
-        r.push(c);
-    }
-    r
+    edn::policy::ranks_from_layers(&level_groups(p))
 }
 
 fn ir_class(c: &Value, hide: bool) -> Value {

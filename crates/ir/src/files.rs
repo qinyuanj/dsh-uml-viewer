@@ -17,16 +17,10 @@ fn canonical(path: &str) -> Result<String, String> {
         .map(|p| portable(&p.to_string_lossy()))
 }
 
-#[cfg(not(windows))]
-fn portable(path: &str) -> String {
-    path.to_owned()
-}
-
 /// Windows `canonicalize` answers in verbatim form (`\\?\C:\a`,
 /// `\\?\UNC\server\share\a`). IR joins and strips paths textually with `/`,
 /// so the verbatim prefix goes and every separator becomes `/`: `C:/a` and
 /// `//server/share/a`, both of which Win32 file APIs accept as given.
-#[cfg(windows)]
 fn portable(path: &str) -> String {
     let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{unc}")
@@ -44,18 +38,12 @@ fn absolute(root: &str, path: &str) -> String {
     format!("{root}/{path}")
 }
 
-/// A symlink, or on Windows any other reparse point (a junction, a mount
-/// point, an app execution alias): each can lead the walk out of the tree.
+/// A symlink or any other Windows reparse point (a junction, a mount point,
+/// an app execution alias): each can lead the walk out of the tree.
 fn is_link(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    meta.file_type().is_symlink()
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.file_type().is_symlink()
 }
 
 fn entries(path: &str) -> Result<Vec<(String, bool)>, String> {
@@ -197,7 +185,7 @@ impl Adapter {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod windows_tests {
     use super::{absolute, portable};
 

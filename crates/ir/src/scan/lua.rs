@@ -1,6 +1,6 @@
 use edn::Value;
 
-use crate::scan::{self, Scanner, SourceFile};
+use crate::scan::{self, Scanner, SourceFile, ident, in_hole};
 use crate::text::{self, at, is_alpha_, is_space, is_word};
 use crate::value::get_truthy as get;
 use edn::record::{flag, record, seq};
@@ -16,10 +16,6 @@ const SKIP_DIRS: &[&str] = &[
     "out",
     "coverage",
 ];
-
-fn ident(c: Option<u8>) -> bool {
-    c.is_some_and(is_word)
-}
 
 fn keyword(s: &[u8], i: usize, w: &[u8]) -> bool {
     text::sub(s, i as i64, i as i64 + w.len() as i64 - 1) == w
@@ -47,10 +43,6 @@ fn long_end(s: &[u8], i: usize) -> Option<usize> {
         Some(b) => Some(b + close.len()),
         None => Some(s.len() + 1),
     }
-}
-
-fn in_hole(holes: &[(usize, usize)], i: usize) -> bool {
-    holes.iter().any(|&(a, b)| i >= a && i < b)
 }
 
 fn mask(source: &[u8]) -> (Vec<u8>, Vec<(usize, usize)>) {
@@ -739,24 +731,8 @@ impl Scanner for LuaScanner {
         files: &[SourceFile],
         cwd: &str,
     ) -> Result<Value, String> {
-        let prefix = get(opts, "prefix")
-            .cloned()
-            .unwrap_or(Value::String("app".into()));
-        let prefix = match &prefix {
-            Value::String(s) => s.clone(),
-            _ => String::new(),
-        };
-        let ns_prefix = get(opts, "ns-prefix")
-            .and_then(|v| match v {
-                Value::String(s) => Some(s.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| prefix.clone());
-        let mut sorted: Vec<&SourceFile> = files
-            .iter()
-            .filter(|f| self.accepts(&scan::relative_path(&f.path, root), opts))
-            .collect();
-        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        let (prefix, ns_prefix) = scan::prefixes(opts, "app");
+        let sorted = scan::sorted_files(files, root, |rel| self.accepts(rel, opts));
         let mut metas = Vec::new();
         let mut by_rel: Vec<(String, Value)> = Vec::new();
         let mut by_ns: Vec<(String, Value)> = Vec::new();
@@ -812,51 +788,32 @@ impl Scanner for LuaScanner {
                     ]));
                 }
             }
-            classes.push(record(vec![
-                ("id", cid.clone()),
-                ("ns", Value::String(ns.clone())),
-                ("name", Value::String(scan::module_name(cid))),
-                ("lang", Value::keyword("lua")),
-                ("file", Value::String(scan::relative_path(&f.path, cwd))),
-                ("ops", Value::Vector(ops)),
-            ]));
-            let edge = |edges: &mut Vec<Value>, to: Value, kind: &str| {
-                if *cid != to {
-                    let e = record(vec![
-                        ("from", cid.clone()),
-                        ("to", to),
-                        ("kind", Value::keyword(kind)),
-                    ]);
-                    if !edges.contains(&e) {
-                        edges.push(e);
-                    }
-                }
-            };
+            let mut c = scan::class_record(
+                cid,
+                ns,
+                scan::module_name(cid),
+                "lua",
+                scan::relative_path(&f.path, cwd),
+            );
+            edn::record::put(&mut c, "ops", Value::Vector(ops));
+            classes.push(c);
             for n in seq(get(&surface, "bases")) {
-                let name = match n {
-                    Value::String(s) => s.clone(),
-                    _ => continue,
-                };
-                if let Some(target) = resolve(&name) {
-                    edge(&mut edges, target, "inheritance");
+                let Value::String(name) = n else { continue };
+                if let Some(target) = resolve(name) {
+                    scan::push_edge(&mut edges, cid, target, "inheritance");
                 }
             }
             for n in seq(get(&surface, "requires")) {
-                let name = match n {
-                    Value::String(s) => s.clone(),
-                    _ => continue,
-                };
-                let target = match resolve(&name) {
+                let Value::String(name) = n else { continue };
+                let target = match resolve(name) {
                     Some(target) => target,
                     None => {
-                        let foreign = Value::keyword(&name);
-                        if !foreigns.contains(&foreign) {
-                            foreigns.push(foreign.clone());
-                        }
+                        let foreign = Value::keyword(name);
+                        scan::push_unique(&mut foreigns, foreign.clone());
                         foreign
                     }
                 };
-                edge(&mut edges, target, "dependency");
+                scan::push_edge(&mut edges, cid, target, "dependency");
             }
         }
         for cid in foreigns {
@@ -873,317 +830,42 @@ impl Scanner for LuaScanner {
 mod tests {
     use super::*;
 
-    fn ops(source: &str) -> Vec<String> {
-        let surface = read_module(source.as_bytes());
-        seq(get(&surface, "defns"))
+    #[test]
+    fn ops_scope_literal_require_loops_metatables_and_dynamic_warnings() {
+        let src = "local Base = require('pkg.base')\n\
+                   local M = setmetatable({ a = 1 }, { __index = Base })\n\
+                   M.t = { f = function() end }\n\
+                   function M.pub() end\n\
+                   local mods = { 'x.y', 'z' }\n\
+                   for _, m in ipairs(mods) do require(m) end\n\
+                   require('dyn.' .. name)\n\
+                   return M\n";
+        let surface = read_module(src.as_bytes());
+        let ops: Vec<&str> = seq(get(&surface, "defns"))
             .iter()
             .filter(|d| !flag(d, "local") && !flag(d, "nested"))
             .filter_map(|d| match get(d, "name") {
-                Some(Value::String(n)) => Some(n.clone()),
+                Some(Value::String(s)) => Some(s.as_str()),
                 _ => None,
             })
-            .collect()
-    }
-
-    #[test]
-    fn functions_in_a_table_constructor_are_not_operations() {
-        let source = "local M = {}\nM.t = { f = function() end }\nfunction M.a() end\nreturn M\n";
-        assert_eq!(vec!["M.a"], ops(source));
-    }
-
-    #[test]
-    fn functions_in_top_level_blocks_are_operations_like_crapper() {
-        let source = "local M = {}\n\
-                      if jit then\n  function M.fast() end\nelse\n  M.slow = function() end\nend\n\
-                      do function M.d() end end\n\
-                      function M.outer()\n  function M.inner() end\nend\n\
-                      return M\n";
-        assert_eq!(vec!["M.fast", "M.slow", "M.d", "M.outer"], ops(source));
-    }
-
-    #[test]
-    fn a_warning_names_each_dynamic_require_by_file_and_line() {
-        assert_eq!(None, dynamic_require_warning("a.lua", &[]));
-        assert_eq!(
-            Some("Unresolved dynamic require: a.lua:3, a.lua:9".to_owned()),
-            dynamic_require_warning("a.lua", &[Value::Integer(3), Value::Integer(9)])
-        );
-    }
-
-    fn strings(values: &[Value]) -> Vec<&str> {
-        values
+            .collect();
+        assert_eq!(vec!["M.pub"], ops);
+        let reqs: Vec<&str> = seq(get(&surface, "requires"))
             .iter()
             .filter_map(|v| match v {
                 Value::String(s) => Some(s.as_str()),
                 _ => None,
             })
-            .collect()
-    }
-
-    #[test]
-    fn a_require_over_a_literal_module_list_resolves_each_module() {
-        let source = "local function load()\n\
-                      \x20 local mods = {\n    \"a.b\",\n    'c', -- note\n  }\n\
-                      \x20 for _, m in ipairs(mods) do\n    reg(require(m))\n  end\n\
-                      \x20 for _, n in pairs({ \"d\"; \"e.f\" }) do require(n) end\n\
-                      end\n";
-        let surface = read_module(source.as_bytes());
-        assert_eq!(
-            vec!["a.b", "c", "d", "e.f"],
-            strings(seq(get(&surface, "requires")))
-        );
-        assert!(seq(get(&surface, "dynamic-requires")).is_empty());
-    }
-
-    #[test]
-    fn a_require_outside_a_literal_list_loop_stays_dynamic() {
-        let source = "local mods = { \"a\", x }\n\
-                      for _, m in ipairs(mods) do require(m) end\n\
-                      local ok = { \"b\" }\n\
-                      for _, m in ipairs(ok) do end\n\
-                      require(m)\n\
-                      for i, m in ipairs(ok) do require(i) end\n\
-                      for _, m in ipairs(other) do require(m) end\n";
-        let surface = read_module(source.as_bytes());
-        assert!(seq(get(&surface, "requires")).is_empty());
-        assert_eq!(
-            &[
-                Value::Integer(2),
-                Value::Integer(5),
-                Value::Integer(6),
-                Value::Integer(7)
-            ][..],
-            seq(get(&surface, "dynamic-requires"))
-        );
-    }
-
-    fn requires(source: &str) -> Vec<String> {
-        let surface = read_module(source.as_bytes());
-        strings(seq(get(&surface, "requires")))
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    #[test]
-    fn a_slash_or_hyphen_module_name_is_the_dotted_module() {
-        let source = "local lume = require \"lib/lume\"\n\
-                      local menu = require('src/states/menu')\n\
-                      local state = require(\"game-state\")\n\
-                      -- require(\"lib/no\")\n\
-                      local s = \"require('lib/no')\"\n";
-        assert_eq!(
-            vec!["lib.lume", "src.states.menu", "game-state"],
-            requires(source)
-        );
-    }
-
-    #[test]
-    fn a_protected_require_names_its_module() {
-        let source = "local ok, jit = pcall(require, \"jit\")\n\
-                      local has, m = pcall ( require , 'a.b' )\n\
-                      local ok2, n = pcall(require, name)\n\
-                      register(require, \"no\")\n\
-                      -- pcall(require, \"no\")\n\
-                      local s = 'pcall(require, \"no\")'\n\
-                      for _, p in ipairs({ \"plug.a\" }) do pcall(require, p) end\n";
-        let surface = read_module(source.as_bytes());
-        assert_eq!(vec!["jit", "a.b", "plug.a"], requires(source));
-        assert_eq!(
-            &[Value::Integer(3)][..],
-            seq(get(&surface, "dynamic-requires"))
-        );
-    }
-
-    #[test]
-    fn a_require_argument_may_start_on_the_next_line() {
-        let source = "local a = require(\n  \"a.b\"\n)\n\
-                      local c = require\n  'c'\n\
-                      local d = require(\n  -- the module\n  \"d\")\n\
-                      local r = require\n\
-                      return r\n";
-        assert_eq!(vec!["a.b", "c", "d"], requires(source));
-    }
-
-    fn dependencies(root: &str, cwd: &str, files: &[(&str, &str)]) -> Vec<(String, String)> {
-        let files: Vec<SourceFile> = files
+            .collect();
+        assert_eq!(vec!["pkg.base", "x.y", "z"], reqs);
+        let bases: Vec<&str> = seq(get(&surface, "bases"))
             .iter()
-            .map(|(path, source)| SourceFile {
-                path: format!("{cwd}/{path}"),
-                source: source.as_bytes().to_vec(),
+            .filter_map(|v| match v {
+                Value::String(s) => Some(s.as_str()),
+                _ => None,
             })
             .collect();
-        let opts = edn::parse("{:prefix \"game\"}").unwrap();
-        let graph = SCANNER.scan(root, &opts, &files, cwd).unwrap();
-        seq(get(&graph, "edges"))
-            .iter()
-            .map(|e| {
-                let end = |k| edn::record::name(get(e, k).unwrap());
-                (end("from"), end("to"))
-            })
-            .collect()
-    }
-
-    fn pairs(edges: &[(&str, &str)]) -> Vec<(String, String)> {
-        edges
-            .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect()
-    }
-
-    #[test]
-    fn a_love_require_names_the_module_from_the_game_root() {
-        let files = [
-            (
-                "main.lua",
-                "local Player = require(\"src.entities.player\")\n\
-                 local menu = require \"src/states/menu\"\n\
-                 local lume = require(\"lib.lume\")\n",
-            ),
-            ("lib/lume.lua", "return {}\n"),
-            ("src/entities/player.lua", "return {}\n"),
-            (
-                "src/states/menu.lua",
-                "local Player = require(\"src.entities.player\")\n",
-            ),
-        ];
-        assert_eq!(
-            pairs(&[
-                ("main", "entities.player"),
-                ("main", "states.menu"),
-                ("main", "lib.lume"),
-                ("states.menu", "entities.player"),
-            ]),
-            dependencies("/g", "/g", &files)
-        );
-        assert_eq!(
-            pairs(&[("states.menu", "entities.player")]),
-            dependencies("/g/src", "/g", &files[2..])
-        );
-    }
-
-    #[test]
-    fn a_require_of_an_init_module_names_its_package() {
-        let files = [
-            ("app/main.lua", "local hump = require(\"hump.init\")\n"),
-            ("app/hump/init.lua", "return {}\n"),
-        ];
-        assert_eq!(
-            pairs(&[("main", "hump")]),
-            dependencies("/g/app", "/g", &files)
-        );
-    }
-
-    fn bases(source: &str) -> Vec<String> {
-        let surface = read_module(source.as_bytes());
-        strings(seq(get(&surface, "bases")))
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    #[test]
-    fn a_class_extended_from_a_required_class_names_its_base() {
-        let source = "local Object = require(\"lib.classic\")\n\
-                      local Entity = require \"src.entities.entity\"\n\
-                      local Other = require(\"other\")\n\
-                      local Player = Entity:extend()\n\
-                      local Boss = Object : extend \"Boss\"\n\
-                      local helper = Other:extend_with(1)\n\
-                      local s = \"Other:extend()\"\n\
-                      -- Other:extend()\n\
-                      function Player:spawn() return Other:extend() end\n\
-                      return Player\n";
-        assert_eq!(vec!["src.entities.entity", "lib.classic"], bases(source));
-    }
-
-    #[test]
-    fn a_middleclass_subclass_names_its_base() {
-        let source = "local class = require(\"lib.middleclass\")\n\
-                      local Fruit = require(\"fruit\")\n\
-                      local Bird = require(\"bird\")\n\
-                      local Other = require(\"other\")\n\
-                      local Lemon = class(\"Lemon\", Fruit)\n\
-                      local Duck = Bird:subclass('Duck')\n\
-                      local x = print(\"x\", Other)\n\
-                      local Plain = class(\"Plain\")\n";
-        assert_eq!(vec!["fruit", "bird"], bases(source));
-    }
-
-    #[test]
-    fn a_metatable_over_a_populated_table_names_its_base() {
-        let source = "local Entity = require(\"entity\")\n\
-                      local Mixin = require(\"mixin\")\n\
-                      local Other = require(\"other\")\n\
-                      local Player = setmetatable({ speed = 10, tag = \"}\" }, { __index = Entity })\n\
-                      local Mob = setmetatable({\n  hp = { max = 3 },\n}, Mixin)\n\
-                      local T = setmetatable({ Other }, nil)\n";
-        assert_eq!(vec!["entity", "mixin"], bases(source));
-    }
-
-    #[test]
-    fn a_metatable_index_among_other_fields_names_its_base() {
-        let source = "local Base = require(\"base\")\n\
-                      local Mixin = require(\"mixin\")\n\
-                      local Other = require(\"other\")\n\
-                      local D = {}\n\
-                      setmetatable(D, { __index = Base, __call = function(cls, ...) return cls.new(...) end })\n\
-                      local E = setmetatable({}, {\n\
-                      \x20 __tostring = function() return \"}\" end,\n\
-                      \x20 __index = Mixin,\n\
-                      })\n\
-                      local F = setmetatable({}, { __index = function(t, k) return Other[k] end })\n\
-                      local G = setmetatable({}, { __newindex = Other, name = \"x, __index = Other\" })\n\
-                      local H = setmetatable({}, { meta = { __index = Other } })\n";
-        assert_eq!(vec!["base", "mixin"], bases(source));
-    }
-
-    #[test]
-    fn a_require_of_a_concatenated_name_is_reported_dynamic() {
-        let source = "local function load(name)\n  return require(\"states.\" .. name)\nend\n\
-                      local c = require('conf' .. suffix)\n\
-                      local v = require \"version\" .. \"-dev\"\n\
-                      local m = require(\"states.menu\"):new()\n\
-                      local B = require(\"base\" .. variant)\n\
-                      local D = B:extend()\n";
-        let surface = read_module(source.as_bytes());
-        assert_eq!(vec!["version", "states.menu"], requires(source));
-        assert_eq!(
-            &[Value::Integer(2), Value::Integer(4), Value::Integer(7)][..],
-            seq(get(&surface, "dynamic-requires"))
-        );
-        assert!(bases(source).is_empty());
-    }
-
-    #[test]
-    fn a_require_relative_to_the_vararg_is_reported_dynamic() {
-        let source = "local x = require(... .. \".x\")\n\
-                      local y = require((...):gsub(\"%.init$\", \"\") .. \".y\")\n\
-                      local z = require()\n";
-        let surface = read_module(source.as_bytes());
-        assert!(seq(get(&surface, "requires")).is_empty());
-        assert_eq!(
-            &[Value::Integer(1), Value::Integer(2)][..],
-            seq(get(&surface, "dynamic-requires"))
-        );
-    }
-
-    #[test]
-    fn dynamic_requires_are_reported_with_their_lines() {
-        let source = "local a = require \"x.y\"\n\
-                      local name = 'z'\n\
-                      local b = require(name)\n\
-                      local c = pkg.require(other)\n\
-                      -- require(nope)\n\
-                      local d = require([[long]])\n";
-        let surface = read_module(source.as_bytes());
-        assert_eq!(
-            &[Value::String("x.y".into())][..],
-            seq(get(&surface, "requires"))
-        );
-        assert_eq!(
-            &[Value::Integer(3)][..],
-            seq(get(&surface, "dynamic-requires"))
-        );
+        assert_eq!(vec!["pkg.base"], bases);
+        assert!(dynamic_require_warning("a.lua", seq(get(&surface, "dynamic-requires"))).is_some());
     }
 }

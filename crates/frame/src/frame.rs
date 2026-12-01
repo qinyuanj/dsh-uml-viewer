@@ -1,50 +1,16 @@
 use edn::Value;
-use scene::Rect;
 use scene::document::ViewState;
+use scene::{GRADE_WORST, Rect};
 use serde_json::{Map, Value as Json, json};
 
-use crate::commands::{self, Command, EdgeCommand, PopupRow};
-use crate::legend;
+use crate::commands;
 use crate::lod::{self, Tier};
 use crate::strings::Lang;
 use crate::theme::{self, Role, RowMarker};
 
-/// The `schema` tag every frame carries.
 pub const SCHEMA: &str = "dsh-uml-viewer/scene-frame";
-/// The frame schema version.
 pub const VERSION: u64 = 1;
 
-/// The scene-space draw lists of one view: class boxes, packages, badges
-/// and ports, then the edges. A pure function of the scene, the selection
-/// and the hover.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Layers {
-    pub world: Vec<Command>,
-    pub edges: Vec<EdgeCommand>,
-}
-
-pub fn layers(
-    scene: &Value,
-    selected: Option<&Value>,
-    hover: Option<&Value>,
-    lang: Lang,
-) -> Layers {
-    Layers {
-        world: commands::commands(scene, selected, hover, lang),
-        edges: commands::edge_commands(scene, selected, hover),
-    }
-}
-
-/// Screen-space chrome over the canvas (#46, ADR 0015): the hover popup, and
-/// nothing else. The title, the proposal banner, the return line, the status
-/// line and the centred hint the resident used to draw live in the panel's own
-/// DOM now, so this list stays empty unless the pointer is over something with
-/// rows.
-pub fn chrome(state: &ViewState, width: f64, height: f64) -> Vec<Command> {
-    commands::popup(state, width, height).into_iter().collect()
-}
-
-/// One drawable view.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub width: f64,
@@ -54,13 +20,10 @@ pub struct Frame {
     pub zoom: f64,
     pub tier: Tier,
     pub waiting: bool,
-    pub layers: Layers,
-    pub chrome: Vec<Command>,
-    /// The diagram's legend, worded in the language this frame was built in
-    /// (#50): what the drawing means, not part of the drawing.
-    pub legend: legend::Legend,
-    /// The document-level duplicate-structure summary (#91), additive panel
-    /// data. `null` when no dry snapshot was read: absence is unmeasured.
+    pub world: Vec<Json>,
+    pub edges: Vec<Json>,
+    pub chrome: Vec<Json>,
+    pub legend: Json,
     pub dry: Option<Json>,
 }
 
@@ -113,15 +76,64 @@ fn dry_json(value: &edn::Value) -> Json {
     })
 }
 
-/// The zoom a view paints at: a non-positive zoom (never fitted) is 1.
+fn legend_json(lang: Lang) -> Json {
+    let t = &lang.text().legend;
+    let box_row = |id, label, shape, fill, stroke| json!({"id": id, "label": label, "sample": {"kind": "box", "shape": shape, "fill": role_json(fill), "stroke": role_json(stroke), "dimmed": false}});
+    let line_row = |id, label, stroke, dimmed| json!({"id": id, "label": label, "sample": {"kind": "line", "stroke": role_json(stroke), "dimmed": dimmed}});
+    json!({
+        "sections": [
+            {
+                "id": "shapes",
+                "title": t.shapes,
+                "rows": [
+                    box_row("class-box", t.class_box, "rect", Role::QualityFill(Some(3.0)), Role::QualityStroke(Some(3.0))),
+                    box_row("component-box", t.component_box, "rect", Role::PackageFill(Some(7.0)), Role::PackageStroke(Some(7.0))),
+                    box_row("foreign-package", t.foreign_package, "oval", Role::QualityFill(Some(GRADE_WORST)), Role::QualityStroke(Some(GRADE_WORST))),
+                ],
+            },
+            {
+                "id": "quality",
+                "title": t.quality,
+                "rows": [
+                    {"id": "quality-ramp", "label": t.quality_ramp, "sample": {"kind": "ramp", "stops": [role_json(Role::QualityFill(Some(0.0))), role_json(Role::QualityFill(Some(5.0))), role_json(Role::QualityFill(Some(10.0)))]}},
+                    {"id": "no-data", "label": t.no_data, "sample": {"kind": "dot", "fill": role_json(Role::NoData)}},
+                    box_row("selected", t.selected, "rect", Role::QualityFill(Some(3.0)), Role::Selected),
+                ],
+            },
+            {
+                "id": "relations",
+                "title": t.relations,
+                "rows": [
+                    line_row("relation", t.relation, Role::Relation, false),
+                    line_row("violation", t.violation, Role::Violation, false),
+                    line_row("relation-hover", t.relation_hover, Role::RelationHover, false),
+                    line_row("dependency-chain", t.dependency_chain, Role::DependencyChain, false),
+                    line_row("dimmed", t.dimmed, Role::Relation, true),
+                ],
+            },
+        ],
+    })
+}
+
 pub fn paint_zoom(state: &ViewState) -> f64 {
     if state.zoom > 0.0 { state.zoom } else { 1.0 }
 }
 
-/// The frame of `state` in a `width` x `height` viewport (points), with the
-/// resident-laid-out text in `lang`.
 pub fn build(state: &ViewState, width: f64, height: f64, lang: Lang) -> Frame {
     let zoom = paint_zoom(state);
+    let (world, edges) = if state.waiting {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            commands::world(
+                &state.scene,
+                state.selected.as_ref(),
+                state.hover.as_ref(),
+                lang,
+            ),
+            commands::edges(&state.scene, state.selected.as_ref(), state.hover.as_ref()),
+        )
+    };
     Frame {
         width,
         height,
@@ -130,21 +142,10 @@ pub fn build(state: &ViewState, width: f64, height: f64, lang: Lang) -> Frame {
         zoom,
         tier: lod::tier(zoom),
         waiting: state.waiting,
-        layers: if state.waiting {
-            Layers {
-                world: Vec::new(),
-                edges: Vec::new(),
-            }
-        } else {
-            layers(
-                &state.scene,
-                state.selected.as_ref(),
-                state.hover.as_ref(),
-                lang,
-            )
-        },
-        chrome: chrome(state, width, height),
-        legend: legend::legend(lang),
+        world,
+        edges,
+        chrome: commands::popup(state, width, height).into_iter().collect(),
+        legend: legend_json(lang),
         dry: state
             .document
             .as_ref()
@@ -164,10 +165,10 @@ impl Frame {
             "lod": tier_name(self.tier),
             "waiting": self.waiting,
             "style": style(),
-            "world": self.layers.world.iter().map(world_json).collect::<Vec<_>>(),
-            "edges": self.layers.edges.iter().map(edge_json).collect::<Vec<_>>(),
-            "chrome": self.chrome.iter().map(chrome_json).collect::<Vec<_>>(),
-            "legend": legend::json(&self.legend),
+            "world": self.world,
+            "edges": self.edges,
+            "chrome": self.chrome,
+            "legend": self.legend,
         });
         if let Some(dry) = &self.dry
             && let Some(object) = json.as_object_mut()
@@ -177,12 +178,6 @@ impl Frame {
         json
     }
 
-    /// The frame plus the optional bounded hover metadata (#26): the resident's
-    /// frame, whose dependency-tooltip rows and bundled-edge `via-ids` the panel
-    /// cannot derive from the strokes themselves. The golden path
-    /// ([`Frame::to_json_string`]) deliberately omits it, so the checked-in
-    /// fixtures stay byte for byte what they were; a consumer that does not know
-    /// the field ignores it (version 1, additive).
     pub fn to_json_with_hover(&self, scene: &Value) -> Json {
         let mut json = self.to_json();
         if let Some(object) = json.as_object_mut() {
@@ -191,7 +186,6 @@ impl Frame {
         json
     }
 
-    /// [`Frame::to_json_with_hover`] as the writer's bytes.
     pub fn to_json_string_with_hover(&self, scene: &Value) -> String {
         let mut text =
             serde_json::to_string_pretty(&self.to_json_with_hover(scene)).expect("frame JSON");
@@ -199,7 +193,6 @@ impl Frame {
         text
     }
 
-    /// Pretty JSON with sorted keys and a final newline: the golden bytes.
     pub fn to_json_string(&self) -> String {
         let mut text = serde_json::to_string_pretty(&self.to_json()).expect("frame JSON");
         text.push('\n');
@@ -215,7 +208,7 @@ pub fn tier_name(tier: Tier) -> &'static str {
     }
 }
 
-fn f32n(x: f32) -> Json {
+pub(crate) fn f32n(x: f32) -> Json {
     let value: f64 = x.to_string().parse().unwrap_or(x as f64);
     json!(value)
 }
@@ -252,8 +245,6 @@ fn style() -> Json {
     })
 }
 
-/// A color role: `{"role": name}`, plus `grade` (0-10, null unmeasured) or
-/// `ratio` (0-1, null unknown) for the quality roles.
 pub fn role_json(role: Role) -> Json {
     let mut map = Map::new();
     map.insert("role".into(), json!(role.name()));
@@ -272,398 +263,18 @@ pub fn role_json(role: Role) -> Json {
     Json::Object(map)
 }
 
-fn id_json(id: &Option<Value>) -> Json {
-    match id {
-        Some(v) => json!(edn::encode(v).unwrap_or_default()),
-        None => Json::Null,
-    }
+pub(crate) fn id_json(id: Option<&Value>) -> Json {
+    id.map_or(Json::Null, |v| json!(edn::encode(v).unwrap_or_default()))
 }
 
-fn rect_json(r: &Rect) -> Json {
+pub(crate) fn rect_json(r: &Rect) -> Json {
     json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h})
 }
 
-fn point(p: &[f64; 2]) -> Json {
+pub(crate) fn point(p: &[f64; 2]) -> Json {
     json!([p[0], p[1]])
 }
 
-fn marker_json(m: &RowMarker) -> Json {
+pub(crate) fn marker_json(m: &RowMarker) -> Json {
     json!({"wash": role_json(m.wash), "bar": role_json(m.bar), "barWidth": f32n(m.bar_width)})
-}
-
-fn object(pairs: Vec<(&str, Json)>) -> Json {
-    Json::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
-}
-
-fn world_json(c: &Command) -> Json {
-    let mut fields = command_fields(c);
-    if let Json::Object(map) = &mut fields {
-        map.insert("lod".into(), json!(tier_name(c.tier())));
-        map.insert(
-            "bounds".into(),
-            c.bounds().map_or(Json::Null, |b| rect_json(&b)),
-        );
-    }
-    fields
-}
-
-fn chrome_json(c: &Command) -> Json {
-    command_fields(c)
-}
-
-fn command_fields(c: &Command) -> Json {
-    let kind = ("kind", json!(c.kind()));
-    match c {
-        Command::Package {
-            id,
-            rect,
-            text,
-            band,
-            size,
-            max_w,
-            missing,
-            missing_count,
-            grade,
-            fill,
-            stroke,
-            stroke_width,
-            ink,
-            selected,
-            related,
-            dimmed,
-            ..
-        } => object(vec![
-            kind,
-            ("id", id_json(id)),
-            ("rect", rect_json(rect)),
-            ("text", json!(text)),
-            ("band", json!(band)),
-            ("grade", json!(grade)),
-            ("size", json!(size)),
-            ("maxW", json!(max_w)),
-            ("missing", json!(missing)),
-            ("missingCount", json!(missing_count)),
-            ("fill", role_json(*fill)),
-            ("stroke", role_json(*stroke)),
-            ("strokeWidth", f32n(*stroke_width)),
-            ("ink", role_json(*ink)),
-            ("selected", json!(selected)),
-            ("related", json!(related)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Class {
-            rect,
-            shape,
-            band,
-            id,
-            missing,
-            grade,
-            fill,
-            stroke,
-            stroke_width,
-            selected,
-            hovered,
-            related,
-            owner_id,
-            dimmed,
-            ..
-        } => object(vec![
-            kind,
-            ("id", id_json(id)),
-            ("owner", id_json(owner_id)),
-            ("rect", rect_json(rect)),
-            ("shape", json!(shape)),
-            ("band", json!(band)),
-            ("grade", json!(grade)),
-            ("missing", json!(missing)),
-            ("fill", role_json(*fill)),
-            ("stroke", role_json(*stroke)),
-            ("strokeWidth", f32n(*stroke_width)),
-            ("selected", json!(selected)),
-            ("hovered", json!(hovered)),
-            ("related", json!(related)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Quality {
-            owner,
-            id,
-            text,
-            band,
-            grade,
-            radius,
-            x,
-            y,
-            fill,
-            stroke,
-            ink,
-            owner_id,
-            dimmed,
-            ..
-        } => object(vec![
-            kind,
-            ("id", id_json(id)),
-            ("owner", id_json(owner_id)),
-            ("of", json!(owner)),
-            ("text", json!(text)),
-            ("band", json!(band)),
-            ("grade", json!(grade)),
-            ("center", json!([x, y])),
-            ("radius", json!(radius)),
-            ("fill", role_json(*fill)),
-            ("stroke", role_json(*stroke)),
-            ("ink", role_json(*ink)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Marker {
-            text,
-            x,
-            y,
-            size,
-            color,
-            owner_id,
-            dimmed,
-            ..
-        }
-        | Command::Level {
-            text,
-            x,
-            y,
-            size,
-            color,
-            owner_id,
-            dimmed,
-            ..
-        } => object(vec![
-            kind,
-            ("owner", id_json(owner_id)),
-            ("text", json!(text)),
-            ("at", json!([x, y])),
-            ("size", json!(size)),
-            ("ink", role_json(*color)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Band {
-            x,
-            w,
-            y,
-            color,
-            owner_id,
-            dimmed,
-            ..
-        } => object(vec![
-            kind,
-            ("owner", id_json(owner_id)),
-            ("from", json!([x, y])),
-            ("to", json!([x + w, y])),
-            ("stroke", role_json(*color)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Rule {
-            x,
-            y,
-            w,
-            color,
-            owner_id,
-            dimmed,
-        } => object(vec![
-            kind,
-            ("owner", id_json(owner_id)),
-            ("from", json!([x + 6.0, y])),
-            ("to", json!([x + w - 6.0, y])),
-            ("stroke", role_json(*color)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Text {
-            role,
-            italic,
-            bold,
-            center,
-            x,
-            y,
-            text,
-            size,
-            top,
-            h,
-            max_w,
-            ink,
-            owner_id,
-            dimmed,
-            ..
-        } => object(vec![
-            kind,
-            ("owner", id_json(owner_id)),
-            ("line", json!(role)),
-            ("text", json!(text)),
-            ("x", json!(x)),
-            ("top", json!(top.unwrap_or(*y))),
-            ("slot", json!(h.unwrap_or(*size))),
-            ("size", json!(size)),
-            ("maxW", json!(max_w)),
-            ("italic", json!(italic)),
-            ("bold", json!(bold)),
-            ("center", json!(center)),
-            ("ink", role_json(*ink)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::NoData {
-            text,
-            right,
-            y,
-            size,
-            color,
-            owner_id,
-            dimmed,
-            ..
-        } => object(vec![
-            kind,
-            ("owner", id_json(owner_id)),
-            ("text", json!(text)),
-            ("right", json!(right)),
-            ("y", json!(y)),
-            ("size", json!(size)),
-            ("ink", role_json(*color)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::ChildWash {
-            rect,
-            marker,
-            owner_id,
-            dimmed,
-        } => object(vec![
-            kind,
-            ("owner", id_json(owner_id)),
-            ("rect", rect_json(rect)),
-            ("marker", marker_json(marker)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::PortLink {
-            behind,
-            tip,
-            color,
-            owner_id,
-            dimmed,
-        } => object(vec![
-            kind,
-            ("owner", id_json(owner_id)),
-            ("behind", point(behind)),
-            ("tip", point(tip)),
-            ("stroke", role_json(*color)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Port {
-            id,
-            rect,
-            text,
-            marked,
-            fill,
-            stroke,
-            stroke_width,
-            ink,
-            owner_id,
-            dimmed,
-        } => object(vec![
-            kind,
-            ("id", id_json(id)),
-            ("owner", id_json(owner_id)),
-            ("rect", rect_json(rect)),
-            ("text", json!(text)),
-            ("marked", json!(marked)),
-            ("fill", role_json(*fill)),
-            ("stroke", role_json(*stroke)),
-            ("strokeWidth", f32n(*stroke_width)),
-            ("ink", role_json(*ink)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        Command::Popup {
-            x,
-            y,
-            w,
-            h,
-            fill,
-            border,
-            rows,
-        } => object(vec![
-            kind,
-            ("rect", json!({"x": x, "y": y, "w": w, "h": h})),
-            ("fill", role_json(*fill)),
-            ("border", role_json(*border)),
-            (
-                "rows",
-                Json::Array(rows.iter().map(popup_row_json).collect()),
-            ),
-        ]),
-    }
-}
-
-fn popup_row_json(row: &PopupRow) -> Json {
-    json!({"text": row.text, "violating": row.violating, "ink": role_json(row.color)})
-}
-
-fn edge_json(e: &EdgeCommand) -> Json {
-    let lod = ("lod", json!(tier_name(e.tier())));
-    match e {
-        EdgeCommand::Stroke {
-            from,
-            to,
-            points,
-            color,
-            width,
-            hot,
-            warm,
-            dimmed,
-        } => object(vec![
-            ("kind", json!("stroke")),
-            lod,
-            ("from", id_json(from)),
-            ("to", id_json(to)),
-            ("points", Json::Array(points.iter().map(point).collect())),
-            ("stroke", role_json(*color)),
-            ("width", f32n(*width)),
-            ("hot", json!(hot)),
-            ("warm", json!(warm)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        EdgeCommand::Head {
-            from,
-            to,
-            head,
-            tip,
-            behind,
-            color,
-            fill,
-            width,
-            hot,
-            warm,
-            dimmed,
-        } => object(vec![
-            ("kind", json!("head")),
-            lod,
-            ("from", id_json(from)),
-            ("to", id_json(to)),
-            ("head", json!(head)),
-            ("tip", point(tip)),
-            ("behind", point(behind)),
-            ("stroke", role_json(*color)),
-            ("fill", role_json(*fill)),
-            ("width", f32n(*width)),
-            ("hot", json!(hot)),
-            ("warm", json!(warm)),
-            ("dimmed", json!(dimmed)),
-        ]),
-        EdgeCommand::Indicator {
-            id,
-            points,
-            violating,
-            color,
-            dimmed,
-        } => object(vec![
-            ("kind", json!("indicator")),
-            lod,
-            ("id", id_json(id)),
-            ("points", Json::Array(points.iter().map(point).collect())),
-            ("violating", json!(violating)),
-            ("fill", role_json(*color)),
-            ("dimmed", json!(dimmed)),
-        ]),
-    }
 }

@@ -225,12 +225,6 @@ pub fn rgba(role: Role) -> Rgba {
     Rgba { r, g, b, a }
 }
 
-/// The palette color of a role without its alpha.
-pub fn rgb(role: Role) -> Rgb {
-    let c = rgba(role);
-    Rgb(c.r, c.g, c.b)
-}
-
 /// The shared target/member/hover row marker: a translucent gold wash and
 /// an opaque gold rule at the row's left edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -250,16 +244,11 @@ pub fn row_marker() -> RowMarker {
 
 pub mod fonts {
     pub const BODY: f32 = 18.0;
-    pub const TITLE: f32 = 18.0;
-    /// Canvas class, member and package text: the size the layout's 8px a
-    /// char estimate sizes boxes for, so labels draw at one size.
     pub const CANVAS: f32 = 16.0;
     pub const BADGE: f32 = 9.0;
     pub const LEVEL: f32 = 11.0;
     pub const MARKER: f32 = 12.0;
-    pub const CODE: f32 = 13.0;
     pub const PORT: f32 = 10.0;
-    /// Screen-space chrome text (banner, return line, hints, popup rows).
     pub const CHROME: f32 = 18.0;
 }
 
@@ -270,13 +259,11 @@ pub mod radius {
     pub const ROW_WASH: f32 = 2.0;
 }
 
-/// Baseline point widths at DPI scale 1: never multiplied by canvas zoom.
 pub mod widths {
     pub const CLASS: f32 = 2.5;
     pub const PACKAGE: f32 = 2.0;
     pub const SELECTED: f32 = 3.5;
     pub const EDGE: f32 = 1.6;
-    pub const EDGE_HOT: f32 = 2.8;
     pub const EDGE_VIOLATING: f32 = 2.4;
     pub const EDGE_VIOLATING_HOT: f32 = 3.2;
     pub const BAND: f32 = 2.0;
@@ -334,14 +321,6 @@ pub const ALPHA_POPUP: u8 = 240;
 pub const ALPHA_ROW_WASH: u8 = 32;
 /// The plate behind chrome text: the canvas at 92% (235/255).
 pub const ALPHA_CHROME_PLATE: u8 = 235;
-
-pub fn band_color(band: &str) -> Rgb {
-    match band {
-        "yellow" => BAND_YELLOW,
-        "green" => BAND_GREEN,
-        _ => BAND_RED,
-    }
-}
 
 fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     let channel = |x: u8, y: u8| (x as f64 + t * (y as f64 - x as f64) + 0.5).floor() as u8;

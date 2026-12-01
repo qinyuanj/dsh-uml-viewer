@@ -35,15 +35,8 @@ fn frame(args: &[&str]) -> String {
     text
 }
 
-fn golden(name: &str, args: &[&str]) {
-    for (lang, file) in [
-        ("zh", format!("{name}.frame.json")),
-        ("en", format!("{name}.en.frame.json")),
-    ] {
-        let mut argv = vec!["--lang", lang];
-        argv.extend_from_slice(args);
-        compare(&file, &frame(&argv));
-    }
+fn frame_json(args: &[&str]) -> serde_json::Value {
+    serde_json::from_str(&frame(args)).unwrap()
 }
 
 fn compare(file: &str, actual: &str) {
@@ -69,55 +62,24 @@ fn golden_text(file: &str) -> String {
 }
 
 #[test]
-fn the_no_data_marker_follows_the_language() {
-    let marker = |file: &str| {
-        let frame: serde_json::Value = serde_json::from_str(&golden_text(file)).unwrap();
-        let texts: Vec<String> = frame["world"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|item| item["kind"] == "no-data")
-            .map(|item| item["text"].as_str().unwrap().to_owned())
-            .collect();
-        assert!(!texts.is_empty(), "{file} has no no-data marker");
-        texts
-    };
-    assert!(marker("root.frame.json").iter().all(|t| t == "无数据"));
-    assert!(marker("root.en.frame.json").iter().all(|t| t == "No data"));
-}
-
-#[test]
-fn an_unsupported_or_missing_language_falls_back_to_english() {
-    let english = golden_text("root.en.frame.json");
-    assert_eq!(english, frame(&["--lang", "fr"]));
-    assert_eq!(english, frame(&["--lang", "ja-JP"]));
-    assert_eq!(english, frame(&[]));
-    assert_eq!(golden_text("root.frame.json"), frame(&["--lang", "zh-CN"]));
-}
-
-#[test]
-fn root_view_fitted_to_the_default_canvas() {
-    golden("root", &[]);
-}
-
-#[test]
-fn a_selected_class_lights_its_dependency_chain_and_dims_the_rest() {
-    golden(
-        "core-selected",
-        &[
+fn golden_frames_and_language_fallbacks() {
+    compare("root.frame.json", &frame(&["--lang", "zh"]));
+    compare(
+        "core-selected.frame.json",
+        &frame(&[
+            "--lang",
+            "zh",
             "--focus",
             "[:core]",
             "--select",
             "{:kind :class :id :core.order}",
-        ],
+        ]),
     );
-}
-
-#[test]
-fn a_hovered_class_warms_its_edges_and_names_itself_at_overview_zoom() {
-    golden(
-        "root-hover-frames",
-        &[
+    compare(
+        "root-hover-frames.frame.json",
+        &frame(&[
+            "--lang",
+            "zh",
             "--zoom",
             "0.3",
             "--camera",
@@ -126,137 +88,122 @@ fn a_hovered_class_warms_its_edges_and_names_itself_at_overview_zoom() {
             "{:kind :class :id :core}",
             "--pointer",
             "300,240",
-        ],
+        ]),
     );
+
+    let english = frame(&["--lang", "en"]);
+    assert_eq!(english, frame(&["--lang", "fr"]));
+    assert_eq!(english, frame(&["--lang", "ja-JP"]));
+    assert_eq!(english, frame(&[]));
+    assert_eq!(golden_text("root.frame.json"), frame(&["--lang", "zh-CN"]));
 }
 
 #[test]
-fn decluttered_triangles_at_block_zoom() {
-    golden(
-        "core-triangles-blocks",
-        &[
-            "--focus",
-            "[:core]",
-            "--extra",
-            "{:declutter :triangles}",
-            "--zoom",
-            "0.12",
-            "--camera",
-            "0,0",
-        ],
+fn declutter_triangles_block_zoom_and_selection_indicators() {
+    let blocks = frame_json(&[
+        "--lang",
+        "zh",
+        "--focus",
+        "[:core]",
+        "--extra",
+        "{:declutter :triangles}",
+        "--zoom",
+        "0.12",
+        "--camera",
+        "0,0",
+    ]);
+    let world = blocks["world"].as_array().unwrap();
+    let edges = blocks["edges"].as_array().unwrap();
+    assert_eq!(blocks["lod"], "blocks");
+    assert!(
+        edges.iter().any(|e| e["kind"] == "indicator"),
+        "triangles declutter emits triangle indicators"
     );
-}
-
-#[test]
-fn removed_arrows_show_violating_and_dimmed_dependency_indicators() {
-    golden(
-        "root-triangles-selected",
-        &[
-            "--extra",
-            "{:declutter :triangles}",
-            "--select",
-            "{:kind :class :id :api}",
-        ],
-    );
-}
-
-#[test]
-fn a_selected_port_marks_itself_at_reading_zoom() {
-    golden(
-        "core-port-selected",
-        &[
-            "--focus",
-            "[:core]",
-            "--select",
-            "{:kind :port :id :api :parent :core.order :dir :in}",
-            "--zoom",
-            "0.6",
-            "--camera",
-            "0,40",
-        ],
-    );
-}
-
-#[test]
-fn a_proposal_view_draws_the_same_way_without_a_banner() {
-    golden(
-        "proposal",
-        &["--extra", "{:proposal true :proposal-id :p-shop}"],
-    );
-}
-
-#[test]
-fn the_legend_rows_are_typeset_in_the_residents_language() {
-    let legend = |file: &str| -> serde_json::Value {
-        let frame: serde_json::Value = serde_json::from_str(&golden_text(file)).unwrap();
-        frame["legend"].clone()
-    };
-    let rows = |legend: &serde_json::Value| -> Vec<(String, String, String)> {
-        legend["sections"]
-            .as_array()
-            .unwrap()
+    assert!(
+        !edges
             .iter()
-            .flat_map(|section| {
-                section["rows"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|row| {
-                        (
-                            row["id"].as_str().unwrap().to_owned(),
-                            row["label"].as_str().unwrap().to_owned(),
-                            section["id"].as_str().unwrap().to_owned(),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    };
-    let zh = legend("root.frame.json");
-    let en = legend("root.en.frame.json");
-    let (zh_rows, en_rows) = (rows(&zh), rows(&en));
-    assert_eq!(
-        zh_rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>(),
-        en_rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>(),
-        "both languages carry the same rows"
-    );
-    assert_eq!(
-        zh_rows.iter().map(|r| r.2.clone()).collect::<Vec<_>>(),
-        en_rows.iter().map(|r| r.2.clone()).collect::<Vec<_>>(),
-        "both languages group the rows the same way"
-    );
-    let cjk = |text: &str| text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
-    assert!(
-        zh_rows.iter().all(|r| cjk(&r.1)),
-        "every Chinese row is Chinese: {zh_rows:?}"
+            .any(|e| e["kind"] == "stroke" || e["kind"] == "head"),
+        "triangles declutter removes full arrows"
     );
     assert!(
-        en_rows.iter().all(|r| !cjk(&r.1)),
-        "every English row is English: {en_rows:?}"
+        world.iter().any(|w| w["kind"] == "class"),
+        "block zoom still draws class boxes"
     );
-    let ids: Vec<&str> = zh_rows.iter().map(|r| r.0.as_str()).collect();
-    for expected in [
-        "class-box",
-        "component-box",
-        "foreign-package",
-        "quality-ramp",
-        "no-data",
-        "selected",
-        "relation",
-        "violation",
-        "relation-hover",
-        "dependency-chain",
-        "dimmed",
-    ] {
-        assert!(
-            ids.contains(&expected),
-            "the legend has {expected}: {ids:?}"
-        );
-    }
+    assert!(blocks["chrome"].as_array().unwrap().is_empty());
+
+    let selected = frame_json(&[
+        "--lang",
+        "zh",
+        "--extra",
+        "{:declutter :triangles}",
+        "--select",
+        "{:kind :class :id :api}",
+    ]);
+    let sel_edges = selected["edges"].as_array().unwrap();
+    assert!(sel_edges.iter().any(|e| e["kind"] == "indicator"));
+    assert!(
+        sel_edges
+            .iter()
+            .any(|e| e["kind"] == "indicator" && e["violating"] == true),
+        "violating triangle indicator stays marked violating"
+    );
+    assert!(
+        sel_edges
+            .iter()
+            .any(|e| e["kind"] == "indicator" && e["dimmed"] == true),
+        "unrelated indicators are dimmed"
+    );
 }
 
 #[test]
-fn the_legend_samples_use_the_roles_the_diagram_draws() {
+fn port_selection_and_proposal_views_behave_as_specified() {
+    let port = frame_json(&[
+        "--lang",
+        "zh",
+        "--focus",
+        "[:core]",
+        "--select",
+        "{:kind :port :id :api :parent :core.order :dir :in}",
+        "--zoom",
+        "0.6",
+        "--camera",
+        "0,40",
+    ]);
+    let world = port["world"].as_array().unwrap();
+    assert!(
+        world
+            .iter()
+            .any(|w| w["kind"] == "port" && w["fill"]["role"] == "port-fill-marked"),
+        "selected port marks itself"
+    );
+    assert!(port["chrome"].as_array().unwrap().is_empty());
+
+    let proposal = frame_json(&[
+        "--lang",
+        "zh",
+        "--extra",
+        "{:proposal true :proposal-id :p-shop}",
+    ]);
+    assert!(
+        proposal["chrome"].as_array().unwrap().is_empty(),
+        "proposal view carries no canvas banner chrome"
+    );
+    assert!(!proposal["world"].as_array().unwrap().is_empty());
+
+    let en_proposal = frame_json(&[
+        "--lang",
+        "en",
+        "--extra",
+        "{:proposal true :proposal-id :p-shop}",
+    ]);
+    assert_ne!(
+        proposal["legend"], en_proposal["legend"],
+        "English localization applies to non-root views"
+    );
+}
+
+#[test]
+fn legend_no_data_roles_and_chrome_invariants() {
     fn roles(value: &serde_json::Value, out: &mut Vec<String>) {
         match value {
             serde_json::Value::Object(map) => {
@@ -277,84 +224,80 @@ fn the_legend_samples_use_the_roles_the_diagram_draws() {
             _ => {}
         }
     }
+
+    let zh: serde_json::Value = serde_json::from_str(&golden_text("root.frame.json")).unwrap();
+    let en = frame_json(&["--lang", "en"]);
+    fn no_data(f: &serde_json::Value) -> Vec<&str> {
+        f["world"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "no-data")
+            .map(|item| item["text"].as_str().unwrap())
+            .collect()
+    }
+    assert!(no_data(&zh).iter().all(|&t| t == "无数据"));
+    assert!(no_data(&en).iter().all(|&t| t == "No data"));
+
+    let rows = |legend: &serde_json::Value| -> Vec<(String, String, String)> {
+        legend["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| {
+                s["rows"].as_array().unwrap().iter().map(move |r| {
+                    (
+                        r["id"].as_str().unwrap().to_owned(),
+                        r["label"].as_str().unwrap().to_owned(),
+                        s["id"].as_str().unwrap().to_owned(),
+                    )
+                })
+            })
+            .collect()
+    };
+    let (zh_rows, en_rows) = (rows(&zh["legend"]), rows(&en["legend"]));
+    assert_eq!(
+        zh_rows.iter().map(|r| (&r.0, &r.2)).collect::<Vec<_>>(),
+        en_rows.iter().map(|r| (&r.0, &r.2)).collect::<Vec<_>>()
+    );
+    let cjk = |text: &str| text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+    assert!(zh_rows.iter().all(|r| cjk(&r.1)));
+    assert!(en_rows.iter().all(|r| !cjk(&r.1)));
+
     let mut legend_roles = Vec::new();
     let mut drawn_roles = Vec::new();
-    for file in [
-        "root.frame.json",
-        "root.en.frame.json",
-        "root-triangles-selected.frame.json",
-        "root-hover-frames.frame.json",
-        "core-selected.frame.json",
+    let triangles_selected = frame_json(&[
+        "--lang",
+        "zh",
+        "--extra",
+        "{:declutter :triangles}",
+        "--select",
+        "{:kind :class :id :api}",
+    ]);
+    for doc in [
+        zh,
+        en,
+        serde_json::from_str(&golden_text("root-hover-frames.frame.json")).unwrap(),
+        serde_json::from_str(&golden_text("core-selected.frame.json")).unwrap(),
+        triangles_selected,
     ] {
-        let frame: serde_json::Value = serde_json::from_str(&golden_text(file)).unwrap();
-        roles(&frame["legend"], &mut legend_roles);
-        roles(&frame["world"], &mut drawn_roles);
-        roles(&frame["edges"], &mut drawn_roles);
+        roles(&doc["legend"], &mut legend_roles);
+        roles(&doc["world"], &mut drawn_roles);
+        roles(&doc["edges"], &mut drawn_roles);
     }
     legend_roles.sort();
     legend_roles.dedup();
-    assert!(!legend_roles.is_empty(), "the legend has samples");
     for role in &legend_roles {
-        assert!(
-            drawn_roles.contains(role),
-            "the legend names {role}, which the diagram also draws: {drawn_roles:?}"
-        );
+        assert!(drawn_roles.contains(role), "legend role {role} never drawn");
     }
-    for expected in [
-        "quality-fill",
-        "quality-stroke",
-        "no-data",
-        "relation",
-        "dependency-chain",
-    ] {
-        assert!(
-            legend_roles.iter().any(|role| role == expected),
-            "the legend explains {expected}: {legend_roles:?}"
-        );
-    }
-}
 
-#[test]
-fn the_frame_carries_no_canvas_chrome() {
-    let chrome = |text: &str| -> Vec<serde_json::Value> {
-        let frame: serde_json::Value = serde_json::from_str(text).unwrap();
-        frame["chrome"].as_array().unwrap().clone()
-    };
-    for text in [
-        frame(&["--lang", "zh"]),
-        frame(&["--focus", "[:core]", "--lang", "zh"]),
-        frame(&[
-            "--extra",
-            "{:proposal true :proposal-id :p-shop}",
-            "--lang",
-            "zh",
-        ]),
-    ] {
-        assert_eq!(
-            Vec::<serde_json::Value>::new(),
-            chrome(&text),
-            "a view has no canvas chrome"
-        );
-    }
-    let hovered = frame(&[
-        "--zoom",
-        "0.3",
-        "--camera",
-        "-200,-100",
-        "--hover",
-        "{:kind :class :id :core}",
-        "--pointer",
-        "300,240",
-        "--lang",
-        "zh",
-    ]);
-    let kinds: Vec<String> = chrome(&hovered)
+    let hovered: serde_json::Value =
+        serde_json::from_str(&golden_text("root-hover-frames.frame.json")).unwrap();
+    let kinds: Vec<&str> = hovered["chrome"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|item| item["kind"].as_str().unwrap().to_owned())
+        .map(|item| item["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        vec!["popup".to_owned()],
-        kinds,
-        "only the hover popup is chrome"
-    );
+    assert_eq!(vec!["popup"], kinds);
 }

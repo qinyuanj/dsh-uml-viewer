@@ -59,7 +59,7 @@ pub fn run(args: &[OsString]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let project = frame::project_files::canonical(&project);
+    let project = crate::display::canonical(&project);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -336,7 +336,7 @@ impl Resident {
                 let session = self.session()?;
                 session.apply_preloaded_display(&command, &resolved, text, doc);
                 if let Some(pending) = pending
-                    && frame::project_files::canonical(session.diagram()) == pending.diagram
+                    && crate::display::canonical(session.diagram()) == pending.diagram
                     && same_loaded_diagram(&pending.state, session)
                 {
                     session.restore(&pending.snapshot);
@@ -580,7 +580,7 @@ impl Resident {
             .or_else(|| saved.and_then(state::diagram))
             .map(|p| resolve(&self.project, &p))
             .unwrap_or_else(|| crate::default_diagram(&self.project));
-        let diagram = frame::project_files::canonical(&diagram);
+        let diagram = crate::display::canonical(&diagram);
         let waiting = action.get("waiting").and_then(Json::as_bool) == Some(true);
         let displayed = saved.and_then(state::diagram).is_some();
         let mut pending = None;

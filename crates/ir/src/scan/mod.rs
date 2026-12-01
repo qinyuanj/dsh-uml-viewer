@@ -1,5 +1,5 @@
 use edn::Value;
-use edn::record::record;
+use edn::record::{get, record};
 
 use crate::value::id_name;
 
@@ -32,12 +32,95 @@ pub trait Scanner {
     ) -> Result<Value, String>;
 }
 
+pub(crate) fn ident(c: Option<u8>) -> bool {
+    c.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+pub(crate) fn in_hole(holes: &[(usize, usize)], i: usize) -> bool {
+    holes.iter().any(|&(a, b)| i >= a && i < b)
+}
+
+pub(crate) fn strip_spaces(s: &[u8]) -> &[u8] {
+    let i = s.iter().take_while(|&&b| crate::text::is_space(b)).count();
+    &s[i..]
+}
+
+pub(crate) fn trim(s: &[u8]) -> &[u8] {
+    let is_ws = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r');
+    let a = s.iter().take_while(|&&b| is_ws(b)).count();
+    let b = s.iter().rev().take_while(|&&b| is_ws(b)).count();
+    &s[a..s.len().saturating_sub(b)]
+}
+
+pub(crate) fn find_subslice(s: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || s.len() < needle.len() {
+        return None;
+    }
+    s.windows(needle.len()).position(|w| w == needle)
+}
+
+pub(crate) fn parent(s: &str) -> Option<&str> {
+    s.rsplit_once('.').map(|(p, _)| p)
+}
+
+pub(crate) fn prefixes(opts: &Value, default: &str) -> (String, String) {
+    let prefix = match get(opts, "prefix") {
+        Some(Value::String(s)) => s.clone(),
+        _ => default.to_owned(),
+    };
+    let ns_prefix = match get(opts, "ns-prefix") {
+        Some(Value::String(s)) => s.clone(),
+        _ => prefix.clone(),
+    };
+    (prefix, ns_prefix)
+}
+
+pub(crate) fn sorted_files<'a>(
+    files: &'a [SourceFile],
+    root: &str,
+    accept: impl Fn(&str) -> bool,
+) -> Vec<&'a SourceFile> {
+    let mut sorted: Vec<&SourceFile> = files
+        .iter()
+        .filter(|f| accept(&relative_path(&f.path, root)))
+        .collect();
+    sorted.sort_by(|a, b| a.path.cmp(&b.path));
+    sorted
+}
+
+pub(crate) fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
+    if !items.contains(&item) {
+        items.push(item);
+    }
+}
+
+pub(crate) fn push_edge(edges: &mut Vec<Value>, from: &Value, to: Value, kind: &str) {
+    if *from != to {
+        push_unique(
+            edges,
+            record(vec![
+                ("from", from.clone()),
+                ("to", to),
+                ("kind", Value::keyword(kind)),
+            ]),
+        );
+    }
+}
+
+pub(crate) fn class_record(id: &Value, ns: &str, name: String, lang: &str, file: String) -> Value {
+    record(vec![
+        ("id", id.clone()),
+        ("ns", Value::String(ns.to_owned())),
+        ("name", Value::String(name)),
+        ("lang", Value::keyword(lang)),
+        ("file", Value::String(file)),
+    ])
+}
+
 fn blank(s: Option<&Value>) -> bool {
     match s {
         _ if !edn::record::truthy(s) => true,
-        Some(Value::String(s)) => s
-            .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r'))
-            .is_empty(),
+        Some(Value::String(s)) => trim(s.as_bytes()).is_empty(),
         _ => false,
     }
 }
@@ -91,18 +174,20 @@ pub fn relative_path(path: &str, cwd: &str) -> String {
 }
 
 pub fn file_base(path: &str) -> Option<String> {
-    let trimmed = path.trim_end_matches('/');
-    trimmed.rsplit('/').next().map(str::to_owned)
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .map(str::to_owned)
 }
 
 pub fn ns_join(prefix: &str, relative: &str) -> String {
     if relative.is_empty() {
-        return prefix.to_owned();
+        prefix.to_owned()
+    } else if prefix.is_empty() {
+        relative.to_owned()
+    } else {
+        format!("{prefix}.{relative}")
     }
-    if prefix.is_empty() {
-        return relative.to_owned();
-    }
-    format!("{prefix}.{relative}")
 }
 
 pub fn foreign_class(cid: &Value) -> Value {

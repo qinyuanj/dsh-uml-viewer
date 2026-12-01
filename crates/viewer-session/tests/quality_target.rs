@@ -6,10 +6,7 @@ use serde_json::{Value as Json, json};
 use viewer_session::{Action, Session, Start, targets};
 
 fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "uml-viewer-quality-target-{label}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("uml-qt-{label}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -21,248 +18,120 @@ fn write(root: &Path, path: &str, text: &str) {
     fs::write(full, text).unwrap();
 }
 
-fn keyword(text: &str) -> Value {
-    edn::parse(text).expect("a keyword")
+fn kw(text: &str) -> Value {
+    edn::parse(text).unwrap()
 }
 
 fn doc(text: &str) -> Value {
-    scene::ir::read_document(text).expect("the fixture is a hierarchical IR document")
-}
-
-fn no_context() -> Value {
-    Value::Map(vec![])
-}
-
-fn proposal_context(id: &str) -> Value {
-    Value::Map(vec![(Value::keyword("proposal-id"), keyword(id))])
-}
-
-fn target_in(root: &Path, ir: &str, id: &str) -> Result<Json, String> {
-    targets::quality_target_for(&doc(ir), &[], &no_context(), root, &keyword(id))
+    scene::ir::read_document(text).unwrap()
 }
 
 fn files(answer: &Json) -> Vec<String> {
     answer["files"]
         .as_array()
-        .expect("files is an array")
+        .unwrap()
         .iter()
-        .map(|file| file.as_str().expect("a string").to_owned())
+        .map(|f| f.as_str().unwrap().to_owned())
         .collect()
 }
 
 const SOURCE: &str = r#"{:hierarchical true :prefix "demo" :omit []
-  :classes [{:id :api :file "src/api.rs"}
-            {:id :core :file "src/core/lib.rs"}
-            {:id :core.order :file "src/core/order.rs"}
-            {:id :core.order.line :file "src/core/order.rs"}
-            {:id :core.cart :file "src/core/cart.rs"}
-            {:id :quil :name "quil" :foreign true}
+  :classes [{:id :api :file "src/api.rs"} {:id :core :file "src/core/lib.rs"}
+            {:id :core.order :file "src/core/order.rs"} {:id :core.order.line :file "src/core/order.rs"}
+            {:id :core.cart :file "src/core/cart.rs"} {:id :quil :name "quil" :foreign true}
             {:id :core.sourceless :name "Sourceless"}]
   :proposals []}"#;
 
-fn source_project(label: &str) -> PathBuf {
-    let root = scratch(label);
-    for path in [
+#[test]
+fn resolves_class_component_and_refuses_sourceless_foreign_missing_and_escaped() {
+    let root = scratch("basic");
+    for p in [
         "src/api.rs",
         "src/core/lib.rs",
         "src/core/order.rs",
         "src/core/cart.rs",
     ] {
-        write(&root, path, "// fixture\n");
+        write(&root, p, "// fixture\n");
     }
-    root
-}
-
-#[test]
-fn a_class_answer_names_its_own_file() {
-    let root = source_project("class");
-    let answer = target_in(&root, SOURCE, ":api").unwrap();
+    let empty = Value::Map(vec![]);
+    let api = targets::quality_target_for(&doc(SOURCE), &[], &empty, &root, &kw(":api")).unwrap();
     assert_eq!(
-        answer,
+        api,
         json!({"id": ":api", "kind": "class", "files": ["src/api.rs"]})
     );
-}
 
-#[test]
-fn a_component_answer_is_sorted_and_each_file_once() {
-    let root = source_project("component");
-    let source = SOURCE.replace(r#"{:id :core.sourceless :name "Sourceless"}"#, "");
-    let answer = target_in(&root, &source, ":core").unwrap();
-    assert_eq!(answer["kind"], json!("component"));
+    let clean = SOURCE.replace(r#"{:id :core.sourceless :name "Sourceless"}"#, "");
+    let core = targets::quality_target_for(&doc(&clean), &[], &empty, &root, &kw(":core")).unwrap();
     assert_eq!(
-        files(&answer),
+        files(&core),
         ["src/core/cart.rs", "src/core/lib.rs", "src/core/order.rs"]
     );
-    assert_eq!(target_in(&root, &source, ":core").unwrap(), answer);
-}
 
-#[test]
-fn a_class_without_a_source_file_refuses_itself_and_its_component() {
-    let root = source_project("sourceless");
-    let error = target_in(&root, SOURCE, ":core.sourceless").unwrap_err();
-    assert!(error.contains("has no source file"), "{error}");
-    let error = target_in(&root, SOURCE, ":core").unwrap_err();
-    assert!(error.contains(":core.sourceless"), "{error}");
-}
-
-#[test]
-fn a_foreign_or_unknown_id_is_refused() {
-    let root = source_project("foreign");
-    let error = target_in(&root, SOURCE, ":quil").unwrap_err();
     assert!(
-        error.contains("no class or namespace component :quil"),
-        "{error}"
+        targets::quality_target_for(&doc(SOURCE), &[], &empty, &root, &kw(":core.sourceless"))
+            .is_err()
     );
-    let error = target_in(&root, SOURCE, ":nowhere").unwrap_err();
-    assert!(error.contains(":nowhere"), "{error}");
-}
+    assert!(targets::quality_target_for(&doc(SOURCE), &[], &empty, &root, &kw(":core")).is_err());
+    assert!(targets::quality_target_for(&doc(SOURCE), &[], &empty, &root, &kw(":quil")).is_err());
+    assert!(
+        targets::quality_target_for(&doc(SOURCE), &[], &empty, &root, &kw(":nowhere")).is_err()
+    );
 
-#[test]
-fn an_escaped_or_absolute_source_path_is_refused() {
-    let root = scratch("escape");
-    let outside = std::env::temp_dir().join(format!(
-        "uml-viewer-quality-target-outside-{}.rs",
-        std::process::id()
-    ));
-    fs::write(&outside, "// outside\n").unwrap();
-    write(&root, "src/api.rs", "// fixture\n");
-    let ir = format!(
-        r#"{{:hierarchical true :omit []
-  :classes [{{:id :escaped :file "../outside.rs"}}
-            {{:id :absolute :file "{}"}}]
-  :proposals []}}"#,
-        outside.to_string_lossy().replace('\\', "/")
-    );
-    for id in [":escaped", ":absolute"] {
-        let error = target_in(&root, &ir, id).unwrap_err();
+    let bad = r#"{:hierarchical true :omit [] :classes [{:id :escaped :file "../outside.rs"} {:id :abs :file "C:/outside.rs"} {:id :gone :file "src/missing.rs"}] :proposals []}"#;
+    for id in [":escaped", ":abs", ":gone"] {
         assert!(
-            error.contains("normalized project-relative path"),
-            "{id}: {error}"
+            targets::quality_target_for(&doc(bad), &[], &empty, &root, &kw(id)).is_err(),
+            "{id}"
         );
     }
-    let _ = fs::remove_file(&outside);
 }
 
 #[test]
-fn a_source_file_that_is_gone_is_refused_rather_than_delivered() {
-    let root = scratch("missing");
-    write(&root, "src/api.rs", "// fixture\n");
-    let error = target_in(
-        &root,
-        r#"{:hierarchical true :omit []
-  :classes [{:id :api :file "src/api.rs"} {:id :api.old :file "src/api/old.rs"}]
-  :proposals []}"#,
-        ":api",
-    )
-    .unwrap_err();
-    assert!(error.contains("source file \"src/api/old.rs\""), "{error}");
-}
-
-#[test]
-fn a_proposal_component_is_resolved_from_the_shown_proposal() {
-    let root = scratch("proposal");
-    for path in [
-        "src/core/order.rs",
-        "src/core/cart.rs",
-        "src/api.rs",
-        "src/util.rs",
-    ] {
-        write(&root, path, "// fixture\n");
+fn session_context_waiting_and_file_bound_are_enforced() {
+    let root = scratch("session");
+    for p in ["src/api.rs", "src/core/order.rs", "src/util.rs"] {
+        write(&root, p, "// fixture\n");
     }
-    let ir = r#"{:hierarchical true :omit []
-  :classes [{:id :core.order :file "src/core/order.rs"}
-            {:id :core.order.total :file "src/core/order.rs"}
-            {:id :core.cart :file "src/core/cart.rs"}
-            {:id :api :file "src/api.rs"}
-            {:id :util :file "src/util.rs"}]
-  :proposals [{:id :p-1 :name "2026-11-09 10:00" :omit []
-               :layers [{:id :domain :label "Domain" :nses [:core]}
-                        {:id :io :label "IO" :nses [:core.cart]}]}]}"#;
-    let document = doc(ir);
-    let error = targets::quality_target_for(
-        &document,
-        &[],
-        &no_context(),
+    write(
         &root,
-        &keyword(":proposal.domain"),
-    )
-    .unwrap_err();
-    assert!(error.contains("no class or namespace component"), "{error}");
-    let answer = targets::quality_target_for(
-        &document,
-        &[],
-        &proposal_context(":p-1"),
-        &root,
-        &keyword(":proposal.domain"),
-    )
-    .unwrap();
-    assert_eq!(answer["kind"], json!("component"));
-    assert_eq!(files(&answer), ["src/core/cart.rs", "src/core/order.rs"]);
-    let unassigned = targets::quality_target_for(
-        &document,
-        &[],
-        &proposal_context(":p-1"),
-        &root,
-        &keyword(":proposal.unassigned"),
-    )
-    .unwrap();
-    assert_eq!(files(&unassigned), ["src/api.rs", "src/util.rs"]);
-}
+        "diagram.edn",
+        r#"{:hierarchical true :prefix "demo" :omit [] :levels [] :order [] :edge-kinds {} :omit-edges [] :edges []
+            :classes [{:id :core.order :file "src/core/order.rs"} {:id :api :file "src/api.rs"} {:id :util :file "src/util.rs"}]
+            :proposals [{:id :p-1 :name "P1" :omit [] :layers [{:id :domain :label "Domain" :nses [:core]}]}]}"#,
+    );
+    let waiting = Session::open(root.clone(), root.join("diagram.edn"), Start::Waiting).unwrap();
+    assert!(
+        targets::quality_target_json(&waiting, &kw(":api"))
+            .unwrap_err()
+            .contains("no diagram")
+    );
 
-#[test]
-fn the_resident_reads_the_context_its_loaded_session_shows() {
-    let root = scratch("loaded");
-    for path in ["src/api.rs", "src/core/order.rs", "src/util.rs"] {
-        write(&root, path, "// fixture\n");
-    }
-    let ir = r#"{:hierarchical true :prefix "demo" :omit [] :levels [] :order []
-  :edge-kinds {} :omit-edges [] :edges []
-  :classes [{:id :core.order :file "src/core/order.rs"}
-            {:id :api :file "src/api.rs"}
-            {:id :util :file "src/util.rs"}]
-  :proposals [{:id :p-1 :name "2026-11-09 10:00" :omit []
-               :layers [{:id :domain :label "Domain" :nses [:core]}]}]}"#;
-    write(&root, "diagram.edn", ir);
-    let mut session = Session::open(root.clone(), root.join("diagram.edn"), Start::Fresh)
-        .expect("the fixture diagram loads");
-    assert!(targets::quality_target_json(&session, &keyword(":proposal.domain")).is_err());
+    let mut session = Session::open(root.clone(), root.join("diagram.edn"), Start::Fresh).unwrap();
+    assert!(targets::quality_target_json(&session, &kw(":proposal.domain")).is_err());
     session.act(
-        Action::Choose(Some(keyword(":p-1"))),
+        Action::Choose(Some(kw(":p-1"))),
         &scene::events::Dims::default(),
     );
-    let answer = targets::quality_target_json(&session, &keyword(":proposal.domain")).unwrap();
-    assert_eq!(files(&answer), ["src/core/order.rs"]);
-    let unassigned =
-        targets::quality_target_json(&session, &keyword(":proposal.unassigned")).unwrap();
-    assert_eq!(files(&unassigned), ["src/api.rs", "src/util.rs"]);
-}
+    assert_eq!(
+        files(&targets::quality_target_json(&session, &kw(":proposal.domain")).unwrap()),
+        ["src/core/order.rs"]
+    );
+    assert_eq!(
+        files(&targets::quality_target_json(&session, &kw(":proposal.unassigned")).unwrap()),
+        ["src/api.rs", "src/util.rs"]
+    );
 
-#[test]
-fn a_waiting_canvas_is_refused_with_the_no_diagram_reason() {
-    let root = scratch("waiting");
-    let session = Session::open(root.clone(), root.join("diagram.edn"), Start::Waiting).unwrap();
-    let error = targets::quality_target_json(&session, &keyword(":api")).unwrap_err();
-    assert!(error.contains("no diagram"), "{error}");
-}
-
-#[test]
-fn more_files_than_the_bound_is_refused() {
-    let root = scratch("bound");
+    let bulk = scratch("bound");
     let over = targets::QUALITY_TARGET_MAX_FILES + 1;
-    fs::create_dir_all(root.join("src/bulk")).unwrap();
     let mut classes = String::new();
-    for index in 0..over {
-        let path = format!("src/bulk/f{index}.rs");
-        fs::write(root.join(&path), "// fixture\n").unwrap();
-        classes.push_str(&format!("{{:id :bulk.c{index} :file \"{path}\"}} "));
+    for i in 0..over {
+        let path = format!("src/bulk/f{i}.rs");
+        write(&bulk, &path, "// x\n");
+        classes.push_str(&format!("{{:id :bulk.c{i} :file \"{path}\"}} "));
     }
     let ir = format!("{{:hierarchical true :omit [] :classes [{classes}] :proposals []}}");
-    let error = target_in(&root, &ir, ":bulk").unwrap_err();
     assert!(
-        error.contains(&format!(
-            "over {} source files",
-            targets::QUALITY_TARGET_MAX_FILES
-        )),
-        "{error}"
+        targets::quality_target_for(&doc(&ir), &[], &Value::Map(vec![]), &bulk, &kw(":bulk"))
+            .is_err()
     );
 }

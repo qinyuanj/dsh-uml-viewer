@@ -3,7 +3,7 @@ use scene::Snapshot;
 use std::path::{Path, PathBuf};
 
 fn canonical(path: &Path) -> PathBuf {
-    frame::project_files::canonical(path)
+    crate::display::canonical(path)
 }
 
 /// The directory holding `.metrics`, walking up from the diagram path;

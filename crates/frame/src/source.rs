@@ -240,22 +240,10 @@ pub fn line_number(text: &str, start: usize) -> usize {
         + 1
 }
 
-fn trim_end(s: &str) -> String {
-    s.trim_end_matches(|c: char| c.is_ascii() && is_space(c as u8))
-        .to_string()
-}
-
-pub fn declaration_line(text: &str, start: usize) -> String {
-    let end = text[start..].find('\n').map_or(text.len(), |i| start + i);
-    trim_end(&text[start..end])
-}
-
 /// A file-backed language: declaration pattern groups by priority.
 #[derive(Debug, Clone)]
 pub struct FileSource {
     groups: Vec<Vec<String>>,
-    /// Rust: a declaration may start at its attribute line.
-    attribute: bool,
 }
 
 fn absolute(path: &str) -> bool {
@@ -274,34 +262,9 @@ impl FileSource {
         (files.is_file)(&path).then_some(path)
     }
 
-    pub fn extract(&self, text: &str, ident: &Ident) -> Option<String> {
-        let name = ident.name.as_deref()?;
-        let first = pattern_start(text, name, &self.groups)?;
-        if self.attribute {
-            let name_at = text[first..].find(name).map_or(first, |i| first + i);
-            let end = text[name_at..]
-                .find('\n')
-                .map_or(text.len(), |i| name_at + i);
-            return Some(trim_end(&text[first..end]));
-        }
-        Some(declaration_line(text, first))
-    }
-
     pub fn start_line(&self, text: &str, ident: &Ident) -> Option<usize> {
         let name = ident.name.as_deref()?;
         pattern_start(text, name, &self.groups).map(|first| line_number(text, first))
-    }
-
-    pub fn title(&self, ident: &Ident) -> String {
-        let base = ident
-            .file
-            .clone()
-            .or_else(|| ident.ns.clone())
-            .unwrap_or_default();
-        match &ident.name {
-            Some(name) => format!("{base}/{name}"),
-            None => base,
-        }
     }
 }
 
@@ -341,11 +304,9 @@ fn rust_source() -> FileSource {
             types_public,
             types,
         ],
-        attribute: true,
     }
 }
 
-/// The registered language adapters (`main/source.lua`).
 pub fn lookup(lang: &str) -> Option<FileSource> {
     Some(match lang {
         "lua" => FileSource {
@@ -358,11 +319,9 @@ pub fn lookup(lang: &str) -> Option<FileSource> {
                 &["@%s*=%s*function"],
                 &["local%s+@%s*=%s*function"],
             ]),
-            attribute: false,
         },
         "python" => FileSource {
             groups: groups(&[&["async%s+def%s+@"], &["def%s+@"], &["class%s+@"]]),
-            attribute: false,
         },
         "typescript" => FileSource {
             groups: groups(&[
@@ -381,7 +340,6 @@ pub fn lookup(lang: &str) -> Option<FileSource> {
                 &["class%s+@"],
                 &["const%s+@", "let%s+@", "var%s+@"],
             ]),
-            attribute: false,
         },
         "rust" => rust_source(),
         _ => return None,
@@ -453,44 +411,8 @@ fn char_size(b: u8) -> usize {
     }
 }
 
-/// Tab-expanded display text with byte maps both ways. Selections stay in
-/// source bytes; only painting and hit testing use display bytes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Display {
-    pub text: String,
-    /// Display byte → source byte (length = display length + 1).
-    pub to_source: Vec<usize>,
-    /// Source byte → display byte at char boundaries (length = source + 1).
-    pub to_display: Vec<usize>,
-}
-
-pub fn display(text: &str) -> Display {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut to_source = Vec::with_capacity(text.len() + 1);
-    let mut to_display = vec![0; text.len() + 1];
-    let mut i = 0;
-    while i < bytes.len() {
-        let n = char_size(bytes[i]).min(bytes.len() - i);
-        to_display[i] = out.len();
-        let painted = if bytes[i] == b'\t' {
-            "  "
-        } else {
-            &text[i..i + n]
-        };
-        for _ in 0..painted.len() {
-            to_source.push(i);
-        }
-        out.push_str(painted);
-        i += n;
-    }
-    to_source.push(i);
-    to_display[i] = out.len();
-    Display {
-        text: out,
-        to_source,
-        to_display,
-    }
+pub fn display(text: &str) -> String {
+    text.replace('\t', "  ")
 }
 
 /// A colored run of one display line.
@@ -600,18 +522,14 @@ mod bounded_token_tests {
     #[test]
     fn locates_windows_drive_or_rooted_paths_and_opens_member_once() {
         let reads = std::cell::Cell::new(0usize);
-        let win_abs = if cfg!(windows) {
-            r"C:\repo\src\lib.rs"
-        } else {
-            "/repo/src/lib.rs"
-        };
+        let win_abs = r"C:\repo\src\lib.rs";
         let files = Files {
-            root: Some(if cfg!(windows) { r"C:\repo\" } else { "/repo/" }.into()),
+            root: Some(r"C:\repo\".into()),
             read: &|_| {
                 reads.set(reads.get() + 1);
                 Some("pub fn target_fn() {}\n".into())
             },
-            is_file: &|p| p == win_abs || p == "C:\\repo/src/rel.rs" || p == "/repo/src/rel.rs",
+            is_file: &|p| p == win_abs || p == "C:\\repo/src/rel.rs",
         };
         let abs_ident = Ident {
             lang: Some("rust".into()),
@@ -631,43 +549,4 @@ mod bounded_token_tests {
         let rel_opened = member_source(&rel_ident, &files).unwrap();
         assert_eq!(rel_opened.line, Some(1));
     }
-}
-
-/// A caret: 0-based row and source byte column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pos {
-    pub row: usize,
-    pub col: usize,
-}
-
-pub fn ordered(a: Pos, b: Pos) -> (Pos, Pos) {
-    if a.row > b.row || (a.row == b.row && a.col > b.col) {
-        (b, a)
-    } else {
-        (a, b)
-    }
-}
-
-/// The selected source text between two carets, either direction.
-pub fn selected(rows: &[String], a: Option<Pos>, b: Option<Pos>) -> String {
-    let (Some(a), Some(b)) = (a, b) else {
-        return String::new();
-    };
-    let (a, b) = ordered(a, b);
-    let mut out = Vec::new();
-    for (i, text) in rows
-        .iter()
-        .enumerate()
-        .take(b.row.min(rows.len().saturating_sub(1)) + 1)
-        .skip(a.row)
-    {
-        let from = if i == a.row { a.col.min(text.len()) } else { 0 };
-        let to = if i == b.row {
-            b.col.min(text.len())
-        } else {
-            text.len()
-        };
-        out.push(text.get(from..to.max(from)).unwrap_or_default());
-    }
-    out.join("\n")
 }

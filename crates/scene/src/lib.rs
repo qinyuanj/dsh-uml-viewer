@@ -37,8 +37,8 @@ pub use card::{Neighbourhood, Relation, class_card, class_card_in};
 pub use config::{
     Band, GRADE_BEST, GRADE_MID, GRADE_WORST, MetricRating, Rating, metric_rating, rating,
 };
-pub use document::{Boundary, MailBoundary, ViewState, proposals};
-pub use events::{Dims, ZOOM_STEP};
+pub use document::{MailBoundary, ViewState, proposals};
+pub use events::Dims;
 pub use geom::{Rect, vec2};
 pub use highlight::Highlight;
 pub use layout::{CHAR_W, text_w};

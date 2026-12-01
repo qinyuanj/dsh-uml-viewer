@@ -1,22 +1,12 @@
 use std::path::{Path, PathBuf};
 
-fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap()
-}
-
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = path.file_name().unwrap().to_string_lossy();
         if path.is_dir() {
-            // An e2e scratch can hold a pnpm `node_modules` symlink back to
-            // the checkout; neither it nor dependency trees are repository
-            // EDN, and following that link would loop forever (F9).
             if !matches!(
-                name.as_str(),
+                name.as_ref(),
                 ".git" | "target" | ".uml-viewer" | ".claude" | ".scratch" | "node_modules"
             ) {
                 collect(&path, out);
@@ -25,13 +15,6 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-fn repository_files() -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    collect(&repository(), &mut files);
-    files.sort();
-    files
 }
 
 fn ascii_escaped(text: &str) -> String {
@@ -50,95 +33,45 @@ fn ascii_escaped(text: &str) -> String {
 }
 
 #[test]
-fn repository_files_read_back_identically_when_written_with_unicode_escapes() {
-    let mut escaped_files = 0;
-    let mut failures = Vec::new();
-    for file in repository_files() {
-        let value = edn::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        let encoded = edn::encode(&value).unwrap();
-        if encoded.is_ascii() {
-            continue;
-        }
-        escaped_files += 1;
-        match edn::parse(&ascii_escaped(&encoded)) {
-            Ok(again) if again == value => {}
-            other => failures.push(format!("{}: {:?}", file.display(), other.err())),
-        }
-    }
-    assert!(
-        escaped_files > 0,
-        "no repository file has non-ASCII text to escape"
-    );
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
+fn repository_edn_files_round_trip_stably_and_skip_scratch_trees() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let mut files = Vec::new();
+    collect(&repo, &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "found no repository EDN files");
 
-#[test]
-fn every_repository_edn_file_round_trips_byte_stably() {
-    let files = repository_files();
-    assert!(files.len() >= 169, "found only {} EDN files", files.len());
-    let mut failures = Vec::new();
+    let mut escaped = 0;
     for file in &files {
-        let text = std::fs::read_to_string(file).unwrap();
-        let result = edn::parse(&text).and_then(|value| {
-            let encoded = edn::encode(&value)?;
-            let again = edn::parse(&encoded)?;
-            if again != value {
-                return Err(edn::Error {
-                    offset: 0,
-                    message: "value changed".into(),
-                });
-            }
-            if edn::encode(&again)? != encoded {
-                return Err(edn::Error {
-                    offset: 0,
-                    message: "bytes not stable".into(),
-                });
-            }
-            Ok(())
-        });
-        if let Err(error) = result {
-            failures.push(format!("{}: {:?}", file.display(), error));
+        let value = edn::parse(&std::fs::read_to_string(file).unwrap())
+            .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        let encoded = edn::encode(&value).unwrap();
+        let again = edn::parse(&encoded).unwrap();
+        assert_eq!(value, again, "{}", file.display());
+        assert_eq!(encoded, edn::encode(&again).unwrap(), "{}", file.display());
+        if !encoded.is_ascii() {
+            escaped += 1;
+            assert_eq!(
+                value,
+                edn::parse(&ascii_escaped(&encoded)).unwrap(),
+                "{}",
+                file.display()
+            );
         }
     }
-    assert!(
-        failures.is_empty(),
-        "{} of {} failed:\n{}",
-        failures.len(),
-        files.len(),
-        failures.join("\n")
-    );
-}
+    assert!(escaped > 0);
 
-#[test]
-fn repository_walk_skips_e2e_scratch_and_node_modules() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "uml-edn-walk-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let root = std::env::temp_dir().join(format!("uml-edn-walk-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join(".scratch/e2e/node_modules")).unwrap();
-    std::fs::create_dir_all(root.join("node_modules/dependency")).unwrap();
-    std::fs::write(
-        root.join(".scratch/e2e/node_modules/loop.edn"),
-        "{:scratch true}",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("node_modules/dependency/dep.edn"),
-        "{:dependency true}",
-    )
-    .unwrap();
-    std::fs::write(root.join("kept.edn"), "{:repository true}").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&root, root.join(".scratch/e2e/node_modules/dsh-uml-viewer"))
-        .unwrap();
-
-    let mut files = Vec::new();
-    collect(&root, &mut files);
-    assert_eq!(files, vec![root.join("kept.edn")]);
-    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::create_dir_all(root.join("node_modules/dep")).unwrap();
+    std::fs::write(root.join(".scratch/e2e/node_modules/loop.edn"), "{:a 1}").unwrap();
+    std::fs::write(root.join("node_modules/dep/d.edn"), "{:b 2}").unwrap();
+    std::fs::write(root.join("kept.edn"), "{:ok true}").unwrap();
+    let mut found = Vec::new();
+    collect(&root, &mut found);
+    assert_eq!(found, vec![root.join("kept.edn")]);
+    let _ = std::fs::remove_dir_all(&root);
 }

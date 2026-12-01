@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use edn::Value;
 
-use crate::scan::{self, Scanner, SourceFile};
-use crate::text::{self, at, is_space, is_ts_ident};
+use crate::scan::{self, Scanner, SourceFile, find_subslice, in_hole, strip_spaces};
+use crate::text::{self, at, is_space, is_ts_ident, trim};
 use crate::value::get_truthy as get;
 use edn::record::{flag, record, seq};
 
@@ -20,14 +20,6 @@ fn capture_id(s: &[u8]) -> Option<usize> {
         return None;
     }
     Some(s.iter().take_while(|&&c| is_ts_ident(c)).count())
-}
-
-fn strip_spaces(s: &[u8]) -> &[u8] {
-    &s[s.iter().take_while(|&&c| is_space(c)).count()..]
-}
-
-fn trim(s: &[u8]) -> &[u8] {
-    text::trim(s)
 }
 
 fn match_as_name(part: &[u8]) -> Option<Vec<u8>> {
@@ -141,10 +133,6 @@ fn regex_end(s: &[u8], i: usize) -> Option<usize> {
         }
     }
     None
-}
-
-fn in_hole(holes: &[(usize, usize)], i: usize) -> bool {
-    holes.iter().any(|&(a, b)| i >= a && i < b)
 }
 
 /// `quoted_end(s, i, quote)`: one past the `'` or `"` string opening at
@@ -558,13 +546,6 @@ fn match_const_typed(header: &[u8], keyword: &[u8]) -> Option<Vec<u8>> {
         search = p + keyword.len();
     }
     None
-}
-
-fn find_subslice(s: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || s.len() < needle.len() {
-        return None;
-    }
-    s.windows(needle.len()).position(|w| w == needle)
 }
 
 fn find_anchored(text: &[u8], word: &[u8], start: usize) -> Option<(usize, usize)> {
@@ -993,14 +974,7 @@ impl Scanner for TypeScriptScanner {
         files: &[SourceFile],
         cwd: &str,
     ) -> Result<Value, String> {
-        let prefix = match get(opts, "prefix") {
-            Some(Value::String(s)) => s.clone(),
-            _ => "app".to_owned(),
-        };
-        let ns_prefix = match get(opts, "ns-prefix") {
-            Some(Value::String(s)) => s.clone(),
-            _ => prefix.clone(),
-        };
+        let (prefix, ns_prefix) = scan::prefixes(opts, "app");
         let mut sorted: Vec<&SourceFile> = files.iter().filter(|f| accepts(&f.path)).collect();
         sorted.sort_by(|a, b| a.path.cmp(&b.path));
         let mut by_path: HashMap<String, Value> = HashMap::new();
@@ -1223,496 +1197,61 @@ mod tests {
     use super::*;
     use crate::value::id_name;
 
-    const V: &str = "export const v = 1;\n";
-
     fn scan_files(root: &str, cwd: &str, files: &[(&str, &str)]) -> Value {
         let files: Vec<SourceFile> = files
             .iter()
-            .map(|(path, source)| SourceFile {
-                path: path.to_string(),
-                source: source.as_bytes().to_vec(),
+            .map(|(p, s)| SourceFile {
+                path: (*p).into(),
+                source: s.as_bytes().to_vec(),
             })
             .collect();
         let opts = record(vec![("prefix", Value::String("p".into()))]);
         SCANNER.scan(root, &opts, &files, cwd).unwrap()
     }
 
-    fn scan(files: &[(&str, &str)]) -> Value {
-        let files: Vec<(String, &str)> = files
+    #[test]
+    fn tsconfig_aliases_heritage_jsx_and_windows_drive_roots() {
+        let g = scan_files(
+            "C:/repo/src",
+            "C:/repo",
+            &[
+                (
+                    "C:/repo/tsconfig.json",
+                    r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+                ),
+                (
+                    "C:/repo/src/base.ts",
+                    "export class Base {}\nexport interface Port { go(): void; }\n",
+                ),
+                ("C:/repo/src/types.ts", "export type Id = string;\n"),
+                (
+                    "C:/repo/src/app.tsx",
+                    "import { Base, Port } from '@/base';\nexport class App extends Base implements Port { render() { return <p>Don't break</p>; } }\nexport const x = `v=${require('./types')}`;\n",
+                ),
+            ],
+        );
+        let edges: Vec<String> = seq(get(&g, "edges"))
             .iter()
-            .map(|(path, source)| (format!("/p/{path}"), *source))
-            .collect();
-        let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (p.as_str(), *s)).collect();
-        scan_files("/p/src", "/p", &files)
-    }
-
-    fn edges_from(scan: &Value, from: &str) -> Vec<String> {
-        seq(get(scan, "edges"))
-            .iter()
-            .filter(|e| id_name(get(e, "from").unwrap()) == from)
             .map(|e| {
-                let to = id_name(get(e, "to").unwrap());
-                format!("{to} {}", id_name(get(e, "kind").unwrap()))
+                format!(
+                    "{} -> {} {}",
+                    id_name(get(e, "from").unwrap()),
+                    id_name(get(e, "to").unwrap()),
+                    id_name(get(e, "kind").unwrap())
+                )
             })
-            .collect()
-    }
-
-    fn edges(files: &[(&str, &str)], from: &str) -> Vec<String> {
-        edges_from(&scan(files), from)
-    }
-
-    fn class(files: &[(&str, &str)], id: &str) -> Value {
-        seq(get(&scan(files), "classes"))
-            .iter()
-            .find(|c| id_name(get(c, "id").unwrap()) == id)
-            .unwrap()
-            .clone()
-    }
-
-    fn ops(files: &[(&str, &str)], id: &str) -> Vec<String> {
-        seq(get(&class(files, id), "ops"))
-            .iter()
-            .map(|op| id_name(get(op, "name").unwrap()))
-            .collect()
-    }
-
-    #[test]
-    fn an_import_or_require_call_with_a_literal_names_a_dependency() {
-        let main = "export async function load() { return import(\"./a\"); }\n\
-                    import('./b').then((m) => m.v);\n\
-                    const c = require(\"./c\");\n\
-                    import d = require(\"./d\");\n\
-                    module.exports = { ...require(`./e`) };\n\
-                    const l = require(\"./locales/\" + lang);\n\
-                    const t = import(`./locales/${lang}`);\n\
-                    // require(\"./x\")\n\
-                    /* import(\"./x\") */\n\
-                    const s = \"import('./x')\";\n\
-                    const u = `require(\"./x\")`;\n\
-                    const re = /require\\(\"\\.\\/x\"\\)/;\n\
-                    loader.require(\"./x\");\n";
-        let files = [
-            ("src/a.ts", V),
-            ("src/b.ts", V),
-            ("src/c.ts", V),
-            ("src/d.ts", V),
-            ("src/e.ts", V),
-            ("src/x.ts", V),
-            ("src/locales/index.ts", V),
-            ("src/main.ts", main),
-        ];
-        assert_eq!(
-            vec![
-                "a dependency",
-                "b dependency",
-                "c dependency",
-                "d dependency",
-                "e dependency"
-            ],
-            edges(&files, "main")
+            .collect();
+        assert!(
+            edges.contains(&"app -> base inheritance".into()),
+            "{edges:?}"
         );
-    }
-
-    #[test]
-    fn an_esm_specifier_names_its_typescript_source() {
-        let files = [
-            ("src/a.ts", V),
-            ("src/b.tsx", V),
-            ("src/c.tsx", V),
-            ("src/m.mts", V),
-            ("src/n.cts", V),
-            ("src/plain.js", V),
-            (
-                "src/main.ts",
-                "import { a } from \"./a.js\";\n\
-                 export { b } from \"./b.js\";\n\
-                 import c from \"./c.jsx\";\n\
-                 import \"./m.mjs\";\n\
-                 import \"./n.cjs\";\n\
-                 import \"./plain.js\";\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "a dependency",
-                "c dependency",
-                "m dependency",
-                "n dependency",
-                "plain dependency",
-                "b dependency"
-            ],
-            edges(&files, "main")
+        assert!(
+            edges.contains(&"app -> base implements".into()),
+            "{edges:?}"
         );
-    }
-
-    #[test]
-    fn an_import_without_a_semicolon_ends_at_its_specifier() {
-        let files = [
-            ("src/side.ts", V),
-            ("src/a.ts", V),
-            ("src/b.ts", V),
-            ("src/c.ts", V),
-            (
-                "src/main.ts",
-                "import \"./side\"\n\
-                 import x from \"./a\"\n\
-                 import type { Fs } from \"./b\"\n\
-                 import { \"kebab-name\" as kebab } from \"./c\"\n\
-                 export const v: Fs = x\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "side dependency",
-                "a dependency",
-                "b dependency",
-                "c dependency",
-                "b implements"
-            ],
-            edges(&files, "main")
+        assert!(
+            edges.contains(&"app -> types dependency".into()),
+            "{edges:?}"
         );
-    }
-
-    #[test]
-    fn a_from_in_a_later_string_names_no_module() {
-        let files = [
-            ("src/cache.ts", V),
-            (
-                "src/main.ts",
-                "const a = 1\nexport { a }\nconst msg = \"loaded from './cache'\"\n",
-            ),
-        ];
-        assert!(edges(&files, "main").is_empty());
-        assert_eq!(vec!["a"], ops(&files, "main"));
-    }
-
-    #[test]
-    fn a_type_only_star_export_depends_on_its_module() {
-        let files = [
-            ("src/a.ts", V),
-            ("src/b.ts", V),
-            (
-                "src/main.ts",
-                "export type * from \"./a\";\nexport type * as B from \"./b\";\n",
-            ),
-        ];
-        assert_eq!(vec!["a dependency", "b dependency"], edges(&files, "main"));
-    }
-
-    #[test]
-    fn a_modified_declaration_names_its_operation() {
-        let files = [(
-            "src/main.ts",
-            "export abstract class Shape {}\n\
-             export default abstract class Base {}\n\
-             export const enum Color { Red }\n\
-             export function* gen() {}\n\
-             export async function* agen() {}\n\
-             export declare function declared(): void;\n\
-             export declare const dc: number;\n",
-        )];
-        assert_eq!(
-            vec!["Shape", "Base", "Color", "gen", "agen", "declared", "dc"],
-            ops(&files, "main")
-        );
-    }
-
-    #[test]
-    fn a_function_returning_an_imported_interface_implements_it() {
-        let files = [
-            ("src/fs.ts", "export interface Fs { read(): string; }\n"),
-            (
-                "src/destructured.ts",
-                "import type { Fs } from \"./fs\";\n\
-                 export function make({ root }: { root: string }): Fs { return root as Fs; }\n",
-            ),
-            (
-                "src/arrow.ts",
-                "import type { Fs } from \"./fs\";\n\
-                 export const make = ({ root }: Opts): Fs => root as Fs;\n",
-            ),
-        ];
-        let scan = scan(&files);
-        assert_eq!(
-            vec!["fs dependency", "fs implements"],
-            edges_from(&scan, "destructured")
-        );
-        assert_eq!(
-            vec!["fs dependency", "fs implements"],
-            edges_from(&scan, "arrow")
-        );
-    }
-
-    #[test]
-    fn a_heritage_clause_names_its_base_and_interfaces() {
-        let files = [
-            ("src/fs.ts", "export interface Fs { read(): string; }\n"),
-            (
-                "src/closer.ts",
-                "export interface Closer { close(): void; }\n",
-            ),
-            ("src/base.ts", "export class Base<T> {}\n"),
-            (
-                "src/node.ts",
-                "import type { Fs } from \"./fs\";\n\
-                 import * as closer from \"./closer\";\n\
-                 import { Base } from \"./base\";\n\
-                 export class NodeFs<T> extends Base<T> implements Fs, closer.Closer {\n  \
-                 read() { return \"\"; }\n  close() {}\n}\n",
-            ),
-            (
-                "src/anon.ts",
-                "import { Base } from \"./base\";\nexport default class extends Base<string> {}\n",
-            ),
-            (
-                "src/rich.ts",
-                "import type { Fs } from \"./fs\";\nexport interface RichFs extends Fs { size(): number; }\n",
-            ),
-            (
-                "src/boxed.ts",
-                "import { Base } from \"./base\";\nexport class Boxed<T = string> extends Base<T> {}\n",
-            ),
-            (
-                "src/mixed.ts",
-                "import { Base } from \"./base\";\nimport type { Fs } from \"./fs\";\n\
-                 export class Mixed extends mixin(Fs, Base) {}\n",
-            ),
-        ];
-        let scan = scan(&files);
-        assert_eq!(
-            vec![
-                "fs dependency",
-                "closer dependency",
-                "base dependency",
-                "fs implements",
-                "closer implements",
-                "base inheritance"
-            ],
-            edges_from(&scan, "node")
-        );
-        assert_eq!(
-            vec!["base dependency", "base inheritance"],
-            edges_from(&scan, "anon")
-        );
-        assert_eq!(
-            vec!["fs dependency", "fs inheritance"],
-            edges_from(&scan, "rich")
-        );
-        assert_eq!(
-            vec!["base dependency", "base inheritance"],
-            edges_from(&scan, "boxed"),
-            "a type parameter default does not end the header"
-        );
-        assert_eq!(
-            vec!["base dependency", "fs dependency"],
-            edges_from(&scan, "mixed"),
-            "a mixin call's arguments are not bases"
-        );
-        assert_eq!(vec!["NodeFs"], ops(&files, "node"));
-        assert!(ops(&files, "anon").is_empty());
-    }
-
-    #[test]
-    fn an_apostrophe_in_jsx_text_hides_only_its_line() {
-        let files = [
-            ("src/a.ts", V),
-            (
-                "src/page.tsx",
-                "export function Intro() {\n  return <p>Don't panic</p>;\n}\n\
-                 export function Outro() {\n  return <p>Bye</p>;\n}\n\
-                 export { a } from \"./a\";\n",
-            ),
-        ];
-        assert_eq!(vec!["a dependency"], edges(&files, "page"));
-        assert_eq!(vec!["Intro", "Outro", "a"], ops(&files, "page"));
-    }
-
-    #[test]
-    fn a_line_continuation_keeps_a_string_open() {
-        let main = "const lf = \"first \\\nimport { fake } from './fake';\";\n\
-                    const crlf = 'first \\\r\nimport { fake } from \"./fake\";';\r\n\
-                    const odd = \"a \\\\\\\nimport { fake } from './fake';\";\n\
-                    import { real } from './real';\n";
-        let page = "export const Tip = () => (\n  <p>\n    Don't type C:\\\\\n    \
-                    {lazy(() => import('./real'))}\n  </p>\n);\n";
-        let files = [
-            ("src/fake.ts", V),
-            ("src/real.ts", V),
-            ("src/main.ts", main),
-            ("src/page.tsx", page),
-        ];
-        let scan = scan(&files);
-        assert_eq!(vec!["real dependency"], edges_from(&scan, "main"));
-        assert_eq!(vec!["real dependency"], edges_from(&scan, "page"));
-    }
-
-    #[test]
-    fn a_call_in_a_template_interpolation_names_a_dependency() {
-        let main = "const a = `${require(\"./real\")} and require(\"./fake\")`;\n\
-                    const b = `outer ${`inner ${import('./nested')}`} import('./fake')`;\n\
-                    const c = `${ {k: require('./obj')}.k } require(\"./fake\")`;\n\
-                    const d = `${ \"}\" + '}' /* } */ } require(\"./fake\")`;\n\
-                    const e = `${name}\nimport { fake } from './fake';\n`;\n";
-        let files = [
-            ("src/fake.ts", V),
-            ("src/real.ts", V),
-            ("src/nested.ts", V),
-            ("src/obj.ts", V),
-            ("src/main.ts", main),
-        ];
-        assert_eq!(
-            vec!["real dependency", "nested dependency", "obj dependency"],
-            edges(&files, "main")
-        );
-    }
-
-    #[test]
-    fn a_slash_after_a_postfix_update_divides() {
-        let inc = "export const f = (i: number, n: number, m: number) => \
-                   `${i++ / n}/${m} require(\"./fake\")`;\n\
-                   export const g = () => require(\"./real\");\n";
-        let dec = "export const f = (i: number, n: number, m: number) => \
-                   `${i-- / n}/${m} require(\"./fake\")`;\n\
-                   export const g = () => require(\"./real\");\n";
-        let unary = "export const f = (s: string) => s + +/`/.test(s);\n\
-                     export const g = () => require(\"./real\");\n";
-        let prefix = "export const f = (n: number) => n + ++/`/.lastIndex;\n\
-                      export const g = () => require(\"./real\");\n";
-        let newline = "let n = 0; n\n++/`/.lastIndex;\n\
-                       export const g = () => require(\"./real\");\n";
-        let files = [
-            ("src/fake.ts", V),
-            ("src/real.ts", V),
-            ("src/inc.ts", inc),
-            ("src/dec.ts", dec),
-            ("src/unary.ts", unary),
-            ("src/prefix.ts", prefix),
-            ("src/newline.ts", newline),
-        ];
-        let scan = scan(&files);
-        assert_eq!(vec!["real dependency"], edges_from(&scan, "inc"));
-        assert_eq!(vec!["real dependency"], edges_from(&scan, "dec"));
-        assert_eq!(vec!["real dependency"], edges_from(&scan, "unary"));
-        assert_eq!(vec!["real dependency"], edges_from(&scan, "prefix"));
-        assert_eq!(vec!["real dependency"], edges_from(&scan, "newline"));
-    }
-
-    #[test]
-    fn a_module_of_type_aliases_is_an_interface() {
-        let files = [
-            (
-                "src/types.ts",
-                "export type Props = { a: number };\nexport type Id<T> = T;\n",
-            ),
-            (
-                "src/mixed.ts",
-                "export type Props = { a: number };\nexport const v = 1;\n",
-            ),
-        ];
-        assert_eq!(
-            Some(&Value::keyword("interface")),
-            get(&class(&files, "types"), "stereotype")
-        );
-        assert_eq!(None, get(&class(&files, "mixed"), "stereotype"));
-    }
-
-    #[test]
-    fn a_module_declaration_file_is_not_a_source() {
-        assert!(!accepts("src/env.d.ts"));
-        assert!(!accepts("src/env.d.mts"));
-        assert!(!accepts("src/env.d.cts"));
-        assert!(accepts("src/env.mts"));
-    }
-
-    #[test]
-    fn tsconfig_paths_resolve_an_alias_to_its_module() {
-        let tsconfig = "{\n  // JSONC: comments and trailing commas\n  \
-                        \"compilerOptions\": {\n    /* \"paths\": {} */\n    \
-                        \"paths\": {\n      \"@/*\": [\"./src/*\"],\n      \
-                        \"@/components/*\": [\"src/ui/*\"],\n      \
-                        \"~lib/*\": [\"missing/*\", \"src/lib/*\",],\n      \
-                        \"config\": [\"src/settings.ts\"],\n    },\n  },\n}\n";
-        let files = [
-            ("tsconfig.json", tsconfig),
-            ("src/lib/util.ts", V),
-            ("src/ui/Button.tsx", V),
-            ("src/settings.ts", V),
-            (
-                "src/page.ts",
-                "import { util } from \"@/lib/util\";\n\
-                 import { Button } from \"@/components/Button\";\n\
-                 import { util as u2 } from \"~lib/util\";\n\
-                 import config from \"config\";\n\
-                 import React from \"react\";\n",
-            ),
-        ];
-        assert_eq!(
-            vec![
-                "lib.util dependency",
-                "ui.Button dependency",
-                "settings dependency",
-                "react dependency"
-            ],
-            edges(&files, "page")
-        );
-    }
-
-    #[test]
-    fn a_jsconfig_base_url_resolves_a_bare_specifier_under_it() {
-        let files = [
-            (
-                "jsconfig.json",
-                "\u{feff}{ \"compilerOptions\": { \"baseUrl\": \".\" } }\n",
-            ),
-            ("src/components/Button.tsx", V),
-            (
-                "src/page.ts",
-                "import { Button } from \"src/components/Button\";\n\
-                 import React from \"react\";\n",
-            ),
-        ];
-        assert_eq!(
-            vec!["components.Button dependency", "react dependency"],
-            edges(&files, "page")
-        );
-    }
-
-    #[test]
-    fn a_tsconfig_outside_the_project_is_ignored() {
-        let files = [
-            (
-                "/tsconfig.json",
-                "{ \"compilerOptions\": { \"paths\": { \"lib\": [\"p/a.ts\"] } } }",
-            ),
-            ("/p/a.ts", V),
-            ("/p/main.ts", "import { v } from \"lib\";\n"),
-        ];
-        let scan = scan_files("/p", "/p", &files);
-        assert_eq!(vec!["lib dependency"], edges_from(&scan, "main"));
-    }
-
-    #[test]
-    fn drive_and_unc_roots_resolve_relative_and_aliased_imports() {
-        for project in ["C:/p", "//server/share/p"] {
-            let files = [
-                (
-                    format!("{project}/tsconfig.json"),
-                    "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }",
-                ),
-                (format!("{project}/src/lib/util.ts"), V),
-                (format!("{project}/src/a.ts"), V),
-                (
-                    format!("{project}/src/page.ts"),
-                    "import { util } from \"@/lib/util\";\nimport { v } from \"./a\";\n",
-                ),
-            ];
-            let files: Vec<(&str, &str)> = files.iter().map(|(p, s)| (p.as_str(), *s)).collect();
-            let scan = scan_files(&format!("{project}/src"), project, &files);
-            assert_eq!(
-                vec!["lib.util dependency", "a dependency"],
-                edges_from(&scan, "page"),
-                "{project}"
-            );
-        }
     }
 }

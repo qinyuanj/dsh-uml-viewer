@@ -1,5 +1,3 @@
-use scene::Rect;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tier {
     Blocks = 0,
@@ -9,10 +7,7 @@ pub enum Tier {
 
 pub const FRAMES_ZOOM: f64 = 0.15;
 pub const FULL_ZOOM: f64 = 0.4;
-/// Mid-tier edge decimation budget, in screen points.
 pub const DECIMATE_PX: f64 = 8.0;
-/// Smallest canvas text size drawn, in points: below it a label is a smear
-/// of glyph quads (#143).
 pub const MIN_TEXT_PX: f32 = 5.0;
 
 pub fn tier(zoom: f64) -> Tier {
@@ -23,57 +18,4 @@ pub fn tier(zoom: f64) -> Tier {
     } else {
         Tier::Full
     }
-}
-
-/// Does a world-space rect intersect the world-space viewport?
-pub fn visible(rect: Rect, viewport: Rect) -> bool {
-    rect.overlaps(viewport)
-}
-
-/// Drop interior points closer than `min_dist` to the last kept point; the
-/// first and last points always survive so edge ends stay attached.
-pub fn decimate(points: &[[f64; 2]], min_dist: f64) -> Vec<[f64; 2]> {
-    if points.len() <= 2 {
-        return points.to_vec();
-    }
-    let mut out = Vec::with_capacity(points.len() / 2 + 1);
-    out.push(points[0]);
-    let mut last = points[0];
-    for &p in &points[1..points.len() - 1] {
-        let dx = p[0] - last[0];
-        let dy = p[1] - last[1];
-        if dx * dx + dy * dy >= min_dist * min_dist {
-            out.push(p);
-            last = p;
-        }
-    }
-    out.push(points[points.len() - 1]);
-    out
-}
-
-/// `decimate` plus a chord test: an interior point also goes when it lies
-/// within `tolerance` of the line from the last kept point to its successor
-/// (straight routed runs carry most of the points). Ends always survive.
-pub fn simplify(points: &[[f64; 2]], min_dist: f64, tolerance: f64) -> Vec<[f64; 2]> {
-    if points.len() <= 2 {
-        return points.to_vec();
-    }
-    let mut out = Vec::with_capacity(points.len() / 4 + 2);
-    out.push(points[0]);
-    for i in 1..points.len() - 1 {
-        let last = out[out.len() - 1];
-        let (p, next) = (points[i], points[i + 1]);
-        let (px, py) = (p[0] - last[0], p[1] - last[1]);
-        if px * px + py * py < min_dist * min_dist {
-            continue;
-        }
-        let (dx, dy) = (next[0] - last[0], next[1] - last[1]);
-        let len = (dx * dx + dy * dy).sqrt();
-        if len > 0.0 && (px * dy - py * dx).abs() / len < tolerance {
-            continue;
-        }
-        out.push(p);
-    }
-    out.push(points[points.len() - 1]);
-    out
 }

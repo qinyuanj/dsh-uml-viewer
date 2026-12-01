@@ -97,5 +97,4 @@ fn selects_child_rows_outgoing_ports_class_boundaries_and_package_frames() {
         &hit::at(&s, 1.0, 1.0).unwrap(),
         "package",
     );
-    assert!(hit::package_by_id(&s, &Value::keyword("pkg")).is_some());
 }

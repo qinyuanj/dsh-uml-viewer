@@ -4,15 +4,13 @@ use scene::document::ViewState;
 
 use crate::source::Ident;
 use crate::strings::{self, Lang};
-use crate::theme::{Role, RowMarker};
+use crate::theme::Role;
 
 /// Default card window, in points.
-pub const WIDTH: f64 = 640.0;
 pub const HEIGHT: f64 = 700.0;
 pub const PAD: f64 = 16.0;
 pub const SWATCH_W: f64 = 10.0;
 pub const SWATCH_GAP: f64 = 4.0;
-/// One wheel notch scrolls one step.
 pub const SCROLL_STEP: f64 = 48.0;
 
 /// A relationship row: the other class, the relationship kind and its
@@ -37,24 +35,11 @@ pub struct Model {
 }
 
 impl Model {
-    /// The label of the package that holds the class, if any.
     pub fn package_label(&self) -> Option<String> {
         self.package
             .as_ref()
             .and_then(|p| string(get(p, "label")))
             .or_else(|| string(get(&self.class, "package")))
-    }
-
-    /// A card for a bare class record (no scene context).
-    pub fn of(class: Value) -> Model {
-        Model {
-            class,
-            ns: None,
-            package: None,
-            lang: None,
-            file: None,
-            rels: Vec::new(),
-        }
     }
 }
 
@@ -105,13 +90,7 @@ fn assemble(n: scene::Neighbourhood) -> Model {
     }
 }
 
-/// The card of class `id` in a scene, or None when it is not there.
-pub fn model(scene: &Value, id: &Value) -> Option<Model> {
-    scene::class_card_in(scene, id).map(assemble)
-}
-
-/// The card of class `id` in the current view; the scene core keeps its
-/// leaf identities and relationships across namespaces.
+/// The card of class `id` in the current view.
 pub fn for_state(state: &ViewState, id: &Value) -> Option<Model> {
     let mut n = scene::class_card(state, id)?;
     if let Some(shown) = scene::hit::class_by_id(&state.scene, id).filter(|c| flag(c, "drill?")) {
@@ -493,48 +472,6 @@ pub fn scroll_card(state: &ViewState, delta: f64, view_h: f64) -> ViewState {
     let mut next = state.clone();
     next.detail_scroll = scroll(&rows, view_h, state.detail_scroll, delta);
     next
-}
-
-/// The hovered card row: an operation, relationship, or the module row.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Hover {
-    Module,
-    Op(String),
-    Rel(Value),
-}
-
-pub fn highlight<'a>(rows: &'a [Row], hover: Option<&Hover>) -> Option<&'a Row> {
-    let hover = hover?;
-    rows.iter().find(|r| match hover {
-        Hover::Module => r.module,
-        Hover::Op(n) => r.op_name.as_deref() == Some(n.as_str()),
-        Hover::Rel(id) => r.kind == "rel" && r.id.as_ref() == Some(id),
-    })
-}
-
-/// The shared row marker for the currently hovered card row. Leaving the row
-/// removes the description instead of retaining the last hover.
-pub fn highlight_marker(rows: &[Row], hover: Option<&Hover>) -> Option<RowMarker> {
-    highlight(rows, hover).map(|_| crate::theme::row_marker())
-}
-
-fn at(rows: &[Row], y: f64) -> impl Iterator<Item = &Row> {
-    rows.iter()
-        .filter(move |r| y >= r.y && y <= r.y + r.h - 1.0)
-}
-
-pub fn rel_at(rows: &[Row], y: f64) -> Option<Value> {
-    at(rows, y)
-        .find(|r| r.kind == "rel")
-        .and_then(|r| r.id.clone())
-}
-
-pub fn member_at(rows: &[Row], y: f64) -> Option<String> {
-    at(rows, y).find_map(|r| r.op_name.clone())
-}
-
-pub fn module_at(rows: &[Row], y: f64) -> bool {
-    at(rows, y).any(|r| r.module)
 }
 
 /// A metric column in content space.

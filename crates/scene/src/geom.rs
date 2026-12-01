@@ -161,16 +161,6 @@ fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
     [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
 }
 
-#[cfg(test)]
-pub fn gap_segment(a: [f64; 2], b: [f64; 2], rects: &[Rect], pad: f64) -> Vec<[[f64; 2]; 2]> {
-    let padded: Vec<Rect> = rects.iter().map(|r| r.inflate(pad)).collect();
-    let mut out: Vec<[[f64; 2]; 2]> = Vec::new();
-    clip_segment(a, b, &padded, &mut Scratch::default(), &mut |p, q| {
-        out.push([p, q])
-    });
-    out
-}
-
 #[derive(Default)]
 struct Scratch {
     removed: Vec<[f64; 2]>,
@@ -305,6 +295,3 @@ pub fn gap_polyline(ps: &[[f64; 2]], rects: &[Rect], pad: f64) -> Vec<Vec<[f64; 
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

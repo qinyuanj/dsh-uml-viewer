@@ -2,10 +2,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use edn::Value;
+use edn::record::{get, num};
 use scene::document::{self, ViewState};
 use scene::events::{self, Dims};
 
-use frame::{detail, discussion, watch};
+use frame::{detail, discussion};
 
 pub mod display;
 pub mod metrics;
@@ -15,6 +16,49 @@ pub mod state;
 pub mod targets;
 
 pub use resident::run as run_resident;
+
+pub(crate) fn view_options() -> Value {
+    Value::Map(vec![(Value::keyword("wide"), Value::Bool(true))])
+}
+
+fn restore_state(state: &ViewState, snapshot: &Value) -> ViewState {
+    let mut extra = Value::Map(vec![]);
+    for key in ["wide", "aspect"] {
+        if let Some(value) = get(&state.extra, key) {
+            extra.assoc(Value::keyword(key), value.clone());
+        }
+    }
+    for key in ["proposal-id", "proposal", "open-layer", "declutter"] {
+        if let Some(value) = get(snapshot, key) {
+            extra.assoc(Value::keyword(key), value.clone());
+        }
+    }
+    let mut shaped = ViewState {
+        focus: match get(snapshot, "focus") {
+            Some(Value::Vector(v)) => v.clone(),
+            _ => Vec::new(),
+        },
+        extra,
+        cam_x: get(snapshot, "cam-x").and_then(num).unwrap_or(0.0),
+        cam_y: get(snapshot, "cam-y").and_then(num).unwrap_or(0.0),
+        zoom: get(snapshot, "zoom").and_then(num).unwrap_or(1.0),
+        selected: get(snapshot, "selected").cloned(),
+        detail_id: get(snapshot, "detail-id").cloned(),
+        ..ViewState::default()
+    };
+    if let Some(context) = get(snapshot, "discussion-context") {
+        shaped.discussion_context = Some(context.clone());
+    }
+    let mut restored = document::restore_session(state, &shaped);
+    if get(snapshot, "discussion-context").is_none() {
+        restored.discussion_context = state.discussion_context.clone();
+    }
+    restored.mail_seen = get(snapshot, "mail-seen")
+        .and_then(num)
+        .map(|n| n as i64)
+        .unwrap_or(state.mail_seen);
+    restored
+}
 
 /// The hot-reload cadence.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -160,19 +204,19 @@ impl Session {
         };
         let doc = scene::ir::read_document(&text).map_err(|e| format!("{path}: {e}"))?;
         self.loaded_digest = Some(display::digest(&text));
-        let mtime = watch::mtime(&self.diagram).ok();
+        let mtime = scene::snapshots::stamp(&self.diagram);
         let mut state = document::new_state(
             doc,
             mtime.map(Value::String),
             None,
-            Some(&frame::session::view_options()),
+            Some(&view_options()),
             &snapshots,
             Some(stamp),
         );
         state.path = Some(path);
         state.project_root = Some(root);
         match start {
-            Start::Restore(Some(snapshot)) => state = frame::session::restore(&state, &snapshot),
+            Start::Restore(Some(snapshot)) => state = restore_state(&state, &snapshot),
             Start::Restore(None) => {}
             _ => state.fit_pending = true,
         }
@@ -206,7 +250,7 @@ impl Session {
             return;
         }
         let path_text = self.diagram.to_string_lossy().into_owned();
-        let Ok(mtime) = watch::mtime(&self.diagram) else {
+        let Some(mtime) = scene::snapshots::stamp(&self.diagram) else {
             self.canvas_status = Some(StatusCode::MissingFile {
                 path: path_text.clone(),
             });
@@ -315,9 +359,7 @@ impl Session {
         text: String,
         doc: Value,
     ) {
-        let canonical = frame::project_files::canonical(resolved)
-            .to_string_lossy()
-            .into_owned();
+        let canonical = display::canonical(resolved).to_string_lossy().into_owned();
         let boundary =
             display::DisplayBoundary::with_preloaded(&self.project_root, canonical, text, doc);
         self.apply_with_boundary(command, &boundary);
@@ -346,7 +388,7 @@ impl Session {
         if self.state.document.is_none() {
             return;
         }
-        self.state = frame::session::restore(&self.state, snapshot);
+        self.state = restore_state(&self.state, snapshot);
     }
 
     /// Persist the fingerprint from this parser generation, never a later file read.

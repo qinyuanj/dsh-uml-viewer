@@ -193,7 +193,3 @@ pub const EN: Text = Text {
         dimmed: "Dimmed: elements off the chain fade",
     },
 };
-
-/// Non-table glyphs the canvas and cards draw: stereotype guillemets, the
-/// abstract marker, crap statistics and arrows.
-pub const EXTRA_GLYPHS: &str = "«»αμσ←→—…";
