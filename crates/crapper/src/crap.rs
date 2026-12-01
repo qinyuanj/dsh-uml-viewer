@@ -98,13 +98,15 @@ pub fn analyze(
             .collect();
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= files.len() {
-                        break;
+                scope.spawn(|| {
+                    loop {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= files.len() {
+                            break;
+                        }
+                        let outcome = analyze_one(&files[idx], root, bundle);
+                        *slots[idx].lock().expect("analyze slot mutex") = Some(outcome);
                     }
-                    let outcome = analyze_one(&files[idx], root, bundle);
-                    *slots[idx].lock().expect("analyze slot mutex") = Some(outcome);
                 });
             }
         });

@@ -78,19 +78,24 @@ pub(crate) fn scan_files(
         return Ok((entries, warnings));
     }
 
+    type ScanOutcome = io::Result<(Vec<Entry>, Option<String>)>;
+
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<std::sync::Mutex<Option<io::Result<(Vec<Entry>, Option<String>)>>>> =
-        (0..files.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    let slots: Vec<std::sync::Mutex<Option<ScanOutcome>>> = (0..files.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if index >= files.len() {
-                    break;
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if index >= files.len() {
+                        break;
+                    }
+                    let outcome = scan_one(&files[index], root, min_lines, min_nodes);
+                    *slots[index].lock().expect("scan slot mutex") = Some(outcome);
                 }
-                let outcome = scan_one(&files[index], root, min_lines, min_nodes);
-                *slots[index].lock().expect("scan slot mutex") = Some(outcome);
             });
         }
     });
@@ -137,7 +142,9 @@ fn sorted_intersection_len(a: &[u32], b: &[u32]) -> usize {
 }
 
 fn same_span(left: &Entry, right: &Entry) -> bool {
-    left.file == right.file && left.start_line == right.start_line && left.end_line == right.end_line
+    left.file == right.file
+        && left.start_line == right.start_line
+        && left.end_line == right.end_line
 }
 
 fn score_pair(left: &[u32], right: &[u32]) -> f64 {
