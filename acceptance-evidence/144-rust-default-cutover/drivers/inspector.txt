@@ -1,1 +1,0 @@
-PASS driver inspector; evidence: /tmp/uml144-rerun-inspector

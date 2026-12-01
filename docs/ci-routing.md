@@ -5,7 +5,7 @@ The structure this page describes is [ADR 0020](adr/0020-test-tiering-and-unifie
 operational reference.
 
 `.github/workflows/ci.yml` and `.github/workflows/package-release.yml` both
-start with a `changes` job on `ubuntu-latest` that runs
+start with a `changes` job on `windows-latest` that runs
 `scripts/ci-changes.py`. That command is the only place a repository path
 becomes an affected crate/package set or a CI lane: it parses live
 `crates/*/Cargo.toml` and `packages/*/package.json` manifests via Python

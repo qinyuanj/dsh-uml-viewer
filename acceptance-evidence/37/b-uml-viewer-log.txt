@@ -1,5 +1,0 @@
------ 2026-10-15 01:43:08 starting uml-viewer
-UML viewer: terminal open failed: 689:742: execution error: “Terminal”遇到一个错误：不能将“title displays settings name of tab 1 of window id 18493”设置为“false”。 (-10006) exit 1
-UML viewer: companion retained; open a separate terminal and run: '/opt/homebrew/Cellar/herdr/0.9.4/bin/herdr' session attach 'uml-viewer-7db6871f-aa6c2aa8'
-Watching examples/library.edn
-Double-click a class for its card. Scroll to pan (Shift-scroll for horizontal). Ctrl+/− zoom; Ctrl+0 resets. R reloads. Click the real diagram above Proposals, or a proposal to show it.

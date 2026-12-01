@@ -1,1 +1,0 @@
-PASS driver dpi_window; evidence: /tmp/uml144-driver-dpi_window

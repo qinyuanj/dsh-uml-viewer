@@ -1,7 +1,0 @@
-2026-10-14T14:49:21.335821Z  INFO herdr::api::server: api server listening path=/Users/billyq/.config/herdr/sessions/uml-viewer-5f26e88b-3c0b70fa-500c-44fa-9e37-dbffb91fb7e8/herdr.sock
-2026-10-14T14:49:21.336748Z  INFO herdr::persist::io: session file is missing event="persist.restore" subsystem="persist" outcome="missing" path=/Users/billyq/.config/herdr/sessions/uml-viewer-5f26e88b-3c0b70fa-500c-44fa-9e37-dbffb91fb7e8/session.json
-2026-10-14T14:49:21.336796Z  INFO herdr::app: using pane scrollback configuration pane_scrollback_limit_bytes=10000000
-2026-10-14T14:49:21.355404Z  INFO herdr::logging: api request received event="api.request.start" subsystem="api" outcome="started" request_id="cli:workspace:create" method="workspace.create" changes_ui=true
-2026-10-14T14:49:21.368071Z  INFO herdr::logging: checking for updates event="update.check.start" subsystem="update" outcome="started"
-2026-10-14T14:49:21.368523Z  INFO herdr::logging: api request completed event="api.request.complete" subsystem="api" outcome="error" request_id="cli:workspace:create" method="workspace.create"
-2026-10-14T14:49:21.368686Z  INFO herdr::logging: herdr exiting event="app.shutdown" subsystem="server" outcome="completed" pid=33054

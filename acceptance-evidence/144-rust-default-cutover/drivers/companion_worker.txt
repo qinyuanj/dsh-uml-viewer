@@ -1,1 +1,0 @@
-PASS driver companion_worker; evidence: /tmp/uml144-driver-companion_worker

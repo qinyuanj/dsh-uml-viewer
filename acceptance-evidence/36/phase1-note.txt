@@ -1,3 +1,0 @@
-Phase 1 to-viewer FIFO: 3 :display mails enqueued at once at 00:41:51.562
-(ids 2,3,4 = library, uml-viewer, library), then a restore mail id 5 (uml-viewer.edn)
-enqueued 00:42:18.095, consumed 00:42:18.314. Pop sequence in to-viewer-fifo-samples.log.

@@ -1,5 +1,0 @@
-2026-10-14 22:36:48 +0800
-uml: selected Herdr 0.9.4 at /opt/homebrew/Cellar/herdr/0.9.4/bin/herdr
-UML viewer starting (launcher pid 28673). Log: /Users/billyq/Dev/unclebob/uml-acc-32/project-a/uml-viewer-log.txt
-wrapper-exit=0
-2026-10-14 22:36:50 +0800

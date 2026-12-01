@@ -1,8 +1,0 @@
-libEGL warning: failed to get driver name for fd -1
-
-libEGL warning: MESA-LOADER: failed to retrieve device information
-
-libEGL warning: failed to get driver name for fd -1
-
-uml viewer: Sarasa Mono SC not found at /tmp/uml recovery cancel 项目 dnczxbx1/.uml-viewer/fonts/SarasaMonoSC-Regular.ttf; falling back to /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc. Run get-uml-viewer to provision the font.
-UML viewer: renderer: D3D12 (NVIDIA GeForce GTX 1080 Ti); backend: Gl; api: Other; driver:

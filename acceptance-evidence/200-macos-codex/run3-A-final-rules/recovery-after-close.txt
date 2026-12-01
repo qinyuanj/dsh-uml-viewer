@@ -1,2 +1,0 @@
-:phase :cancelled
-:reason "Viewer closed; recovery revoked"

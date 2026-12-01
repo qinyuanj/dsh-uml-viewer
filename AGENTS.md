@@ -2,7 +2,7 @@
 
 - Do **not** edit `examples/uml-viewer.edn`. It is generated from
   `examples/uml-viewer.policy.edn` by the Rust IR pipeline via
-  `./target/release/uml-viewer ir examples/uml-viewer.policy.edn`.
+  `.\target\release\uml-viewer.exe ir examples/uml-viewer.policy.edn`.
 - Policy follows **namespace nesting**, not invented layers/components.
   Dots after the prefix are the tree. Do not add Domain/Engine-style
   packages. **Layer** and **component** mean the same thing.
@@ -22,24 +22,21 @@
   gating, `:omit`, proposals, in-place policy edits, the discussion
   context) are `docs/companion-rules.md`, the plugin's prompt section; they
   apply here too. Never re-serialize the whole policy file.
-- Developing this repository (ADR 0013): dsh-uml-viewer is the only
-  repository for the `dsh-uml-viewer` plugin; qinyuanj/uml-viewer is frozen
-  on the old `get-uml-viewer` / `./uml` flow, which this repository deleted
-  (#18). After `cargo build --release --locked`, the maintainer runs the
-  quality refresh from the repository root with the built binary:
-  `./target/release/uml-viewer quality crap`, a differential
-  `./target/release/uml-viewer quality mutate --reuse-coverage` on the
+- Developing this repository: dsh-uml-viewer is the only
+  repository for the `dsh-uml-viewer` plugin. After `cargo build --release --locked`,
+  the maintainer runs the quality refresh from the repository root with the built binary:
+  `.\target\release\uml-viewer.exe quality crap`, a differential
+  `.\target\release\uml-viewer.exe quality mutate --reuse-coverage` on the
   changed source files (all of them in one call). crapper's whole-tree run
   wrote the coverage reports, and `--reuse-coverage` reads those instead of
   rerunning the instrumented suite: the flag reads whatever reports are on
   disk without checking them, so it must come after `crap` in the same
   refresh. Optionally
-  `./target/release/uml-viewer quality dry`, then
-  `./target/release/uml-viewer ir examples/uml-viewer.policy.edn`.
+  `.\target\release\uml-viewer.exe quality dry`, then
+  `.\target\release\uml-viewer.exe ir examples/uml-viewer.policy.edn`.
   CI's per-PR refresh uses a file-qualified `--lines` filter (#124); do not
   carry that filter into a maintainer refresh, which stays full over the
   changed files.
-  On native Windows use `.\target\release\uml-viewer.exe` for each call.
   Respect the current user resource policy before building or refreshing.
   `quality` applies the declared scope in `uml-quality.json` and prints the
   version-1 result
@@ -70,15 +67,14 @@
   the quality score. The panel shows it (#91): a class card carries a
   duplicate row and a per-member marker, and the more menu opens the
   duplicate-cluster list, which states the unmeasured case instead of staying
-  silent. `./target/release/uml-viewer quality dry` still writes the snapshot
-  (use the `.exe` path above on Windows). The Sarasa face is
-  packaged in `fonts/`.
+  silent. `.\target\release\uml-viewer.exe quality dry` still writes the snapshot.
+  The Sarasa face is packaged in `fonts/`.
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues 和 specs 使用 qinyuanj/dsh-uml-viewer 的 GitHub Issues；操作前读取 `docs/agents/issue-tracker.md`。历史 commit、注释与 ADR 0001–0012 中的裸 `#N` 指 `qinyuanj/uml-viewer#N`；跨仓库引用写全名。
+Issues 和 specs 使用 qinyuanj/dsh-uml-viewer 的 GitHub Issues；操作前读取 `docs/agents/issue-tracker.md`。
 
 ### Triage labels
 
@@ -87,13 +83,3 @@ Issues 和 specs 使用 qinyuanj/dsh-uml-viewer 的 GitHub Issues；操作前读
 ### Domain docs
 
 领域文档采用 single-context；探索代码前读取 `docs/agents/domain.md`。
-
-## Cursor Cloud specific instructions
-
-Cloud Agent machines run native Ubuntu 24.04. On this host, build and generate IR with the release binary:
-
-```sh
-target/release/uml-viewer ir examples/uml-viewer.policy.edn /tmp/diagram.edn
-```
-
-There is no standalone window: the diagram is viewed in the DSH panel (`docs/plugin-development.md`, with a scratch DSH home and `UML_VIEWER_BIN`), and its browser checks are the Playwright suite in `packages/e2e` (`docs/e2e-harness.md`). `cargo fmt --all -- --check` and `cargo test --workspace --locked` are the Rust checks that run here; respect the current user resource policy before building.

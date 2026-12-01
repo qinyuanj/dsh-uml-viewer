@@ -1,6 +1,0 @@
-phase=idle frames=283 fps=9.769 mean_ms=102.370 median_ms=99.180 p95_ms=133.783 card_builds=0 card_builds_per_frame=0.000 builds=0 visible_frames=0
-phase=interaction frames=54 fps=2.022 mean_ms=494.635 median_ms=103.773 p95_ms=3668.375 card_builds=0 card_builds_per_frame=0.000 builds=0 visible_frames=0
-phase=detail frames=222 fps=7.096 mean_ms=140.924 median_ms=111.493 p95_ms=147.258 card_builds=1 card_builds_per_frame=0.005 builds=2 visible_frames=219
-phase=detail_card frames=218 fps=8.737 mean_ms=114.450 median_ms=111.479 p95_ms=145.561 card_builds=0 card_builds_per_frame=0.000 builds=0 visible_frames=218
-detail opened=true id=:class226 ns=synthetic.class226 click=box visible_frames=219 first_card_frame_ms=1712.447
-detail_calls=2 calls_mean_ms=800.994 card_builds=1 card_builds_mean_ms=804.506 inspector_builds=1 inspector_builds_mean_ms=797.482

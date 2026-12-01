@@ -1,7 +1,0 @@
-{
-  "driver": "companion_worker",
-  "runtime": "rust",
-  "project": "/tmp/uml love 项目 f64p_gw7",
-  "evidence": "/home/lzx/dev/github/uml-viewer/.claude/worktrees/agent-a975efb87f20d7539/acceptance-evidence/142-mail-session-restart/companion_worker",
-  "ok": true
-}
