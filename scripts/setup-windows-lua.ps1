@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Install the Lua 5.4 test toolchain on native Windows x64.
@@ -33,11 +33,10 @@
     LuaRocks' deploy tree and it reads config-5.4.lua from there. A config placed
     in ~/.luarocks is silently ignored.
 
-    Why luacov-reporter-lcov goes to the user tree: Ubuntu keeps it there,
-    because Lua searches /usr/local before ./?.lua and the coverage-gate tests
-    stub ./luacov/reporter/lcov.lua and require that stub to load. Windows
-    repeats the split and deletes any deploy-tree copy, so both platforms have
-    one shape; LUA_PATH starts with ./?.lua, so a stub is reached first anyway.
+    Why luacov-reporter-lcov goes to the user tree: the coverage-gate tests
+    stub ./luacov/reporter/lcov.lua and require that stub to load. Keeping it
+    in the user tree and removing any deploy-tree copy ensures LUA_PATH reaches
+    the project stub first.
 
     Provenance: this is a port of crapper's scripts/setup-windows.ps1, which is
     the reference recipe for the same toolchain (crapper#3, ADR 0004 there), and

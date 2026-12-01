@@ -40,7 +40,7 @@ try {
   run(process.execPath, ['scripts/build-plugin.mjs'])
   const target = path.join(root, 'target')
   run('cargo', ['build', '-p', 'uml-viewer', '-j', '4'], copy, { CARGO_TARGET_DIR: target })
-  const binary = path.join(target, 'debug', process.platform === 'win32' ? 'uml-viewer.exe' : 'uml-viewer')
+  const binary = path.join(target, 'debug', 'uml-viewer.exe')
   run(process.execPath, ['scripts/package.mjs', '--binary', binary, '--out', output])
   const report = JSON.parse(await fs.readFile(path.join(output, 'package-report.json'), 'utf8'))
   if (report.version !== next) throw new Error(`Second producer returned ${report.version}, not ${next}`)

@@ -247,7 +247,7 @@ class WorkflowContract(unittest.TestCase):
         fetch = job.index('name: Fetch refresh base SHA')
         self.assertLess(checkout, fetch)
         self.assertIn('^[0-9a-f]{40}$', job)
-        self.assertIn('git fetch --no-tags origin "$UML_REFRESH_BASE_SHA"', job)
+        self.assertIn('git fetch --no-tags origin $env:UML_REFRESH_BASE_SHA', job)
 
     def test_windows_mutate_checkout_has_full_history(self):
         workflow = (Path(__file__).resolve().parents[1] /

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, rm, chmod } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { gunzipSync, gzipSync } from 'node:zlib'
@@ -32,7 +32,7 @@ const fixtureMainMembers = {
 
 const source = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 const dependencies = version => Object.fromEntries(platforms.map(entry => [`@dsh-uml-viewer/${entry.platform}`, version]))
-const binaryName = os => `bin/uml-viewer${os === 'win32' ? '.exe' : ''}`
+const binaryName = () => 'bin/uml-viewer.exe'
 
 function mainManifest(version, overrides = {}) {
   const { scripts, devDependencies, private: developmentOnly, packageManager, ...runtime } = source
@@ -215,15 +215,14 @@ function stepScript(text, stepName) {
   return body.join('\n')
 }
 
-// The workflow shell needs a bash that shares this host's paths and environment:
-// a Windows `bash` on PATH may be WSL's, which cannot see `$RUNNER_TEMP` here.
-// Those hosts skip loudly instead of reporting a false regression.
 function hostShell() {
-  const probe = spawnSync('bash', ['-c', 'printf %s "$UML_VIEWER_SHELL_PROBE"'], {
-    encoding: 'utf8', env: { ...process.env, UML_VIEWER_SHELL_PROBE: 'ready' },
-  })
-  if (probe.error || probe.status !== 0 || probe.stdout !== 'ready') return null
-  return 'bash'
+  for (const candidate of ['pwsh', 'powershell.exe']) {
+    const probe = spawnSync(candidate, ['-NoProfile', '-Command', '[Console]::Write($env:UML_VIEWER_SHELL_PROBE)'], {
+      encoding: 'utf8', env: { ...process.env, UML_VIEWER_SHELL_PROBE: 'ready' },
+    })
+    if (!probe.error && probe.status === 0 && probe.stdout === 'ready') return candidate
+  }
+  return null
 }
 
 const stepLimits = Object.freeze({ timeout: 30_000, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' })
@@ -235,21 +234,27 @@ function stepFailure(result, limits = stepLimits) {
 }
 
 async function runStep(directory, script, limits = stepLimits, { failCall = 0 } = {}) {
+  const shell = hostShell()
   const bin = path.join(directory, 'stub-bin')
   await mkdir(bin, { recursive: true })
   const log = path.join(directory, 'npm-calls.txt')
-  const stub = [
-    '#!/bin/sh',
-    'call=0',
-    'if [ -f "$NPM_LOG" ]; then call=$(wc -l < "$NPM_LOG"); fi',
-    'call=$((call + 1))',
-    '{ printf \'%s\' "$1"; shift; for arg in "$@"; do printf \'\\t%s\' "$arg"; done; printf \'\\n\'; } >> "$NPM_LOG"',
-    'if [ "$call" -eq "$NPM_FAIL_CALL" ]; then printf \'npm stub: injected failure on call %s\\n\' "$call" >&2; exit 1; fi',
-    '',
-  ].join('\n')
-  await writeFile(path.join(bin, 'npm'), stub)
-  await chmod(path.join(bin, 'npm'), 0o755)
-  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+  const stubJs = path.join(bin, 'npm-stub.mjs')
+  await writeFile(stubJs, [
+    "import { appendFileSync, readFileSync } from 'node:fs'",
+    'const log = process.env.NPM_LOG',
+    'let call = 0',
+    "try { call = readFileSync(log, 'utf8').trim().split(/\\r?\\n/).filter(Boolean).length } catch {}",
+    'call += 1',
+    "appendFileSync(log, process.argv.slice(2).join('\\t') + '\\n')",
+    'if (call === Number(process.env.NPM_FAIL_CALL || 0)) {',
+    '  process.stderr.write(`npm stub: injected failure on call ${call}\\n`)',
+    '  process.exit(1)',
+    '}',
+  ].join('\n') + '\n')
+  await writeFile(path.join(bin, 'npm.cmd'), `@echo off\r\n"${process.execPath}" "${stubJs}" %*\r\n`)
+  const scriptFile = path.join(directory, 'step.ps1')
+  await writeFile(scriptFile, script + '\n')
+  const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptFile], {
     cwd: root, encoding: 'utf8',
     timeout: limits.timeout, maxBuffer: limits.maxBuffer, killSignal: limits.killSignal,
     env: {
@@ -265,22 +270,22 @@ async function runStep(directory, script, limits = stepLimits, { failCall = 0 } 
   return { result, calls }
 }
 
-test('the one delivered platform is assembled on a runner of the same OS and CPU', async () => {
+test('the one delivered platform is assembled on a Windows x64 runner', async () => {
   assert.deepEqual(platforms.map(entry => entry.platform), ['win32-x64'])
   assert.equal(mainPlatform, 'win32-x64')
   for (const entry of platforms) {
     assert.equal(entry.platform, `${entry.os}-${entry.cpu}`)
-    assert.ok(entry.runner.startsWith({ win32: 'windows-', linux: 'ubuntu-', darwin: 'macos-' }[entry.os]), entry.runner)
+    assert.ok(entry.runner.startsWith('windows-'), entry.runner)
     assert.equal(entry.main, entry.platform === mainPlatform)
   }
 })
 
-test('the workflow matrix is exactly the delivered platforms on native runners', async () => {
+test('the workflow assembles win32-x64 on a Windows runner with --main', async () => {
   const text = await workflow()
-  const entries = [...text.matchAll(/-\s+platform:\s*(\S+)\s*\r?\n\s+runner:\s*(\S+)\s*\r?\n\s+binary:\s*(\S+)/g)]
-    .map(([, platform, runner, binary]) => ({ platform, runner, binary }))
-  assert.deepEqual(entries, platforms.map(({ platform, runner, binary }) => ({ platform, runner, binary })))
-  assert.equal((text.match(new RegExp(`matrix\\.platform == '${mainPlatform}'`, 'g')) ?? []).length, 1)
+  const assemble = jobBlock(text, 'assemble')
+  assert.match(assemble, /runs-on:\s*windows-latest/)
+  assert.match(assemble, /--platform win32-x64/)
+  assert.match(assemble, /uml-viewer\.exe/)
   assert.equal((text.match(/--main/g) ?? []).length, 1)
 })
 
@@ -318,12 +323,12 @@ test('pull requests stop at offline package dry runs', async () => {
   const inventory = jobBlock(text, 'inventory')
   const publish = jobBlock(text, 'publish')
   assert.match(inventory, /if: github\.event_name == 'pull_request'/)
-  assert.match(inventory, /npm pack "\$archive" --dry-run --ignore-scripts/)
+  assert.match(inventory, /npm pack \$archive --dry-run --ignore-scripts/)
   assert.doesNotMatch(inventory, /npm publish/)
-  assert.match(publish, /npm publish "\$archive" --provenance/)
+  assert.match(publish, /npm publish \$archive --provenance/)
   const packs = inventory.split(/\r?\n/).filter(line => /^\s*npm pack\b/.test(line))
   assert.equal(packs.length, 1)
-  for (const line of packs) assert.match(line, /npm pack "\$archive"/)
+  for (const line of packs) assert.match(line, /npm pack \$archive/)
   assert.match(text, /node scripts\/version\.mjs --check/)
 })
 
@@ -331,19 +336,18 @@ test('the publish job guards the tag, verifies, dry-runs, then publishes platfor
   const text = await workflow()
   const publish = jobBlock(text, 'publish')
   const order = [
-    'check-tag "$GITHUB_REF_NAME"',
+    'check-tag "$env:GITHUB_REF_NAME"',
     'release.mjs verify',
-    'npm publish "$archive" --dry-run --access public --ignore-scripts --provenance=false',
-    'npm publish "$archive" --provenance --access public --ignore-scripts',
+    'npm publish $archive --dry-run --access public --ignore-scripts --provenance=false',
+    'npm publish $archive --provenance --access public --ignore-scripts',
   ]
   const positions = order.map(marker => publish.indexOf(marker))
   for (const [index, position] of positions.entries()) {
     assert.notEqual(position, -1, `publish job is missing ${order[index]}`)
     if (index > 0) assert.ok(position > positions[index - 1], `${order[index]} must follow ${order[index - 1]}`)
   }
-  assert.match(publish, /wc -l < "\$RUNNER_TEMP\/publish-order\.txt"/)
-  assert.match(publish, /test "\$planned" -eq 2/)
-  assert.match(publish, /while IFS= read -r archive; do/)
+  assert.match(publish, /\$archives\.Count -ne 2/)
+  assert.match(publish, /foreach \(\$archive in \$archives\)/)
   assert.doesNotMatch(publish, /--force|retry/i)
 })
 
@@ -357,7 +361,7 @@ async function tagPublishScript() {
 
 test('the tag job dry-runs both archives before really publishing the same two', async t => {
   if (hostShell() === null) {
-    t.skip("no bash shares this host's paths and environment, so the workflow shell cannot be executed here")
+    t.skip("no PowerShell executable is available on this host")
     return
   }
   const directory = await scratch()
@@ -385,7 +389,7 @@ test('the tag job dry-runs both archives before really publishing the same two',
 
 test('a tag dry-run conflict prevents every real publish', async t => {
   if (hostShell() === null) {
-    t.skip("no bash shares this host's paths and environment, so the workflow shell cannot be executed here")
+    t.skip("no PowerShell executable is available on this host")
     return
   }
   const directory = await scratch()
@@ -402,7 +406,7 @@ test('a tag dry-run conflict prevents every real publish', async t => {
 
 test('a real publish conflict stops the remaining publishes', async t => {
   if (hostShell() === null) {
-    t.skip("no bash shares this host's paths and environment, so the workflow shell cannot be executed here")
+    t.skip("no PowerShell executable is available on this host")
     return
   }
   const directory = await scratch()
@@ -425,7 +429,7 @@ test('a real publish conflict stops the remaining publishes', async t => {
 
 test('the pull-request step packs both staged archives in plan order without publishing', async t => {
   if (hostShell() === null) {
-    t.skip("no bash shares this host's paths and environment, so the workflow shell cannot be executed here")
+    t.skip("no PowerShell executable is available on this host")
     return
   }
   const directory = await scratch()
@@ -450,7 +454,7 @@ test('the pull-request step packs both staged archives in plan order without pub
 
 test('a pull-request pack failure stops before the remaining archives', async t => {
   if (hostShell() === null) {
-    t.skip("no bash shares this host's paths and environment, so the workflow shell cannot be executed here")
+    t.skip("no PowerShell executable is available on this host")
     return
   }
   const directory = await scratch()
@@ -469,7 +473,7 @@ test('a pull-request pack failure stops before the remaining archives', async t 
 
 test('a short publish plan stops the workflow before any publish', async t => {
   if (hostShell() === null) {
-    t.skip("no bash shares this host's paths and environment, so the workflow shell cannot be executed here")
+    t.skip("no PowerShell executable is available on this host")
     return
   }
   const directory = await scratch()
@@ -482,7 +486,7 @@ test('a short publish plan stops the workflow before any publish', async t => {
       path.join(artifacts, 'package-win32-x64', `dsh-uml-viewer-win32-x64-${version}.tgz`),
     ].join('\n') + '\n')
     const script = stepScript(await workflow(), 'Publish the platform packages, then the main package')
-      .replace(/node scripts\/release\.mjs plan[^\n]*\n/, '')
+      .replace(/node scripts\/release\.mjs plan[^\n]*\n[^\n]*LASTEXITCODE[^\n]*\n/, '')
     const { result, calls } = await runStep(directory, script)
     assert.notEqual(result.status, 0, 'a one-line plan must fail the step')
     assert.deepEqual(calls, [])
@@ -491,28 +495,24 @@ test('a short publish plan stops the workflow before any publish', async t => {
 
 test('the extracted workflow step runner is bounded in time and output', async t => {
   if (hostShell() === null) {
-    t.skip("no bash shares this host's paths and environment, so the workflow shell cannot be executed here")
+    t.skip("no PowerShell executable is available on this host")
     return
   }
   assert.deepEqual({ ...stepLimits }, { timeout: 30_000, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' })
   const directory = await scratch()
   try {
-    const short = { timeout: 750, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' }
-    const hung = await runStep(directory, 'sleep 30', short)
+    const short = { timeout: 1500, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' }
+    const hung = await runStep(directory, 'Start-Sleep -Seconds 30', short)
     assert.equal(hung.result.error?.code, 'ETIMEDOUT')
     assert.notEqual(hung.result.status, 0)
     assert.match(stepFailure(hung.result, short), /did not complete \(ETIMEDOUT\)/)
-    const withinLimit = await runStep(directory, 'printf %20000s x', short)
+    const withinLimit = await runStep(directory, "[Console]::Write('x' * 20000)", { ...short, timeout: 10_000 })
     assert.equal(withinLimit.result.error, undefined)
     assert.equal(withinLimit.result.status, 0)
     assert.equal(withinLimit.result.stdout.length, 20_000)
-    // A finite write can exit 0 before the parent observes ENOBUFS when it fits
-    // in the OS pipe. Keep writing so the output bound must stop a live child.
-    const flooded = await runStep(directory, 'while :; do printf %20000s x; done', { ...short, timeout: 10_000 })
+    const flooded = await runStep(directory, "while ($true) { [Console]::Write('x' * 20000) }", { ...short, timeout: 10_000 })
     assert.equal(flooded.result.error?.code, 'ENOBUFS')
     assert.notEqual(flooded.result.status, 0)
-    // spawnSync may retain the read chunk that crosses maxBuffer; it must still
-    // stop far below the default 1 MiB bound instead of draining the producer.
     assert.ok(flooded.result.stdout.length >= short.maxBuffer)
     assert.ok(flooded.result.stdout.length < stepLimits.maxBuffer)
     assert.match(stepFailure(flooded.result, short), /did not complete \(ENOBUFS\)/)
@@ -560,13 +560,13 @@ test('stage refuses an unknown platform, a stale assembler report and a corrupte
   const directory = await scratch()
   try {
     const version = await releaseVersion()
-    const { packageDir: other } = await assembled(directory, { version, platform: 'linux-x64' })
+    const { packageDir: other } = await assembled(directory, { version, platform: 'win32-arm64' })
     await assert.rejects(
       stageArchives({ packageDir: other, platform: 'plan9-x64', uploadDir: path.join(directory, 'plan9') }),
       /Unknown platform plan9-x64/)
     await assert.rejects(
       stageArchives({ packageDir: other, platform: 'win32-x64', uploadDir: path.join(directory, 'mismatch') }),
-      /Assembled report is for linux-x64, not win32-x64/)
+      /Assembled report is for win32-arm64, not win32-x64/)
     const { packageDir: corrupt } = await assembled(directory, { version, platform: 'win32-x64', corrupt: true })
     await assert.rejects(
       stageArchives({ packageDir: corrupt, platform: 'win32-x64', uploadDir: path.join(directory, 'corrupt') }),
@@ -681,13 +681,13 @@ for (const [name, options, message] of [
     mainReport: inventory(mainMembers(version)).map(name => name === 'README.md' ? { name, sha256: sha(Buffer.from('other')) } : name),
   }), /main archive entry README\.md does not match its reported sha256/],
   ['a platform package name that lies', {
-    platform: { 'win32-x64': { manifest: { name: '@dsh-uml-viewer/linux-x64' } } },
+    platform: { 'win32-x64': { manifest: { name: '@dsh-uml-viewer/win32-arm64' } } },
   }, /platform package name .* is not @dsh-uml-viewer\/win32-x64/],
   ['a platform package version that lies', {
     platform: { 'win32-x64': { manifest: { version: '9.9.9' } } },
   }, /platform package version .* != workspace version/],
   ['a platform package os that lies', {
-    platform: { 'win32-x64': { manifest: { os: ['linux'] } } },
+    platform: { 'win32-x64': { manifest: { os: ['other'] } } },
   }, /platform package os .* is not \["win32"\] for win32-x64/],
   ['a platform package cpu that lies', {
     platform: { 'win32-x64': { manifest: { cpu: ['arm64'] } } },

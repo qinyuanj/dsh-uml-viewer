@@ -61,7 +61,7 @@ def job_block(text, name):
 class PresubmitAndPostsubmitRouting(unittest.TestCase):
     def test_a_pure_documentation_change_runs_no_windows_lane(self):
         self.assertEqual({'docs_only'}, lanes([DOC, 'GLOSSARY.md',
-                                               'acceptance-evidence/106-wsl/log.md']))
+                                               'docs/scene-frame.md']))
 
     def test_the_prompt_section_routes_the_plugin_and_panel_lanes(self):
         self.assertEqual({'fast', 'typescript', 'panel_e2e', 'mutate_refresh', 'release'},

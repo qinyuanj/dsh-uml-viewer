@@ -39,7 +39,7 @@ test('package build refuses absent native input without emitting archives', asyn
 
 if (process.env.UML_VIEWER_PACKAGE_REPORT) test('assembled archives contain only the release runtime payload', async () => {
   const report = JSON.parse(await readFile(process.env.UML_VIEWER_PACKAGE_REPORT, 'utf8'))
-  assert.equal(report.platform, `${process.platform}-${process.arch}`)
+  assert.equal(report.platform, 'win32-x64')
   for (const artifact of [report.main, report.binary]) {
     const listed = spawnSync('tar', ['-tzf', artifact.path], { encoding: 'utf8' })
     assert.equal(listed.status, 0, listed.stderr)
@@ -67,8 +67,8 @@ if (process.env.UML_VIEWER_PACKAGE_REPORT) test('assembled archives contain only
   const native = JSON.parse(extract(report.binary.path, 'package.json'))
   assert.equal(native.name, `@dsh-uml-viewer/${report.platform}`)
   assert.equal(native.version, main.version)
-  assert.deepEqual(native.os, [process.platform])
-  assert.deepEqual(native.cpu, [process.arch])
+  assert.deepEqual(native.os, ['win32'])
+  assert.deepEqual(native.cpu, ['x64'])
   const manifest = JSON.parse(extract(report.main.path, 'dsh-plugin.json'))
   assert.equal(manifest.facets.host.entry, 'lib/host.js')
   assert.deepEqual(manifest.contributes['x-components'][0].tools,
@@ -86,5 +86,5 @@ if (process.env.UML_VIEWER_PACKAGE_REPORT) test('assembled archives contain only
   assert.ok(report.main.files.includes('fonts/LICENSE-Sarasa.txt'))
   assert.ok(report.main.files.includes('lib/client.js'))
   assert.ok(report.main.files.includes('lib/host.js'))
-  assert.deepEqual(report.binary.files, ['bin/uml-viewer' + (process.platform === 'win32' ? '.exe' : ''), 'package.json'])
+  assert.deepEqual(report.binary.files, ['bin/uml-viewer.exe', 'package.json'])
 })

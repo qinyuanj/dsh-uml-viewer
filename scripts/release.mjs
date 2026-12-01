@@ -110,7 +110,7 @@ async function verifyPlatformArchive(item, { entry, version, limits }) {
   if (JSON.stringify(manifest.cpu) !== JSON.stringify([entry.cpu])) {
     throw new Error(`${file}: platform package cpu ${JSON.stringify(manifest.cpu)} is not ${JSON.stringify([entry.cpu])} for ${entry.platform}`)
   }
-  const binary = `bin/uml-viewer${entry.os === 'win32' ? '.exe' : ''}`
+  const binary = 'bin/uml-viewer.exe'
   const payload = files.get(binary)
   if (!payload) throw new Error(`${file}: platform archive has no ${binary}`)
   if (payload.size === 0) throw new Error(`${file}: platform archive ${binary} is empty`)
@@ -244,7 +244,7 @@ export async function verifyInventory({ artifactsDir, version, limits }) {
     if (await digest(platformFile) !== record.artifacts.platform.sha256) {
       throw new Error(`${platformFile}: recorded sha256 does not match the staged bytes`)
     }
-    const expectedPlatformFiles = [`bin/uml-viewer${entry.os === 'win32' ? '.exe' : ''}`, 'package.json'].sort()
+    const expectedPlatformFiles = ['bin/uml-viewer.exe', 'package.json']
     const platformInventory = [...record.inventory?.platform ?? []].sort()
     if (JSON.stringify(platformInventory) !== JSON.stringify(expectedPlatformFiles)) {
       throw new Error(`${file}: platform archive inventory ${platformInventory.join(', ')} != ${expectedPlatformFiles.join(', ')}`)

@@ -1,4 +1,3 @@
-.DS_Store
 .uml-viewer/
 .scratch/
 .scratch-*/
@@ -8,7 +7,6 @@ target/
 node_modules/
 lib/
 *.tsbuildinfo
-/target-linux/
 coverage/
 .cpcache/
 uml-viewer-log.txt

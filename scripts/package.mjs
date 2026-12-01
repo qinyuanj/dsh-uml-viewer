@@ -6,8 +6,8 @@ import { pathToFileURL } from 'node:url'
 import { writeArchive } from './archive.mjs'
 import { checkVersions, root } from './version.mjs'
 
-const supported = ['win32-x64']
-const platform = `${process.platform}-${process.arch}`
+const PLATFORM = 'win32-x64'
+const BINARY_NAME = 'uml-viewer.exe'
 function option(args, name) {
   const index = args.indexOf(name)
   if (index < 0 || !args[index + 1]) throw new Error(`Usage: node scripts/package.mjs --binary <absolute native binary> --out <absolute output directory>; missing ${name}`)
@@ -16,7 +16,8 @@ function option(args, name) {
 
 export async function assemblePackage({ binary, output }, runVersion = spawnSync) {
   if (!path.isAbsolute(binary) || !path.isAbsolute(output)) throw new Error('--binary and --out must be absolute paths')
-  if (!supported.includes(platform)) throw new Error(`Unsupported package platform ${platform}; dsh-uml-viewer ships only ${supported.join(', ')}`)
+  const current = `${process.platform}-${process.arch}`
+  if (current !== PLATFORM) throw new Error(`Unsupported package platform ${current}; dsh-uml-viewer ships only ${PLATFORM}`)
   if (!(await stat(binary).catch(() => null))?.isFile()) throw new Error(`Native binary does not exist: ${binary}`)
   const version = await checkVersions()
   const identity = runVersion(binary, ['--version'], {
@@ -33,13 +34,12 @@ export async function assemblePackage({ binary, output }, runVersion = spawnSync
   }
   if (reported !== version) throw new Error(`Binary version ${reported} does not match Cargo workspace ${version}`)
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
-  const optionalDependencies = Object.fromEntries(supported.map(key => [`@dsh-uml-viewer/${key}`, version]))
+  const optionalDependencies = { [`@dsh-uml-viewer/${PLATFORM}`]: version }
   const { scripts, devDependencies, private: developmentOnly, packageManager, ...runtime } = pkg
   const mainManifest = { ...runtime, version, optionalDependencies }
-  const binaryName = process.platform === 'win32' ? 'uml-viewer.exe' : 'uml-viewer'
   const platformManifest = {
-    name: `@dsh-uml-viewer/${platform}`, version, description: `Native UML viewer for ${platform}`,
-    license: pkg.license, repository: pkg.repository, os: [process.platform], cpu: [process.arch],
+    name: `@dsh-uml-viewer/${PLATFORM}`, version, description: `Native UML viewer for ${PLATFORM}`,
+    license: pkg.license, repository: pkg.repository, os: ['win32'], cpu: ['x64'],
     files: ['bin'], exports: { './package.json': './package.json' },
   }
   const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n')
@@ -57,7 +57,7 @@ export async function assemblePackage({ binary, output }, runVersion = spawnSync
   for (const required of ['lib/host.js', 'lib/client.js', 'fonts/SarasaMonoSC-Regular.ttf', 'fonts/LICENSE-Sarasa.txt']) {
     if (!mainFiles.has(required)) throw new Error(`Missing built package input ${required}; run pnpm build first`)
   }
-  const binaryFiles = new Map([['package.json', json(platformManifest)], [`bin/${binaryName}`, await readFile(binary)]])
+  const binaryFiles = new Map([['package.json', json(platformManifest)], [`bin/${BINARY_NAME}`, await readFile(binary)]])
 
   await mkdir(output, { recursive: true })
   async function emit(name, files) {
@@ -67,9 +67,9 @@ export async function assemblePackage({ binary, output }, runVersion = spawnSync
     return { path: destination, sha256: createHash('sha256').update(bytes).digest('hex'), files: [...files.keys()].sort() }
   }
   const report = {
-    version, platform, optionalDependencies,
+    version, platform: PLATFORM, optionalDependencies,
     main: await emit(`dsh-uml-viewer-${version}.tgz`, mainFiles),
-    binary: await emit(`dsh-uml-viewer-${platform}-${version}.tgz`, binaryFiles),
+    binary: await emit(`dsh-uml-viewer-${PLATFORM}-${version}.tgz`, binaryFiles),
   }
   await writeFile(path.join(output, 'package-report.json'), JSON.stringify(report, null, 2) + '\n')
   return report

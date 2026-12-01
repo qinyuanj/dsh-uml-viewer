@@ -242,7 +242,7 @@ def classify_node(path):
         return 'fixture:mutate'
     if normalized.startswith('fixtures/dry/'):
         return 'fixture:dry'
-    if normalized.startswith(('fixtures/ir-bytes/', 'fixtures/jvm-goldens/',
+    if normalized.startswith(('fixtures/jvm-goldens/',
                               'fixtures/route-goldens/', 'fixtures/shop/',
                               'fixtures/state/')):
         return 'fixture:ir_scene'
@@ -261,7 +261,7 @@ def classify_node(path):
         return 'script:node_packaging'
     if GUARD_SCRIPT.match(normalized):
         return 'script:guard_and_refresh'
-    if normalized.endswith('.md') or normalized.startswith(('docs/', 'acceptance-evidence/')):
+    if normalized.endswith('.md') or normalized.startswith('docs/'):
         return 'doc:pure'
     return 'unknown'
 
