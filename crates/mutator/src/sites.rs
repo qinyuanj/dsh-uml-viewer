@@ -1,5 +1,5 @@
 use quality_core::functions::functions_in_file;
-use quality_core::grammar::{Grammar, preorder, text};
+use quality_core::grammar::{Grammar, text};
 use quality_core::language::{Language, language_of};
 use quality_core::paths::{posix, resolve};
 use quality_core::serde_json::{self, Value};
@@ -253,27 +253,42 @@ pub fn raw_sites(language: Language, source: &str, path: &Path) -> Vec<RawSite> 
         Language::Java => Grammar::Java,
     };
     let tree = grammar.parse(source);
+    let root = tree.root_node();
     let mut found = Vec::new();
-    for node in preorder(tree.root_node()) {
-        if node.child_count() != 0 {
+    let mut cursor = root.walk();
+    loop {
+        if cursor.goto_first_child() {
             continue;
         }
-        let token = text(source, node);
-        let parent = node.parent().map_or("", |node| node.kind());
-        let Some((mutant, category)) = leaf_site(language, node, token, parent) else {
-            continue;
-        };
-        found.push((
-            node.start_position().row + 1,
-            node.start_byte(),
-            node.end_byte(),
-            token.to_string(),
-            mutant,
-            category,
-        ));
+        let node = cursor.node();
+        if node.child_count() == 0 {
+            let token = text(source, node);
+            let parent = node.parent().map_or("", |node| node.kind());
+            if let Some((mutant, category)) = leaf_site(language, node, token, parent) {
+                found.push((
+                    node.start_position().row + 1,
+                    node.start_byte(),
+                    node.end_byte(),
+                    token.to_string(),
+                    mutant,
+                    category,
+                ));
+            }
+        }
+        loop {
+            if cursor.node() == root {
+                found.sort_by_key(|site| (site.0, site.1, site.2));
+                return found;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                found.sort_by_key(|site| (site.0, site.1, site.2));
+                return found;
+            }
+        }
     }
-    found.sort_by_key(|site| (site.0, site.1, site.2));
-    found
 }
 
 pub fn discover(
@@ -399,4 +414,72 @@ pub fn apply_site(source: &str, site: &Site) -> String {
         site.mutant,
         &source[site.end..]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quality_core::grammar::preorder;
+
+    #[test]
+    fn raw_sites_cursor_walk_matches_preorder_across_languages() {
+        let cases = [
+            (Language::Lua, Path::new("empty.lua"), ""),
+            (
+                Language::Lua,
+                Path::new("calc.lua"),
+                "local function f(x)\n  if x >= 1 and not false then\n    return x + 0\n  end\n  return x // 2\nend\n",
+            ),
+            (
+                Language::Rust,
+                Path::new("lib.rs"),
+                "pub fn f(x: i32) -> bool { x + 1 >= 0 && !false }\n",
+            ),
+            (
+                Language::Python,
+                Path::new("calc.py"),
+                "def f(x):\n    return x + 1 if x >= 0 and not False else 0\n",
+            ),
+            (
+                Language::TypeScript,
+                Path::new("calc.ts"),
+                "export function f(x: number): boolean { return x + 1 >= 0 && !false; }\n",
+            ),
+        ];
+        for (language, path, source) in cases {
+            let grammar = match language {
+                Language::Lua => Grammar::Lua,
+                Language::Rust => Grammar::Rust,
+                Language::Python => Grammar::Python,
+                Language::TypeScript => crate::typescript::grammar(path),
+                _ => unreachable!(),
+            };
+            let tree = grammar.parse(source);
+            let mut expected = Vec::new();
+            for node in preorder(tree.root_node()) {
+                if node.child_count() != 0 {
+                    continue;
+                }
+                let token = text(source, node);
+                let parent = node.parent().map_or("", |node| node.kind());
+                if let Some((mutant, category)) = leaf_site(language, node, token, parent) {
+                    expected.push((
+                        node.start_position().row + 1,
+                        node.start_byte(),
+                        node.end_byte(),
+                        token.to_string(),
+                        mutant,
+                        category,
+                    ));
+                }
+            }
+            expected.sort_by_key(|site| (site.0, site.1, site.2));
+            assert_eq!(
+                raw_sites(language, source, path),
+                expected,
+                "{language:?} ({})",
+                path.display()
+            );
+        }
+    }
 }

@@ -264,6 +264,9 @@ fn lua_string(text: &str) -> String {
 fn rocks_trees() -> &'static [String] {
     static TREES: OnceLock<Vec<String>> = OnceLock::new();
     TREES.get_or_init(|| {
+        if cfg!(windows) {
+            return Vec::new();
+        }
         let Some(luarocks) = which("luarocks") else {
             return Vec::new();
         };
@@ -445,162 +448,133 @@ fn pinned(module: &Path, argv: &[String]) -> Vec<String> {
     }
 }
 
-pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
-    let root = resolve(request.root);
-    let module = resolve(request.module);
-    let interpreter = lua::interpreter()
-        .ok_or_else(|| error("No Lua 5.4 interpreter (lua5.4 or lua) on PATH for Lua coverage."))?;
-    lua::require_cluacov(&interpreter).map_err(|found| found.0)?;
-    let scratch = view.lua_coverage_scratch();
-    fs::create_dir_all(scratch)
-        .map_err(|err| error(format!("Cannot prepare Lua coverage: {err}")))?;
-    let collector = scratch.join("lua_coverage.lua");
-    fs::write(&collector, COLLECTOR)
-        .map_err(|err| error(format!("Cannot prepare Lua coverage: {err}")))?;
-    let stats = scratch.join("luacov.stats.out");
-    let report = scratch.join("lcov.info");
-    let command = plan(&module, request.busted_task);
-    let sources = request.sources;
-    let specs = lua::module_specs_for_task(&interpreter, &module, request.busted_task);
-    let count = shard_count(request.shards, specs.len());
-    let mut publications = Vec::new();
-    let mut parts = Vec::new();
-    let groups = if count > 1 {
-        lua::shard_specs(&specs, count, &module)
-    } else {
-        vec![Vec::new()]
+struct ShardPlan {
+    part: PathBuf,
+    pending: PathBuf,
+    argv: Vec<String>,
+}
+
+fn build_shard_argv(
+    command: &[String],
+    collector: &Path,
+    pending: &Path,
+    config: &Path,
+    group: &[String],
+    inline_lcov: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    let mut argv = command.to_vec();
+    let Some(entry) = argv.iter().position(|arg| arg == "-e") else {
+        return Err(error("Unsupported Busted bootstrap"));
     };
-    let started = std::time::Instant::now();
-    let mut failed = None;
-    for (index, group) in groups.iter().enumerate() {
-        if count > 1 {
-            eprintln!(
-                "+ ({}) Busted in {} coverage shards: {} -e '<busted runner>' -- busted …",
-                module.display(),
-                count,
-                interpreter.display()
-            );
-        }
-        let part = scratch.join(format!("luacov.shard-{}.stats.out", index + 1));
-        let config = scratch.join(format!("luacov.shard-{}.cfg.lua", index + 1));
-        fs::write(
-            &config,
-            lua::lua_coverage_config(&part, &report, sources, &module),
-        )
-        .map_err(|err| error(format!("Cannot prepare LuaCov config: {err}")))?;
-        let pending = scratch.join(format!("spec-coverage.pending-{}.json", index + 1));
-        let mut argv = command.clone();
-        let Some(entry) = argv.iter().position(|arg| arg == "-e") else {
-            return Err(error("Unsupported Busted bootstrap"));
-        };
-        let marker = "require('busted.runner')";
-        let Some(loader) = argv.get(entry + 1).cloned() else {
-            return Err(error("Unsupported Busted bootstrap"));
-        };
-        let Some((before, after)) = loader.split_once(marker) else {
-            return Err(error("Unsupported Busted bootstrap"));
-        };
-        let bootstrap = format!(
-            "local mutator_coverage_finish = dofile({})({}); ",
-            lua_string(&collector.to_string_lossy()),
-            lua_string(&pending.to_string_lossy())
+    let marker = "require('busted.runner')";
+    let Some(loader) = argv.get(entry + 1).cloned() else {
+        return Err(error("Unsupported Busted bootstrap"));
+    };
+    let Some((before, after)) = loader.split_once(marker) else {
+        return Err(error("Unsupported Busted bootstrap"));
+    };
+    let bootstrap = format!(
+        "local mutator_coverage_finish = dofile({})({}); ",
+        lua_string(&collector.to_string_lossy()),
+        lua_string(&pending.to_string_lossy())
+    );
+    let Some(ending) = after.strip_suffix("; os.exit(0)") else {
+        return Err(error("Unsupported Busted completion"));
+    };
+    argv[entry + 1] = if let Some(stats) = inline_lcov {
+        let save_cwd = "local mutator_coverage_cwd = (function() local ok, lfs = pcall(require, 'lfs'); return ok and lfs.currentdir() or nil end)(); ";
+        let convert = format!(
+            "local mutator_stats = io.open({}, 'rb'); \
+             if mutator_stats then \
+               mutator_stats:close(); \
+               if mutator_coverage_cwd then \
+                 local ok_lfs, lfs = pcall(require, 'lfs'); \
+                 if ok_lfs then pcall(lfs.chdir, mutator_coverage_cwd) end \
+               end; \
+               local ok_lcov, err_lcov = pcall(function() \
+                 local r = require('luacov.runner'); \
+                 r.configuration = nil; \
+                 local c = r.load_config({}); \
+                 local real_name = r.real_name; \
+                 local windows = package.config:sub(1, 1) == string.char(92); \
+                 r.real_name = function(name) \
+                   name = real_name(name); \
+                   if windows then name = name:gsub(string.char(92), '/') end; \
+                   return (name:gsub('^%./', '')) \
+                 end; \
+                 c.reporter = 'lcov'; \
+                 r.run_report(c) \
+               end); \
+               if not ok_lcov then \
+                 io.stderr:write(tostring(err_lcov), '\\n'); \
+                 os.exit(1) \
+               end \
+             end",
+            lua_string(&stats.to_string_lossy()),
+            lua_string(&config.to_string_lossy()),
         );
-        let Some(ending) = after.strip_suffix("; os.exit(0)") else {
-            return Err(error("Unsupported Busted completion"));
-        };
-        argv[entry + 1] =
-            format!("{before}{bootstrap}{marker}{ending}; mutator_coverage_finish(); os.exit(0)");
-        argv.extend([
-            "-c".into(),
-            format!("--coverage-config-file={}", config.display()),
-        ]);
-        #[cfg(all(test, windows))]
-        if index > 0
-            && let Ok(witness) = std::env::var("MUTATOR_LUA_SCRATCH_WITNESS")
-            && !witness.is_empty()
-        {
-            let earlier_stats = scratch.join("luacov.shard-1.stats.out");
-            let earlier_publication = scratch.join("spec-coverage.pending-1.json");
-            let chunk = format!(
-                "local ok = io.open({}, 'rb') and io.open({}, 'rb'); local out = io.open({}, 'wb'); if out then out:write(ok and 'readable' or 'wiped') out:close() end",
-                lua_string(&earlier_stats.to_string_lossy()),
-                lua_string(&earlier_publication.to_string_lossy()),
-                lua_string(&witness)
-            );
-            let mut witnessed = argv.clone();
-            let Some(loader_at) = witnessed.iter().position(|arg| arg == "-e") else {
-                return Err(error("Unsupported Busted bootstrap"));
-            };
-            witnessed.insert(loader_at, chunk);
-            witnessed.insert(loader_at, "-e".into());
-            argv = witnessed;
+        format!(
+            "{before}{save_cwd}{bootstrap}{marker}{ending}; mutator_coverage_finish(); {convert}; os.exit(0)"
+        )
+    } else {
+        format!("{before}{bootstrap}{marker}{ending}; mutator_coverage_finish(); os.exit(0)")
+    };
+    argv.extend([
+        "-c".into(),
+        format!("--coverage-config-file={}", config.display()),
+    ]);
+    argv.extend(group.iter().cloned());
+    Ok(argv)
+}
+
+fn prepare_shard_slot(view: &View, index: usize) -> Result<PathBuf, String> {
+    let slot = view.directory.join(format!("shard-{}", index + 1));
+    match crate::scratch::private_directory(&slot) {
+        Ok(()) => Ok(slot),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && slot.is_dir() => Ok(slot),
+        Err(err) => Err(error(format!(
+            "Cannot prepare Lua coverage shard slot: {err}"
+        ))),
+    }
+}
+
+fn run_shard(
+    slot: &Path,
+    root: &Path,
+    module: &Path,
+    argv: &[String],
+) -> Result<crate::isolation::Completed, String> {
+    View::reused(slot)
+        .run_argv(root, module, argv, None, None)
+        .map_err(|err| error(format!("Coverage command failed to start: {err}")))
+}
+
+fn shard_project_cwd(slot: &Path, root: &Path, module: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(relative) = module.strip_prefix(root) {
+            let copied = slot
+                .join("beside")
+                .join(crate::slot::Entry::Project.name())
+                .join(relative);
+            if copied.is_dir() {
+                return copied;
+            }
         }
-        argv.extend(group.clone());
-        let result = view
-            .run_argv(&root, &module, &argv, None, None)
-            .map_err(|err| error(format!("Coverage command failed to start: {err}")))?;
-        eprint!("{}", result.output);
-        if result.code != 0 {
-            failed = failed.or(Some((result.code, index + 1)));
-        }
-        parts.push(part);
-        publications.push(pending);
     }
-    let elapsed = started.elapsed().as_secs_f64();
-    if let Some((code, shard)) = failed {
-        let position = if count > 1 {
-            format!(" in coverage shard {shard} of {count}")
-        } else {
-            String::new()
-        };
-        return Err(error(format!(
-            "Lua tests exited {code}{position} in {}.",
-            module.display()
-        )));
-    }
-    let mut decoded = Vec::new();
-    for pending in &publications {
-        let text = fs::read_to_string(pending).map_err(|err| {
-            error(format!(
-                "Invalid Lua spec coverage in {}: {err}",
-                module.display()
-            ))
-        })?;
-        decoded.push(decode(&text, &module).map_err(|err| {
-            error(format!(
-                "Invalid Lua spec coverage in {}: {err}",
-                module.display()
-            ))
-        })?);
-    }
-    let membership = merge(decoded);
-    lua::merge_stats(&parts, &stats)
-        .map_err(|err| error(format!("Cannot sum LuaCov stats: {}", err.0)))?;
-    if !stats.is_file() {
-        return Err(error(format!(
-            "Invalid Lua spec coverage in {}: LuaCov stats missing or empty after suite",
-            module.display()
-        )));
-    }
-    let config = scratch.join("luacov.cfg.lua");
-    fs::write(
-        &config,
-        lua::lua_coverage_config(&stats, &report, sources, &module),
-    )
-    .map_err(|err| error(format!("Cannot prepare LuaCov config: {err}")))?;
-    let convert = lua::lua_coverage_commands(&interpreter, &config).1;
-    let result = view
-        .run_argv(&root, &module, &pinned(&module, &convert), None, None)
-        .map_err(|err| error(format!("Coverage command failed to start: {err}")))?;
-    eprint!("{}", result.output);
-    if result.code != 0 {
-        return Err(error(format!(
-            "LuaCov LCOV conversion exited {} in {}.",
-            result.code,
-            module.display()
-        )));
-    }
-    let records = read_fresh_lcov(&report, &module).map_err(|err| {
+    #[cfg(not(windows))]
+    let _ = (slot, root);
+    module.to_path_buf()
+}
+
+fn build_index(
+    module: PathBuf,
+    command: Vec<String>,
+    membership: Membership,
+    report: &Path,
+    elapsed: f64,
+) -> Result<Index, String> {
+    let records = read_fresh_lcov(report, &module).map_err(|err| {
         error(format!(
             "Required LCOV report invalid or unavailable: {}: {err}",
             report.display()
@@ -630,9 +604,232 @@ pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
     })
 }
 
+pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
+    let root = resolve(request.root);
+    let module = resolve(request.module);
+    let interpreter = lua::interpreter()
+        .ok_or_else(|| error("No Lua 5.4 interpreter (lua5.4 or lua) on PATH for Lua coverage."))?;
+    lua::require_cluacov(&interpreter).map_err(|found| found.0)?;
+    let scratch = view.lua_coverage_scratch();
+    fs::create_dir_all(scratch)
+        .map_err(|err| error(format!("Cannot prepare Lua coverage: {err}")))?;
+    let collector = scratch.join("lua_coverage.lua");
+    fs::write(&collector, COLLECTOR)
+        .map_err(|err| error(format!("Cannot prepare Lua coverage: {err}")))?;
+    let stats = scratch.join("luacov.stats.out");
+    let report = scratch.join("lcov.info");
+    let command = plan(&module, request.busted_task);
+    let sources = request.sources;
+    let specs = lua::module_specs_for_task(&interpreter, &module, request.busted_task);
+    let count = shard_count(request.shards, specs.len());
+    if count <= 1 {
+        let pending = scratch.join("spec-coverage.pending-1.json");
+        let config = scratch.join("luacov.cfg.lua");
+        let _ = fs::remove_file(&pending);
+        let _ = fs::remove_file(&stats);
+        let _ = fs::remove_file(&report);
+        fs::write(
+            &config,
+            lua::lua_coverage_config(&stats, &report, sources, &module),
+        )
+        .map_err(|err| error(format!("Cannot prepare LuaCov config: {err}")))?;
+        let argv = build_shard_argv(&command, &collector, &pending, &config, &[], Some(&stats))?;
+        let started = std::time::Instant::now();
+        let result = view
+            .run_argv(&root, &module, &argv, None, None)
+            .map_err(|err| error(format!("Coverage command failed to start: {err}")))?;
+        let elapsed = started.elapsed().as_secs_f64();
+        eprint!("{}", result.output);
+        if result.code != 0 {
+            if pending.is_file() {
+                return Err(error(format!(
+                    "LuaCov LCOV conversion exited {} in {}.",
+                    result.code,
+                    module.display()
+                )));
+            }
+            return Err(error(format!(
+                "Lua tests exited {} in {}.",
+                result.code,
+                module.display()
+            )));
+        }
+        let text = fs::read_to_string(&pending).map_err(|err| {
+            error(format!(
+                "Invalid Lua spec coverage in {}: {err}",
+                module.display()
+            ))
+        })?;
+        let membership = decode(&text, &module).map_err(|err| {
+            error(format!(
+                "Invalid Lua spec coverage in {}: {err}",
+                module.display()
+            ))
+        })?;
+        if !stats.is_file() {
+            return Err(error(format!(
+                "Invalid Lua spec coverage in {}: LuaCov stats missing or empty after suite",
+                module.display()
+            )));
+        }
+        return build_index(module, command, membership, &report, elapsed);
+    }
+
+    let groups = lua::shard_specs(&specs, count, &module);
+    let mut shards = Vec::with_capacity(count);
+    let mut slots = Vec::with_capacity(count);
+    #[cfg(all(test, windows))]
+    let witness = std::env::var("MUTATOR_LUA_SCRATCH_WITNESS")
+        .ok()
+        .filter(|value| !value.is_empty());
+    for (index, group) in groups.iter().enumerate() {
+        let part = scratch.join(format!("luacov.shard-{}.stats.out", index + 1));
+        let config = scratch.join(format!("luacov.shard-{}.cfg.lua", index + 1));
+        fs::write(
+            &config,
+            lua::lua_coverage_config(&part, &report, sources, &module),
+        )
+        .map_err(|err| error(format!("Cannot prepare LuaCov config: {err}")))?;
+        let pending = scratch.join(format!("spec-coverage.pending-{}.json", index + 1));
+        let argv = build_shard_argv(&command, &collector, &pending, &config, group, None)?;
+        #[cfg(all(test, windows))]
+        let argv = if index > 0
+            && let Some(witness_path) = witness.as_deref()
+        {
+            let earlier_stats = scratch.join("luacov.shard-1.stats.out");
+            let earlier_publication = scratch.join("spec-coverage.pending-1.json");
+            let chunk = format!(
+                "local ok = io.open({}, 'rb') and io.open({}, 'rb'); local out = io.open({}, 'wb'); if out then out:write(ok and 'readable' or 'wiped') out:close() end",
+                lua_string(&earlier_stats.to_string_lossy()),
+                lua_string(&earlier_publication.to_string_lossy()),
+                lua_string(witness_path)
+            );
+            let mut witnessed = argv;
+            let Some(loader_at) = witnessed.iter().position(|arg| arg == "-e") else {
+                return Err(error("Unsupported Busted bootstrap"));
+            };
+            witnessed.insert(loader_at, chunk);
+            witnessed.insert(loader_at, "-e".into());
+            witnessed
+        } else {
+            argv
+        };
+        slots.push(prepare_shard_slot(view, index)?);
+        shards.push(ShardPlan {
+            part,
+            pending,
+            argv,
+        });
+    }
+    for _ in 0..count {
+        eprintln!(
+            "+ ({}) Busted in {} coverage shards: {} -e '<busted runner>' -- busted …",
+            module.display(),
+            count,
+            interpreter.display()
+        );
+    }
+    #[cfg(all(test, windows))]
+    let witness_first = witness.is_some();
+    #[cfg(not(all(test, windows)))]
+    let witness_first = false;
+    let started = std::time::Instant::now();
+    let mut shard_outcomes = Vec::with_capacity(count);
+    if witness_first {
+        shard_outcomes.push(run_shard(&slots[0], &root, &module, &shards[0].argv));
+    }
+    let start = usize::from(witness_first);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (start..count)
+            .map(|index| {
+                let slot = &slots[index];
+                let argv = &shards[index].argv;
+                let root = &root;
+                let module = &module;
+                scope.spawn(move || run_shard(slot, root, module, argv))
+            })
+            .collect();
+        for handle in handles {
+            let outcome = handle
+                .join()
+                .unwrap_or_else(|_| Err(error("Lua coverage shard thread panicked")));
+            shard_outcomes.push(outcome);
+        }
+    });
+    let elapsed = started.elapsed().as_secs_f64();
+    let mut failed = None;
+    for (index, outcome) in shard_outcomes.into_iter().enumerate() {
+        let result = outcome?;
+        eprint!("{}", result.output);
+        if result.code != 0 {
+            failed = failed.or(Some((result.code, index + 1)));
+        }
+    }
+    if let Some((code, shard)) = failed {
+        return Err(error(format!(
+            "Lua tests exited {code} in coverage shard {shard} of {count} in {}.",
+            module.display()
+        )));
+    }
+    let mut decoded = Vec::with_capacity(count);
+    for shard in &shards {
+        let text = fs::read_to_string(&shard.pending).map_err(|err| {
+            error(format!(
+                "Invalid Lua spec coverage in {}: {err}",
+                module.display()
+            ))
+        })?;
+        decoded.push(decode(&text, &module).map_err(|err| {
+            error(format!(
+                "Invalid Lua spec coverage in {}: {err}",
+                module.display()
+            ))
+        })?);
+    }
+    let membership = merge(decoded);
+    let parts: Vec<PathBuf> = shards.into_iter().map(|shard| shard.part).collect();
+    lua::merge_stats(&parts, &stats)
+        .map_err(|err| error(format!("Cannot sum LuaCov stats: {}", err.0)))?;
+    if !stats.is_file() {
+        return Err(error(format!(
+            "Invalid Lua spec coverage in {}: LuaCov stats missing or empty after suite",
+            module.display()
+        )));
+    }
+    let config = scratch.join("luacov.cfg.lua");
+    fs::write(
+        &config,
+        lua::lua_coverage_config(&stats, &report, sources, &module),
+    )
+    .map_err(|err| error(format!("Cannot prepare LuaCov config: {err}")))?;
+    let convert = pinned(
+        &module,
+        &lua::lua_coverage_commands(&interpreter, &config).1,
+    );
+    let convert_cwd = shard_project_cwd(&slots[0], &root, &module);
+    let result = output(&Program::Argv(&convert), &convert_cwd)
+        .map_err(|err| error(format!("Coverage command failed to start: {err}")))?;
+    eprint!(
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    if !result.status.success() {
+        let code = result.status.code().unwrap_or(1);
+        return Err(error(format!(
+            "LuaCov LCOV conversion exited {code} in {}.",
+            module.display()
+        )));
+    }
+    build_index(module, command, membership, &report, elapsed)
+}
+
 #[cfg(all(test, windows))]
 mod windows_collect_tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static WITNESS_LOCK: Mutex<()> = Mutex::new(());
 
     fn copy(source: &Path, destination: &Path) {
         fs::create_dir_all(destination).unwrap();
@@ -661,7 +858,14 @@ mod windows_collect_tests {
     }
 
     #[test]
+    fn windows_skips_unix_luarocks_tree_pinning() {
+        assert!(rocks_trees().is_empty());
+        assert_eq!(search_paths(Path::new(".")), None);
+    }
+
+    #[test]
     fn collect_scratch_survives_slot_preparation_through_shards_and_lcov_conversion() {
+        let _guard = WITNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(interpreter) = lua::interpreter() else {
             return skip("Lua 5.4 is not installed");
         };
@@ -724,5 +928,132 @@ mod windows_collect_tests {
         }
         assert_eq!(fs::read(&source).unwrap(), original);
         assert!(!root.join("lua-coverage").exists());
+        assert!(!root.join("target/coverage").exists());
+    }
+
+    #[test]
+    fn parallel_shards_use_isolated_slots_match_single_shard_and_keep_root_clean() {
+        let _guard = WITNESS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(interpreter) = lua::interpreter() else {
+            return skip("Lua 5.4 is not installed");
+        };
+        if let Err(reason) = lua::require_cluacov(&interpreter) {
+            return skip(&reason.0);
+        }
+        let fixture = crate::scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let root = fixture.path().join("project");
+        copy(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mutate/lua/project"),
+            &root,
+        );
+        let views_dir = fixture.path().join("recorded-views");
+        fs::create_dir_all(&views_dir).unwrap();
+        for (index, spec) in ["spec/add_spec.lua", "spec/double unit_spec.lua"]
+            .iter()
+            .enumerate()
+        {
+            let spec_path = root.join(spec);
+            let record = views_dir.join(format!("shard-{index}.txt"));
+            let original = fs::read_to_string(&spec_path).unwrap();
+            let prefix = format!(
+                "do local f = io.open({}, 'wb'); if f then f:write(tostring(os.getenv('MUTATOR_VIEW'))) f:close() end end\n",
+                lua_string(&record.to_string_lossy())
+            );
+            fs::write(&spec_path, format!("{prefix}{original}")).unwrap();
+        }
+        let source = root.join("src/calc.lua");
+        let original = fs::read(&source).unwrap();
+
+        let single_view = View::lua_collection(&root).unwrap();
+        let single_dir = single_view.directory.clone();
+        let single = collect(
+            &single_view,
+            &Request {
+                root: &root,
+                module: &root,
+                sources: std::slice::from_ref(&source),
+                busted_task: None,
+                shards: Some(1),
+            },
+        )
+        .expect("single-shard inline LCOV collection succeeds");
+        assert!(
+            single_view
+                .lua_coverage_scratch()
+                .join("lcov.info")
+                .is_file()
+        );
+        assert!(
+            single_view
+                .lua_coverage_scratch()
+                .join("luacov.stats.out")
+                .is_file()
+        );
+        drop(single_view);
+        assert!(
+            !single_dir.exists(),
+            "single view scratch cleaned up on drop"
+        );
+
+        let parallel_view = View::lua_collection(&root).unwrap();
+        let parallel_dir = parallel_view.directory.clone();
+        let parallel = collect(
+            &parallel_view,
+            &Request {
+                root: &root,
+                module: &root,
+                sources: std::slice::from_ref(&source),
+                busted_task: None,
+                shards: Some(2),
+            },
+        )
+        .expect("parallel-shard collection succeeds");
+        assert!(parallel_dir.join("shard-1").is_dir());
+        assert!(parallel_dir.join("shard-2").is_dir());
+        let recorded_views: BTreeSet<String> = (0..2)
+            .map(|index| {
+                fs::read_to_string(views_dir.join(format!("shard-{index}.txt")))
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            recorded_views.len(),
+            2,
+            "each parallel shard must run in its own isolated MUTATOR_VIEW: {recorded_views:?}"
+        );
+        let dir_prefix = parallel_dir.to_string_lossy().to_string();
+        for recorded in &recorded_views {
+            assert!(
+                recorded.starts_with(&dir_prefix),
+                "shard view {recorded} must live inside collection view {dir_prefix}"
+            );
+        }
+        drop(parallel_view);
+        assert!(
+            !parallel_dir.exists(),
+            "parallel view and all shard slots cleaned up on drop"
+        );
+
+        assert_eq!(
+            parallel.specs.keys().collect::<Vec<_>>(),
+            single.specs.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(parallel.lines, single.lines);
+        assert_eq!(parallel.fallback, single.fallback);
+        assert_eq!(parallel.hits, single.hits);
+        assert_eq!(fs::read(&source).unwrap(), original);
+        for forbidden in [
+            "lua-coverage",
+            "target/coverage",
+            "lcov.info",
+            "luacov.stats.out",
+        ] {
+            assert!(
+                !root.join(forbidden).exists(),
+                "collection must not write {forbidden} into project root"
+            );
+        }
     }
 }
