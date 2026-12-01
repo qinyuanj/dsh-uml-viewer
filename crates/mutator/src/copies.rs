@@ -317,11 +317,18 @@ impl Slot {
     ) -> io::Result<()> {
         let relative = relative_in_root(root, file)?;
         let mark = self.mark();
-        scratch::force_remove(&mark)?;
-        scratch::private_file(&mark)?.write_all(source.as_bytes())?;
+        if !mark.is_file() {
+            scratch::private_file(&mark)?.write_all(b"1")?;
+        }
         let target = self.project().join(&relative);
-        clear_file_attribute(&target, FILE_ATTRIBUTE_READONLY);
-        fs::write(&target, source)?;
+        if let Err(error) = fs::write(&target, source) {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                clear_file_attribute(&target, FILE_ATTRIBUTE_READONLY);
+                fs::write(&target, source)?;
+            } else {
+                return Err(error);
+            }
+        }
         if let Some(build) = &self.build {
             build.remember(&relative)?;
         }
@@ -333,8 +340,15 @@ impl Slot {
         scratch::force_remove(&self.mark())?;
         let source = root.join(&relative);
         let target = self.project().join(&relative);
-        clear_file_attribute(&target, FILE_ATTRIBUTE_READONLY);
-        copy_file(&source, &target, true)
+        if let Err(error) = copy_file(&source, &target, true) {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                clear_file_attribute(&target, FILE_ATTRIBUTE_READONLY);
+                copy_file(&source, &target, true)?;
+            } else {
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn run_program(

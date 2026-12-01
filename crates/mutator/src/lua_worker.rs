@@ -480,6 +480,13 @@ impl LuaSlotWorker {
         };
         let display = command.display();
 
+        // Warm this slot's copy and persistent Lua interpreter before entering
+        // dep discovery so other workers boot in parallel instead of blocking
+        // on `discovery_lock`.
+        if !self.ensure_ready(view, root, cwd, &display, key.clone())? {
+            return engine::execute(view, root, cwd, command, site, timeout);
+        }
+
         if !dep_prune_disabled()
             && site.is_some()
             && (parsed.specs.is_empty() || parsed.specs.len() > 2)

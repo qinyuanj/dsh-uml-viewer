@@ -1715,7 +1715,25 @@ pub fn mutate(
         }
     }
     let limit = workers::worker_count(usize::MAX, options.max_workers);
-    let pool_size = limit.min(queued_sites.max(single_sites));
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut pool_size = limit.min(queued_sites.max(single_sites));
+    #[cfg(windows)]
+    if options.max_workers.is_none()
+        && options.value("--test-command").is_none()
+        && !crate::lua_worker::persistent_disabled()
+        && pool_size > 1
+        && queue
+            .iter()
+            .chain(single.iter())
+            .all(|item| language_of(&item.file) == Some(Language::Lua))
+    {
+        // Persistent Lua workers execute pruned mutants in a few milliseconds;
+        // spawning more slots than work amortizes wastes NTFS copy/teardown
+        // and Lua boot time.
+        let total_lua_sites = queued_sites + single.iter().map(executed_count).sum::<usize>();
+        let auto_cap = total_lua_sites.div_ceil(24).clamp(1, 6);
+        pool_size = pool_size.min(auto_cap);
+    }
     let pool = if pool_size == 0 {
         None
     } else {
