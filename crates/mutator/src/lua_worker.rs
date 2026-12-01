@@ -7,15 +7,17 @@ use crate::{
     workers::Workers,
 };
 use quality_core::{
+    paths::{relative_posix, resolve},
     process::{self, PipedSupervised, Program},
     serde_json::{self, Value},
 };
 use std::{
+    collections::HashMap,
     ffi::OsString,
     fs::{self, File},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -28,6 +30,22 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn persistent_disabled() -> bool {
     std::env::var("MUTATOR_LUA_NO_PERSISTENT").as_deref() == Ok("1")
+}
+
+pub(crate) fn dep_prune_disabled() -> bool {
+    std::env::var("MUTATOR_LUA_NO_DEP_PRUNE").as_deref() == Ok("1")
+}
+
+fn mutated_file_relative(cwd: &Path, file: &Path) -> Option<String> {
+    let relative = relative_posix(&resolve(file), &resolve(cwd))?;
+    if relative.is_empty()
+        || relative
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return None;
+    }
+    Some(relative)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,7 +138,7 @@ pub(crate) fn supports(command: &Command) -> bool {
     !persistent_disabled() && parse_command(command).is_some()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct WorkerKey {
     cwd: PathBuf,
     interpreter: String,
@@ -172,6 +190,7 @@ struct WorkerProcess {
     stdin: Option<File>,
     rx: mpsc::Receiver<ReaderEvent>,
     reader: Option<JoinHandle<()>>,
+    deps_sent: bool,
 }
 
 impl WorkerProcess {
@@ -247,6 +266,7 @@ impl WorkerProcess {
             stdin,
             rx,
             reader: Some(reader),
+            deps_sent: false,
         };
 
         match recv_event(&worker.rx, Some(STARTUP_TIMEOUT)) {
@@ -273,11 +293,30 @@ impl WorkerProcess {
         }
     }
 
-    fn send_request(&mut self, specs: &[String], keep_going: bool) -> std::io::Result<()> {
-        let payload = serde_json::json!({
-            "specs": specs,
-            "keep_going": keep_going,
-        });
+    fn send_request(
+        &mut self,
+        specs: &[String],
+        keep_going: bool,
+        mutated_file: Option<&str>,
+        record_deps: bool,
+        init_deps: Option<&Value>,
+    ) -> std::io::Result<()> {
+        let mut object = serde_json::Map::new();
+        object.insert("specs".to_string(), serde_json::json!(specs));
+        object.insert("keep_going".to_string(), Value::Bool(keep_going));
+        if let Some(file) = mutated_file {
+            object.insert("mutated_file".to_string(), Value::String(file.to_string()));
+        }
+        if record_deps {
+            object.insert("record_deps".to_string(), Value::Bool(true));
+        }
+        if let Some(deps) = init_deps
+            && !self.deps_sent
+        {
+            object.insert("init_deps".to_string(), deps.clone());
+            self.deps_sent = true;
+        }
+        let payload = Value::Object(object);
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
@@ -402,6 +441,7 @@ impl LuaSlotWorker {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn run(
         &mut self,
         view: &View,
@@ -410,6 +450,20 @@ impl LuaSlotWorker {
         command: &Command,
         site: Option<(&Path, &str)>,
         timeout: Option<Duration>,
+    ) -> Result<(i32, Duration, String), Failure> {
+        self.run_with_deps(view, root, cwd, command, site, timeout, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_with_deps(
+        &mut self,
+        view: &View,
+        root: &Path,
+        cwd: &Path,
+        command: &Command,
+        site: Option<(&Path, &str)>,
+        timeout: Option<Duration>,
+        shared: Option<&SharedDeps>,
     ) -> Result<(i32, Duration, String), Failure> {
         if persistent_disabled() || self.fallback_only {
             return engine::execute(view, root, cwd, command, site, timeout);
@@ -426,6 +480,26 @@ impl LuaSlotWorker {
         };
         let display = command.display();
 
+        if !dep_prune_disabled()
+            && site.is_some()
+            && (parsed.specs.is_empty() || parsed.specs.len() > 2)
+            && let Some(shared) = shared
+            && shared.get(&key).is_none()
+        {
+            self.discover_deps_once(view, root, cwd, &display, &key, shared, timeout)?;
+        }
+
+        let want_record_deps = !dep_prune_disabled()
+            && site.is_none()
+            && parsed.specs.is_empty()
+            && shared.is_none_or(|cache| cache.get(&key).is_none());
+        let init_deps = if dep_prune_disabled() || want_record_deps {
+            None
+        } else {
+            shared.and_then(|cache| cache.get_ready(&key))
+        };
+        let mutated_file = site.and_then(|(file, _)| mutated_file_relative(cwd, file));
+
         for attempt in 0..2 {
             if !self.ensure_ready(view, root, cwd, &display, key.clone())? {
                 return engine::execute(view, root, cwd, command, site, timeout);
@@ -433,11 +507,13 @@ impl LuaSlotWorker {
             self.sync_mutation(view, root, site)?;
 
             let started = Instant::now();
-            let send_ok = self
-                .worker
-                .as_mut()
-                .expect("worker ready")
-                .send_request(&parsed.specs, parsed.keep_going);
+            let send_ok = self.worker.as_mut().expect("worker ready").send_request(
+                &parsed.specs,
+                parsed.keep_going,
+                mutated_file.as_deref(),
+                want_record_deps,
+                init_deps.as_deref(),
+            );
             if send_ok.is_err() {
                 self.reset_dirty();
                 if attempt == 0 {
@@ -460,7 +536,14 @@ impl LuaSlotWorker {
                     return Ok((124, started.elapsed(), String::new()));
                 }
                 WaitResult::Event(ReaderEvent::Line(payload)) => {
-                    if let Some((code, dirty)) = parse_verdict(&payload) {
+                    if let Some((code, dirty, deps)) = parse_verdict(&payload) {
+                        if want_record_deps && let Some(shared) = shared {
+                            if code == 0 && !dirty {
+                                shared.insert(key.clone(), deps.map(Arc::new));
+                            } else {
+                                shared.insert(key.clone(), None);
+                            }
+                        }
                         if dirty {
                             self.reset_dirty();
                         }
@@ -489,6 +572,72 @@ impl LuaSlotWorker {
         engine::execute(view, root, cwd, command, site, timeout)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn discover_deps_once(
+        &mut self,
+        view: &View,
+        root: &Path,
+        cwd: &Path,
+        display: &str,
+        key: &WorkerKey,
+        shared: &SharedDeps,
+        timeout: Option<Duration>,
+    ) -> Result<(), Failure> {
+        let _guard = shared
+            .discovery_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if shared.get(key).is_some() {
+            return Ok(());
+        }
+        if !self.ensure_ready(view, root, cwd, display, key.clone())? {
+            shared.insert(key.clone(), None);
+            return Ok(());
+        }
+        self.sync_mutation(view, root, None)?;
+        let send_ok =
+            self.worker
+                .as_mut()
+                .expect("worker ready")
+                .send_request(&[], false, None, true, None);
+        if send_ok.is_err() {
+            self.reset_dirty();
+            shared.insert(key.clone(), None);
+            return Ok(());
+        }
+        let event = {
+            let worker = self.worker.as_ref().expect("worker ready");
+            recv_event(&worker.rx, timeout)
+        };
+        match event {
+            WaitResult::Interrupted => {
+                self.reset_dirty();
+                Err(Failure::Interrupted)
+            }
+            WaitResult::Timeout | WaitResult::Event(ReaderEvent::Eof | ReaderEvent::Error) => {
+                self.reset_dirty();
+                shared.insert(key.clone(), None);
+                Ok(())
+            }
+            WaitResult::Event(ReaderEvent::Line(payload)) => {
+                if let Some((code, dirty, deps)) = parse_verdict(&payload) {
+                    if code == 0 && !dirty {
+                        shared.insert(key.clone(), deps.map(Arc::new));
+                    } else {
+                        shared.insert(key.clone(), None);
+                    }
+                    if dirty {
+                        self.reset_dirty();
+                    }
+                } else {
+                    self.reset_dirty();
+                    shared.insert(key.clone(), None);
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn reap_unexpected_exit(&mut self) -> Option<i32> {
         let code = self
             .worker
@@ -499,15 +648,50 @@ impl LuaSlotWorker {
     }
 }
 
-fn parse_verdict(payload: &str) -> Option<(i32, bool)> {
+fn parse_verdict(payload: &str) -> Option<(i32, bool, Option<Value>)> {
     let value: Value = serde_json::from_str(payload).ok()?;
     let code = value.get("code")?.as_i64()? as i32;
     let dirty = value.get("dirty").and_then(Value::as_bool).unwrap_or(false);
-    Some((code, dirty))
+    let deps = value.get("deps").filter(|v| v.is_object()).cloned();
+    Some((code, dirty, deps))
+}
+
+struct SharedDeps {
+    cache: Mutex<HashMap<WorkerKey, Option<Arc<Value>>>>,
+    discovery_lock: Mutex<()>,
+}
+
+impl SharedDeps {
+    fn new() -> Self {
+        Self {
+            cache: Mutex::new(HashMap::new()),
+            discovery_lock: Mutex::new(()),
+        }
+    }
+
+    fn get(&self, key: &WorkerKey) -> Option<Option<Arc<Value>>> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    fn get_ready(&self, key: &WorkerKey) -> Option<Arc<Value>> {
+        self.get(key).flatten()
+    }
+
+    fn insert(&self, key: WorkerKey, value: Option<Arc<Value>>) {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, value);
+    }
 }
 
 pub(crate) struct LuaWorkerPool {
     slots: Vec<(PathBuf, Mutex<LuaSlotWorker>)>,
+    deps: SharedDeps,
 }
 
 impl LuaWorkerPool {
@@ -518,7 +702,10 @@ impl LuaWorkerPool {
                 (directory, Mutex::new(LuaSlotWorker::new()))
             })
             .collect();
-        Self { slots }
+        Self {
+            slots,
+            deps: SharedDeps::new(),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -536,7 +723,7 @@ impl LuaWorkerPool {
             let mut guard = worker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.run(view, root, cwd, command, site, timeout)
+            guard.run_with_deps(view, root, cwd, command, site, timeout, Some(&self.deps))
         } else {
             engine::execute(view, root, cwd, command, site, timeout)
         }
@@ -555,7 +742,7 @@ impl LuaWorkerPool {
             let mut guard = worker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.run(view, root, cwd, command, site, timeout)
+            guard.run_with_deps(view, root, cwd, command, site, timeout, Some(&self.deps))
         } else {
             engine::execute(view, root, cwd, command, site, timeout)
         }
@@ -943,5 +1130,245 @@ return M
             Some(Duration::from_secs(10)),
         ));
         assert_eq!(code, 0, "warm worker must pass on next pristine run");
+    }
+
+    #[test]
+    fn dep_pruning_matches_unpruned_and_fallback_outcomes_on_multi_module_project() {
+        if !lua_ready() {
+            return;
+        }
+        let _guard = env_lock();
+        let make_project = || {
+            let root = scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let project = root.path().join("multi");
+            fs::create_dir_all(project.join("src/app")).unwrap();
+            fs::create_dir_all(project.join("spec")).unwrap();
+            fs::write(
+                project.join(".busted"),
+                "return {\n  default = {\n    ROOT = {'spec'},\n    lpath = 'src/?.lua;src/?/init.lua',\n  },\n}\n",
+            )
+            .unwrap();
+            for i in 1..=6 {
+                fs::write(
+                    project.join(format!("src/app/m{i}.lua")),
+                    format!(
+                        "local M = {{}}\nfunction M.f(x)\n  if x > {i} then return x + 1 end\n  return x - 1\nend\nreturn M\n"
+                    ),
+                )
+                .unwrap();
+                fs::write(
+                    project.join(format!("spec/m{i}_spec.lua")),
+                    format!(
+                        "local m = require('app.m{i}')\ndescribe('m{i}', function()\n  it('works', function()\n    assert.are.equal({}, m.f({}))\n    assert.are.equal({}, m.f({}))\n  end)\nend)\n",
+                        i + 2,
+                        i + 1,
+                        i - 2,
+                        i - 1,
+                    ),
+                )
+                .unwrap();
+            }
+            (root, project)
+        };
+
+        let run_mode = |no_persistent: bool, no_dep_prune: bool| {
+            let (_root, project) = make_project();
+            unsafe {
+                if no_persistent {
+                    std::env::set_var("MUTATOR_LUA_NO_PERSISTENT", "1");
+                } else {
+                    std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT");
+                }
+                if no_dep_prune {
+                    std::env::set_var("MUTATOR_LUA_NO_DEP_PRUNE", "1");
+                } else {
+                    std::env::remove_var("MUTATOR_LUA_NO_DEP_PRUNE");
+                }
+            }
+            let args: Vec<OsString> = vec![
+                "--root".into(),
+                project.as_os_str().to_os_string(),
+                "--max-workers".into(),
+                "2".into(),
+                "--timeout-factor".into(),
+                "20".into(),
+                "--mutate-all".into(),
+                "src/app/m1.lua".into(),
+                "src/app/m2.lua".into(),
+            ];
+            let code = crate::run_with_clock(&args, || "2026-01-01T00:00:00Z".into());
+            let o1 = parse_outcomes(
+                &fs::read_to_string(project.join(".metrics/mutate/app.m1.edn")).unwrap(),
+            );
+            let o2 = parse_outcomes(
+                &fs::read_to_string(project.join(".metrics/mutate/app.m2.edn")).unwrap(),
+            );
+            (code, o1, o2)
+        };
+
+        let pruned = run_mode(false, false);
+        let unpruned = run_mode(false, true);
+        let fallback = run_mode(true, true);
+        unsafe {
+            std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT");
+            std::env::remove_var("MUTATOR_LUA_NO_DEP_PRUNE");
+        }
+        assert_eq!(
+            pruned, unpruned,
+            "dep-pruned must match unpruned persistent"
+        );
+        assert_eq!(
+            pruned, fallback,
+            "dep-pruned must match single-shot fallback"
+        );
+    }
+
+    #[test]
+    fn dep_pruning_tracks_dofile_io_open_and_lfs_dir_soundly() {
+        if !lua_ready() {
+            return;
+        }
+        let _guard = env_lock();
+        unsafe {
+            std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT");
+            std::env::remove_var("MUTATOR_LUA_NO_DEP_PRUNE");
+        }
+        let root = scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let project = root.path().join("sound");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(project.join("spec")).unwrap();
+        fs::write(
+            project.join(".busted"),
+            "return { default = { ROOT = {'spec'}, lpath = 'src/?.lua' } }\n",
+        )
+        .unwrap();
+        fs::write(project.join("src/a.lua"), "return { v = 1 }\n").unwrap();
+        fs::write(project.join("src/b.lua"), "return { v = 2 }\n").unwrap();
+        fs::write(project.join("src/c.lua"), "return { v = 3 }\n").unwrap();
+        fs::write(
+            project.join("spec/dofile_spec.lua"),
+            "describe('dofile', function()\n  it('loads a', function()\n    assert.are.equal(1, dofile('src/a.lua').v)\n  end)\nend)\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("spec/read_spec.lua"),
+            "describe('read', function()\n  it('reads b', function()\n    local f = assert(io.open('src/b.lua', 'rb'))\n    local text = f:read('*a')\n    f:close()\n    assert.is_truthy(text:find('v = 2', 1, true))\n  end)\nend)\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("spec/dir_spec.lua"),
+            "local lfs = require('lfs')\ndescribe('dir', function()\n  it('scans src', function()\n    local count = 0\n    for name in lfs.dir('src') do\n      if name:sub(-4) == '.lua' then count = count + 1 end\n    end\n    assert.are.equal(3, count)\n    local c = dofile('src/c.lua')\n    assert.are.equal(3, c.v)\n  end)\nend)\n",
+        )
+        .unwrap();
+
+        let workers = Workers::new(&project, 1).unwrap();
+        let pool = LuaWorkerPool::new(&workers);
+        let view = workers.view(0);
+        let mut argv = lua::plan(&project, None);
+        argv.push("--no-keep-going".into());
+        let command = Command::Argv(argv);
+
+        // Baseline discovers deps cleanly.
+        let (code, _, _) = unwrap_run(pool.run_view(
+            &view,
+            &project,
+            &project,
+            &command,
+            None,
+            Some(Duration::from_secs(10)),
+        ));
+        assert_eq!(code, 0, "baseline must pass");
+
+        // Mutating a.lua must be killed by dofile_spec.lua.
+        let (code, _, _) = unwrap_run(pool.run_view(
+            &view,
+            &project,
+            &project,
+            &command,
+            Some((&project.join("src/a.lua"), "return { v = 99 }\n")),
+            Some(Duration::from_secs(10)),
+        ));
+        assert_ne!(code, 0, "dofile dependency must not be pruned");
+
+        // Mutating b.lua must be killed by read_spec.lua.
+        let (code, _, _) = unwrap_run(pool.run_view(
+            &view,
+            &project,
+            &project,
+            &command,
+            Some((&project.join("src/b.lua"), "return { v = 99 }\n")),
+            Some(Duration::from_secs(10)),
+        ));
+        assert_ne!(code, 0, "io.open read dependency must not be pruned");
+
+        // Mutating c.lua must be killed by dir_spec.lua (always_run via lfs.dir).
+        let (code, _, _) = unwrap_run(pool.run_view(
+            &view,
+            &project,
+            &project,
+            &command,
+            Some((&project.join("src/c.lua"), "return { v = 99 }\n")),
+            Some(Duration::from_secs(10)),
+        ));
+        assert_ne!(code, 0, "lfs.dir spec must stay always_run");
+    }
+
+    #[test]
+    fn dep_pruning_keeps_all_specs_when_helper_loads_target() {
+        if !lua_ready() {
+            return;
+        }
+        let _guard = env_lock();
+        unsafe {
+            std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT");
+            std::env::remove_var("MUTATOR_LUA_NO_DEP_PRUNE");
+        }
+        let root = scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let project = root.path().join("helper");
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(project.join("spec")).unwrap();
+        fs::write(
+            project.join(".busted"),
+            "return { default = { ROOT = {'spec'}, lpath = 'src/?.lua', helper = 'spec/helper.lua' } }\n",
+        )
+        .unwrap();
+        fs::write(project.join("src/shared.lua"), "return { ok = true }\n").unwrap();
+        fs::write(
+            project.join("spec/helper.lua"),
+            "_G.SHARED_OK = require('shared').ok\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("spec/check_spec.lua"),
+            "describe('check', function()\n  it('sees helper', function()\n    assert.is_true(_G.SHARED_OK)\n  end)\nend)\n",
+        )
+        .unwrap();
+
+        let workers = Workers::new(&project, 1).unwrap();
+        let pool = LuaWorkerPool::new(&workers);
+        let view = workers.view(0);
+        let mut argv = lua::plan(&project, None);
+        argv.push("--no-keep-going".into());
+        let command = Command::Argv(argv);
+
+        let (code, _, _) = unwrap_run(pool.run_view(
+            &view,
+            &project,
+            &project,
+            &command,
+            None,
+            Some(Duration::from_secs(10)),
+        ));
+        assert_eq!(code, 0, "baseline with helper must pass");
+
+        let (code, _, _) = unwrap_run(pool.run_view(
+            &view,
+            &project,
+            &project,
+            &command,
+            Some((&project.join("src/shared.lua"), "return { ok = false }\n")),
+            Some(Duration::from_secs(10)),
+        ));
+        assert_ne!(code, 0, "helper dependency mutation must be killed");
     }
 }
