@@ -239,22 +239,7 @@ impl Slot {
         self.run_program(&Program::Argv(argv), root, cwd, mutation, timeout)
     }
 
-    fn run_program(
-        &self,
-        program: &Program,
-        root: &Path,
-        cwd: &Path,
-        mutation: Option<(&Path, &str)>,
-        timeout: Option<Duration>,
-    ) -> Result<Completed, Failure> {
-        let command = program.display();
-        self.copy(root, &command, mutation).map_err(copy_failure)?;
-        let cwd = self
-            .cwd(root, cwd)
-            .map_err(|error| Failure::Message(error.to_string()))?;
-        let output_path = self.entry(Entry::Output);
-        scratch::force_remove(&output_path).map_err(message)?;
-        let output = scratch::private_file(&output_path).map_err(message)?;
+    fn build_environment(&self, command: &str) -> Result<Vec<(OsString, OsString)>, Failure> {
         let home = self.home();
         let mut environment: Vec<(OsString, OsString)> = REDIRECTED
             .iter()
@@ -271,7 +256,7 @@ impl Slot {
             None => copy.join("target/mutator-build"),
         };
         environment.push(("CARGO_TARGET_DIR".into(), target.into_os_string()));
-        if self.build.is_some() && is_cargo_test_command(&command) {
+        if self.build.is_some() && is_cargo_test_command(command) {
             environment.push(("CARGO_INCREMENTAL".into(), "1".into()));
         }
         if std::env::var_os("CARGO_HOME").is_none() {
@@ -286,8 +271,7 @@ impl Slot {
                 environment.push(("RUSTUP_HOME".into(), default.into_os_string()));
             }
         }
-        let rendered = program.display();
-        if rendered.contains("mvn") || rendered.contains("clj") || rendered.contains("clojure") {
+        if command.contains("mvn") || command.contains("clj") || command.contains("clojure") {
             let jvm_home = home.join("home");
             let repository = quality_core::paths::home().join(".m2");
             if repository.is_dir() {
@@ -302,6 +286,74 @@ impl Slot {
             ));
         }
         environment.push(("MUTATOR_VIEW".into(), self.beside().into_os_string()));
+        Ok(environment)
+    }
+
+    pub(crate) fn prepare_pristine(
+        &self,
+        root: &Path,
+        cwd: &Path,
+        command: &str,
+    ) -> Result<PreparedSlot, Failure> {
+        self.copy(root, command, None).map_err(copy_failure)?;
+        let cwd = self
+            .cwd(root, cwd)
+            .map_err(|error| Failure::Message(error.to_string()))?;
+        let output_path = self.entry(Entry::Output);
+        let environment = self.build_environment(command)?;
+        Ok(PreparedSlot {
+            beside: self.beside(),
+            cwd,
+            environment,
+            output_path,
+        })
+    }
+
+    pub(crate) fn apply_file_mutation(
+        &self,
+        root: &Path,
+        file: &Path,
+        source: &str,
+    ) -> io::Result<()> {
+        let relative = relative_in_root(root, file)?;
+        let mark = self.mark();
+        scratch::force_remove(&mark)?;
+        scratch::private_file(&mark)?.write_all(source.as_bytes())?;
+        let target = self.project().join(&relative);
+        clear_file_attribute(&target, FILE_ATTRIBUTE_READONLY);
+        fs::write(&target, source)?;
+        if let Some(build) = &self.build {
+            build.remember(&relative)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_file(&self, root: &Path, file: &Path) -> io::Result<()> {
+        let relative = relative_in_root(root, file)?;
+        scratch::force_remove(&self.mark())?;
+        let source = root.join(&relative);
+        let target = self.project().join(&relative);
+        clear_file_attribute(&target, FILE_ATTRIBUTE_READONLY);
+        copy_file(&source, &target, true)
+    }
+
+    fn run_program(
+        &self,
+        program: &Program,
+        root: &Path,
+        cwd: &Path,
+        mutation: Option<(&Path, &str)>,
+        timeout: Option<Duration>,
+    ) -> Result<Completed, Failure> {
+        let command = program.display();
+        self.copy(root, &command, mutation).map_err(copy_failure)?;
+        let cwd = self
+            .cwd(root, cwd)
+            .map_err(|error| Failure::Message(error.to_string()))?;
+        let output_path = self.entry(Entry::Output);
+        scratch::force_remove(&output_path).map_err(message)?;
+        let output = scratch::private_file(&output_path).map_err(message)?;
+        let environment = self.build_environment(&command)?;
         let started = Instant::now();
         let running = process::start_supervised_with_env_removals(
             program,
@@ -325,6 +377,25 @@ impl Slot {
             output: fs::read_to_string(output_path).unwrap_or_default(),
         })
     }
+}
+
+pub(crate) struct PreparedSlot {
+    pub beside: PathBuf,
+    pub cwd: PathBuf,
+    pub environment: Vec<(OsString, OsString)>,
+    pub output_path: PathBuf,
+}
+
+fn relative_in_root(root: &Path, file: &Path) -> io::Result<PathBuf> {
+    if let Ok(relative) = file.strip_prefix(root) {
+        return Ok(relative.to_path_buf());
+    }
+    let resolved_root = quality_core::paths::resolve(root);
+    let resolved_file = quality_core::paths::resolve(file);
+    resolved_file
+        .strip_prefix(&resolved_root)
+        .map(Path::to_path_buf)
+        .map_err(|_| io::Error::other("the mutated source is outside the project root"))
 }
 
 impl Slot {

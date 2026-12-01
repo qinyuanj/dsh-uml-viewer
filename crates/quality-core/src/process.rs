@@ -233,6 +233,43 @@ pub fn supervise(
     })
 }
 
+#[cfg(windows)]
+pub struct PipedSupervised(process_windows::Piped);
+
+#[cfg(windows)]
+impl PipedSupervised {
+    pub fn take_stdin(&mut self) -> Option<std::fs::File> {
+        self.0.take_stdin()
+    }
+
+    pub fn take_stdout(&mut self) -> Option<std::fs::File> {
+        self.0.take_stdout()
+    }
+
+    pub fn kill_and_drain(&mut self) -> io::Result<()> {
+        self.0.kill_and_drain()
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        self.0.try_wait()
+    }
+
+    pub fn wait_exit_code(&mut self, timeout: std::time::Duration) -> io::Result<Option<i32>> {
+        self.0.wait_exit_code(timeout)
+    }
+}
+
+#[cfg(windows)]
+pub fn start_piped_supervised_with_env_removals(
+    program: &Program,
+    cwd: &Path,
+    environment: &[(std::ffi::OsString, std::ffi::OsString)],
+    removed: &[std::ffi::OsString],
+    stderr: &std::fs::File,
+) -> io::Result<PipedSupervised> {
+    process_windows::start_piped(program, cwd, environment, removed, stderr).map(PipedSupervised)
+}
+
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let extensions: Vec<String> = if cfg!(windows) {
