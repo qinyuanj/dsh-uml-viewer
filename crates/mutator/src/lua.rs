@@ -404,19 +404,55 @@ pub fn plan(module: &Path, busted_task: Option<&str>) -> Vec<String> {
     command
 }
 
-fn shard_count(requested: Option<u32>, specs: usize) -> usize {
-    let wanted = requested.unwrap_or_else(|| {
+const AUTO_SHARD_MIN_BYTES: u64 = 64 * 1024;
+const AUTO_SHARD_BYTES_PER_SHARD: u64 = 32 * 1024;
+
+fn explicit_shards(requested: Option<u32>) -> Option<u32> {
+    requested.map(|count| count.max(1)).or_else(|| {
         std::env::var("MUTATOR_LUA_SHARDS")
             .ok()
             .and_then(|value| value.trim().parse::<u32>().ok())
             .filter(|count| *count > 0)
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism()
-                    .map(|count| count.get() as u32)
-                    .unwrap_or(1)
-            })
-    });
-    (wanted.max(1) as usize).min(specs.max(1))
+    })
+}
+
+fn shard_count_for(
+    explicit: Option<u32>,
+    specs: &[String],
+    module: &Path,
+    parallelism: usize,
+) -> usize {
+    let parallelism = parallelism.max(1);
+    if specs.is_empty() {
+        return 1;
+    }
+    if let Some(requested) = explicit {
+        return (requested as usize).min(specs.len()).max(1);
+    }
+    let max_shards = parallelism.min(specs.len()).max(1);
+    if specs.len() <= 2 || max_shards <= 2 {
+        return max_shards;
+    }
+    let total_bytes: u64 = specs
+        .iter()
+        .map(|spec| {
+            fs::metadata(module.join(spec))
+                .map(|m| m.len())
+                .unwrap_or(0)
+        })
+        .sum();
+    if total_bytes < AUTO_SHARD_MIN_BYTES {
+        2
+    } else {
+        ((total_bytes / AUTO_SHARD_BYTES_PER_SHARD) as usize).clamp(2, max_shards)
+    }
+}
+
+fn shard_count(explicit: Option<u32>, specs: &[String], module: &Path) -> usize {
+    let parallelism = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    shard_count_for(explicit, specs, module, parallelism)
 }
 
 fn hits_of(records: &Records) -> BTreeMap<String, BTreeSet<usize>> {
@@ -620,8 +656,14 @@ pub fn collect(view: &View, request: &Request<'_>) -> Result<Index, String> {
     let report = scratch.join("lcov.info");
     let command = plan(&module, request.busted_task);
     let sources = request.sources;
-    let specs = lua::module_specs_for_task(&interpreter, &module, request.busted_task);
-    let count = shard_count(request.shards, specs.len());
+    let explicit = explicit_shards(request.shards);
+    let (specs, count) = if explicit == Some(1) {
+        (Vec::new(), 1)
+    } else {
+        let specs = lua::module_specs_for_task(&interpreter, &module, request.busted_task);
+        let count = shard_count(explicit, &specs, &module);
+        (specs, count)
+    };
     if count <= 1 {
         let pending = scratch.join("spec-coverage.pending-1.json");
         let config = scratch.join("luacov.cfg.lua");
@@ -1055,5 +1097,66 @@ mod windows_collect_tests {
                 "collection must not write {forbidden} into project root"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod shard_count_tests {
+    use super::{AUTO_SHARD_BYTES_PER_SHARD, AUTO_SHARD_MIN_BYTES, shard_count_for};
+    use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn scratch_dir(label: &str) -> std::path::PathBuf {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "mutator-lua-shard-test-{label}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn shard_count_scales_auto_shards_and_preserves_two_spec_default() {
+        let dir = scratch_dir("auto");
+        fs::create_dir_all(dir.join("spec")).unwrap();
+
+        let make_specs = |prefix: &str, count: usize, size: usize| -> Vec<String> {
+            let body = "a".repeat(size);
+            (0..count)
+                .map(|i| {
+                    let rel = format!("spec/{prefix}_{i}_spec.lua");
+                    fs::write(dir.join(&rel), &body).unwrap();
+                    rel
+                })
+                .collect()
+        };
+
+        let two = make_specs("two", 2, 128);
+        assert_eq!(shard_count_for(None, &two, &dir, 12), 2);
+        assert_eq!(shard_count_for(None, &two, &dir, 1), 1);
+        assert_eq!(shard_count_for(Some(1), &two, &dir, 12), 1);
+        assert_eq!(shard_count_for(Some(5), &two, &dir, 12), 2);
+
+        let twelve_small = make_specs("small12", 12, 512);
+        assert_eq!(shard_count_for(None, &twelve_small, &dir, 12), 2);
+        assert_eq!(shard_count_for(Some(6), &twelve_small, &dir, 12), 6);
+
+        let thirty_six_medium = make_specs("med36", 36, 1200);
+        assert_eq!(shard_count_for(None, &thirty_six_medium, &dir, 12), 2);
+
+        let ninety_six_kb = make_specs("kb96", 6, (AUTO_SHARD_BYTES_PER_SHARD as usize) / 2);
+        assert_eq!(shard_count_for(None, &ninety_six_kb, &dir, 12), 3);
+
+        let large = make_specs("large", 12, AUTO_SHARD_MIN_BYTES as usize);
+        assert_eq!(shard_count_for(None, &large, &dir, 12), 12);
+        assert_eq!(shard_count_for(None, &large, &dir, 4), 4);
+        assert_eq!(shard_count_for(None, &large, &dir, 1), 1);
+
+        assert_eq!(shard_count_for(None, &[], &dir, 12), 1);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
