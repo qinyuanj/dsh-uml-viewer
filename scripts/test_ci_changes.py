@@ -35,12 +35,15 @@ def flags_for(arguments, cwd=None):
                     output.read_text(encoding='utf-8').splitlines() if line)
 
 
-def routed(files, event='pull_request', ref='refs/pull/7/merge'):
+def routed(files, event='pull_request', ref='refs/pull/7/merge', full_pr=False):
     """The flags for an explicit changed-file list."""
     with tempfile.TemporaryDirectory() as directory:
         listing = Path(directory) / 'changed.txt'
         listing.write_text(''.join(path + '\n' for path in files), encoding='utf-8')
-        return flags_for(['--files-from', str(listing), '--event', event, '--ref', ref])
+        args = ['--files-from', str(listing), '--event', event, '--ref', ref]
+        if full_pr:
+            args.append('--full-pr')
+        return flags_for(args)
 
 
 def lanes(files, **options):
@@ -63,54 +66,59 @@ class PresubmitAndPostsubmitRouting(unittest.TestCase):
         self.assertEqual({'docs_only'}, lanes([DOC, 'GLOSSARY.md',
                                                'docs/scene-frame.md']))
 
-    def test_the_prompt_section_routes_the_plugin_and_panel_lanes(self):
-        self.assertEqual({'fast', 'typescript', 'panel_e2e', 'mutate_refresh', 'release'},
+    def test_the_prompt_section_routes_fast_and_typescript_on_pr(self):
+        self.assertEqual({'fast', 'typescript'},
                          lanes(['docs/companion-rules.md']))
 
-    def test_a_bundled_document_routes_the_package_and_upgrade_lanes(self):
+    def test_a_bundled_document_routes_fast_and_typescript_on_pr(self):
         for document in ('docs/plugin-development.md', 'README.md'):
             with self.subTest(document=document):
-                self.assertEqual({'fast', 'typescript', 'panel_e2e', 'upgrade_e2e', 'release'},
+                self.assertEqual({'fast', 'typescript'},
                                  lanes([document]))
 
-    def test_a_typescript_change_skips_rust_and_external_toolchain_lanes(self):
-        self.assertEqual({'fast', 'typescript', 'panel_e2e', 'mutate_refresh', 'release'},
+    def test_a_typescript_change_skips_rust_and_heavy_post_submit_lanes_on_pr(self):
+        self.assertEqual({'fast', 'typescript'},
                          lanes(['packages/host/src/prompt.ts']))
 
-    def test_a_viewer_runtime_change_skips_heavy_toolchain_contracts_in_presubmit(self):
-        self.assertEqual({'fast', 'rust_hermetic', 'panel_e2e', 'mutate_refresh', 'release'},
+    def test_a_viewer_runtime_change_runs_fast_and_rust_hermetic_on_pr(self):
+        self.assertEqual({'fast', 'rust_hermetic'},
                          lanes(['crates/uml-viewer/src/main.rs']))
 
-    def test_a_standalone_quality_tool_change_skips_panel_e2e(self):
-        self.assertEqual({'fast', 'rust_hermetic', 'mutate_refresh',
-                          'toolchain_crapper', 'release'},
+    def test_a_standalone_quality_tool_change_runs_fast_and_rust_hermetic_on_pr(self):
+        self.assertEqual({'fast', 'rust_hermetic'},
                          lanes(['crates/crapper/src/lib.rs']))
 
-    def test_a_mutator_adapter_change_triggers_toolchain_mutator_directly(self):
-        self.assertEqual({'fast', 'rust_hermetic', 'mutate_refresh',
-                          'toolchain_mutator', 'release'},
+    def test_a_mutator_adapter_change_defers_toolchain_mutator_to_post_submit_on_pr(self):
+        self.assertEqual({'fast', 'rust_hermetic'},
                          lanes(['crates/mutator/src/golang.rs']))
 
-    def test_a_mutator_non_adapter_change_skips_panel_e2e_and_crapper_contract(self):
-        self.assertEqual({'fast', 'rust_hermetic', 'mutate_refresh', 'release'},
+    def test_a_mutator_non_adapter_change_runs_fast_and_rust_hermetic_on_pr(self):
+        self.assertEqual({'fast', 'rust_hermetic'},
                          lanes(['crates/mutator/src/metrics.rs']))
 
-    def test_a_packaging_script_routes_panel_and_upgrade_e2e(self):
-        self.assertEqual({'fast', 'typescript', 'panel_e2e', 'upgrade_e2e', 'release'},
+    def test_a_packaging_script_routes_fast_and_typescript_on_pr(self):
+        self.assertEqual({'fast', 'typescript'},
                          lanes(['scripts/package.mjs']))
 
-    def test_real_snapshot_metrics_and_policy_route_panel_e2e(self):
+    def test_real_snapshot_metrics_and_policy_route_rust_hermetic_on_pr(self):
         for path in ('.metrics/crap.edn', 'examples/uml-viewer.policy.edn'):
             with self.subTest(path=path):
-                self.assertIn('panel_e2e', lanes([path]))
-                self.assertIn('rust_hermetic', lanes([path]))
+                self.assertEqual({'fast', 'rust_hermetic'}, lanes([path]))
 
-    def test_post_submit_main_push_promotes_toolchain_contracts_and_upgrade_e2e(self):
+    def test_full_ci_label_on_pr_forces_the_whole_matrix(self):
+        flags = routed(['packages/host/src/prompt.ts'], full_pr=True)
+        self.assertEqual('true', flags['full'])
+        self.assertEqual('true', flags['panel_e2e'])
+        self.assertEqual('true', flags['mutate_refresh'])
+        self.assertEqual('true', flags['release'])
+
+    def test_post_submit_main_push_promotes_all_heavy_lanes(self):
         main_lanes = lanes(['crates/uml-viewer/src/main.rs'],
                            event='push', ref='refs/heads/main')
-        self.assertIn('toolchain_crapper', main_lanes)
-        self.assertIn('toolchain_mutator', main_lanes)
-        self.assertIn('upgrade_e2e', main_lanes)
+        for lane in ('fast', 'rust_hermetic', 'panel_e2e', 'upgrade_e2e',
+                     'mutate_refresh', 'toolchain_crapper',
+                     'toolchain_mutator', 'release'):
+            self.assertIn(lane, main_lanes)
 
     def test_post_submit_main_docs_only_still_skips_windows_lanes(self):
         self.assertEqual({'docs_only'}, lanes([DOC], event='push', ref='refs/heads/main'))
@@ -138,7 +146,8 @@ class DependencyGraphProperties(unittest.TestCase):
         self.assertIn('uml-viewer', plan_a['rust_crates'])
         self.assertIn('host', plan_b['pnpm_packages'])
         self.assertIn('client', plan_b['pnpm_packages'])
-        self.assertTrue(plan_b['lanes']['panel_e2e'])
+        self.assertTrue(plan_b['lanes']['typescript'])
+        self.assertFalse(plan_b['lanes']['panel_e2e'])
 
     def test_leaf_crate_edit_prunes_unrelated_crates(self):
         module = classifier()
@@ -217,7 +226,7 @@ class GitRangeRouting(unittest.TestCase):
         flags = self.range_flags(base, head)
         self.assertEqual('false', flags['docs_only'])
         self.assertEqual('true', flags['rust_hermetic'])
-        self.assertEqual('true', flags['toolchain_crapper'])
+        self.assertEqual('false', flags['toolchain_crapper'])
         self.assertEqual('false', flags['typescript'])
 
     def test_a_documentation_only_range_skips_the_windows_lanes(self):

@@ -55,13 +55,14 @@ def run_rust_tests(cargo, crates=None, features=None, test_target=None, include_
     return 0, output
 
 
-def cargo_suite():
+def cargo_suite(build_release=True):
     cargo = interpreter('cargo')
     if not cargo:
         return 'failed', 1, 'cargo is required (the workspace tests)'
-    code, output = run([cargo, 'build', '--release', '--locked'])
-    if code != 0:
-        return 'failed', code, output
+    if build_release:
+        code, output = run([cargo, 'build', '--release', '--locked'])
+        if code != 0:
+            return 'failed', code, output
     code, output = run_rust_tests(cargo, crates=None, include_docs=True)
     return ('executed' if code == 0 else 'failed'), code, output
 
@@ -124,7 +125,7 @@ def detect_local_changes(base=None):
 
 
 def selected_checks(fast=False, affected=False, base=None, toolchain_contract=False,
-                    files_override=None):
+                    no_release=False, files_override=None):
     checks = python_checks(FAST_SUITES)
     if toolchain_contract:
         checks.append(('toolchain contract suite (--features toolchain-contract)',
@@ -146,7 +147,8 @@ def selected_checks(fast=False, affected=False, base=None, toolchain_contract=Fa
                            lambda: ('skipped', 0, 'pure documentation change; Rust suite skipped')))
             return checks
         if plan['full']:
-            checks.append(('affected check -> full workspace hermetic suite', cargo_suite))
+            checks.append(('affected check -> full workspace hermetic suite',
+                           lambda: cargo_suite(build_release=not no_release)))
             return checks
         if plan['rust_crates']:
             crates = plan['rust_crates']
@@ -156,7 +158,9 @@ def selected_checks(fast=False, affected=False, base=None, toolchain_contract=Fa
             checks.append(('affected Rust hermetic suite',
                            lambda: ('skipped', 0, 'no Rust crates affected')))
         return checks
-    checks += [('cargo build --release --locked + hermetic workspace suite', cargo_suite)]
+    label = ('hermetic workspace suite (no release build)' if no_release
+             else 'cargo build --release --locked + hermetic workspace suite')
+    checks += [(label, lambda: cargo_suite(build_release=not no_release))]
     return checks
 
 
@@ -182,12 +186,15 @@ def main():
                         help='git ref to diff against HEAD when using --affected')
     parser.add_argument('--toolchain-contract', action='store_true',
                         help='run the opt-in external toolchain contract suite')
+    parser.add_argument('--no-release', action='store_true',
+                        help='skip cargo build --release and run the hermetic test suite only')
     arguments = parser.parse_args()
     return summarize(run_checks(selected_checks(
         fast=arguments.fast,
         affected=arguments.affected,
         base=arguments.base,
         toolchain_contract=arguments.toolchain_contract,
+        no_release=arguments.no_release,
     )))
 
 

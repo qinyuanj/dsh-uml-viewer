@@ -2,7 +2,9 @@ name: package-release
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
@@ -22,7 +24,7 @@ jobs:
     # version, manifest or bundled-document input changed; a release tag always
     # does.
     name: route
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       release: ${{ steps.route.outputs.release }}
@@ -38,7 +40,8 @@ jobs:
           UML_CI_REF: ${{ github.ref }}
           UML_CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           UML_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python -I scripts/ci-changes.py
+          UML_CI_FULL_PR: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: python3 -I scripts/ci-changes.py
 
   assemble:
     needs: changes
@@ -101,7 +104,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Content -Raw "$env:RUNNER_TEMP\release-inventory.json"
       - name: npm pack dry run
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         run: |
           $ErrorActionPreference = 'Stop'
           node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\publish-order.txt"

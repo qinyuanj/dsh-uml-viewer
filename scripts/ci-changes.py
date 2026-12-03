@@ -293,7 +293,7 @@ def full_matrix():
     return flags
 
 
-def analyze_changes(files, repository=REPO, event='pull_request', ref=''):
+def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_pr=False):
     """Compute affected crates/packages and CI lane flags for a file list."""
     ws_crates, pnpm_pkgs, rdeps_edges, dev_rdeps_edges = load_workspace_graph(repository)
     valid_nodes = {f'cargo:{c}' for c in ws_crates} | {f'pnpm:{p}' for p in pnpm_pkgs}
@@ -340,7 +340,7 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref=''):
     test_reached.update(test_only_crates)
 
     docs_only = (seeds | test_only_crates) == {'doc:pure'} and not has_unknown_or_ci
-    full = has_unknown_or_ci or not normalized
+    full = has_unknown_or_ci or not normalized or (event == 'pull_request' and full_pr)
     post_submit_main = (event == 'push' and ref == 'refs/heads/main' and not docs_only)
 
     if full:
@@ -375,14 +375,28 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref=''):
         )
 
         rust_hermetic = bool(affected_crates) or ('script:guard_and_refresh' in seeds)
-        panel_e2e = (
+        # Fast-PR / post-submit-full policy: regular PRs only run fast Tier 1 +
+        # hermetic Rust tests; heavy browser E2E, quality refresh, 7-language
+        # toolchain contracts, and release assembly run on main push, nightly,
+        # v* tags, or when a PR carries the `full-ci` label.
+        is_pr = (event == 'pull_request')
+        panel_e2e_needed = (
             ('target:panel_e2e' in lib_reached)
             or ('cargo:quality-dispatch' in seeds)
             or uml_bin_touched
         )
-        upgrade_e2e = (panel_e2e and direct_upgrade_e2e) or post_submit_main
-        toolchain_crapper = direct_crapper_contract or post_submit_main
-        toolchain_mutator = direct_mutator_contract or post_submit_main
+        panel_e2e = (not is_pr and panel_e2e_needed) or post_submit_main
+        upgrade_e2e = (not is_pr and panel_e2e_needed and direct_upgrade_e2e) or post_submit_main
+        toolchain_crapper = (not is_pr and direct_crapper_contract) or post_submit_main
+        toolchain_mutator = (not is_pr and direct_mutator_contract) or post_submit_main
+        mutate_refresh = (
+            (not is_pr and bool((lib_reached | test_only_crates) & mutate_refresh_triggers))
+            or post_submit_main
+        )
+        release = (
+            (not is_pr and bool(lib_reached & release_triggers))
+            or post_submit_main
+        )
 
         lanes = {
             'docs_only': docs_only,
@@ -390,13 +404,12 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref=''):
             'fast': not docs_only,
             'typescript': bool((lib_reached | seeds) & ts_triggers) or ('Cargo.toml' in normalized),
             'rust_hermetic': rust_hermetic or post_submit_main,
-            'panel_e2e': panel_e2e or post_submit_main,
+            'panel_e2e': panel_e2e,
             'upgrade_e2e': upgrade_e2e,
-            'mutate_refresh': bool((lib_reached | test_only_crates) & mutate_refresh_triggers)
-                              or post_submit_main,
+            'mutate_refresh': mutate_refresh,
             'toolchain_crapper': toolchain_crapper,
             'toolchain_mutator': toolchain_mutator,
-            'release': bool(lib_reached & release_triggers),
+            'release': release,
         }
 
     return {
@@ -443,6 +456,8 @@ def parse(arguments):
                         help='the work tree the diff runs in')
     parser.add_argument('--output', default=None,
                         help='write the flags here instead of GITHUB_OUTPUT')
+    parser.add_argument('--full-pr', action='store_true', default=None,
+                        help='run the full matrix on a pull request (e.g. full-ci label)')
     return parser.parse_args(arguments)
 
 
@@ -453,6 +468,10 @@ def resolve(options):
                            ('base', 'UML_CI_BASE_SHA'), ('head', 'UML_CI_HEAD_SHA')):
         chosen = getattr(options, name)
         resolved[name] = chosen if chosen is not None else os.environ.get(variable, '')
+    if options.full_pr is not None:
+        resolved['full_pr'] = bool(options.full_pr)
+    else:
+        resolved['full_pr'] = os.environ.get('UML_CI_FULL_PR', '').strip().lower() == 'true'
     return resolved
 
 
@@ -463,6 +482,8 @@ def changed(options):
         return [], '%s runs the whole matrix' % chosen['event'], chosen
     if RELEASE_TAG.match(chosen['ref'] or ''):
         return [], '%s runs the whole matrix' % chosen['ref'], chosen
+    if chosen['event'] == 'pull_request' and chosen['full_pr']:
+        return [], 'pull_request full-ci label runs the whole matrix', chosen
     try:
         files = (listed_paths(options.files_from) if options.files_from
                  else diff_files(options.repository, chosen['base'], chosen['head']))
@@ -482,7 +503,8 @@ def main(arguments=None):
         if not list((Path(graph_repo) / 'crates').glob('*/Cargo.toml')):
             graph_repo = REPO
         result = analyze_changes(files, repository=graph_repo,
-                                 event=chosen['event'], ref=chosen['ref'])
+                                 event=chosen['event'], ref=chosen['ref'],
+                                 full_pr=chosen['full_pr'])
         flags = result['lanes']
     else:
         flags = full_matrix()
