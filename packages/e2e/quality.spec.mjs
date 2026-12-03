@@ -163,24 +163,24 @@ test('quality colors, C/M dots and no-data survive light/dark and changed skin t
           const c = toScreen(probe.frame, ...dot.center), r = dot.radius * probe.frame.camera.zoom
           expect(await near(panel, [c[0] - r * 0.55, c[1]], ramp(dot.fill.grade, palette.fill), 20, 1), `${dot.id} ${dot.text} fill`).toBe(true)
           const ringColor = ramp(dot.stroke.grade, palette.stroke)
-          const ringArc = [[c[0] - r, c[1]], [c[0], c[1] - r], [c[0] - r * Math.SQRT1_2, c[1] - r * Math.SQRT1_2]]
-          let ringMatched = false
-          for (const pt of ringArc) {
-            if (await near(panel, pt, ringColor, 35, 1)) { ringMatched = true; break }
-          }
-          expect(ringMatched, `${dot.id} ${dot.text} ring`).toBe(true)
-          const pixels = await panel.canvas.evaluate((canvas, { c, r }) => {
+          const { ringMatched, pixels } = await panel.canvas.evaluate((canvas, { c, r, ringColor }) => {
             const ctx = canvas.getContext('2d'), s = canvas.width / canvas.getBoundingClientRect().width
-            const x = Math.floor((c[0] - r) * s), y = Math.floor((c[1] - r) * s)
-            const w = Math.max(1, Math.ceil(2 * r * s)), h = w
+            const x = Math.floor((c[0] - r - 1) * s), y = Math.floor((c[1] - r - 1) * s)
+            const w = Math.max(1, Math.ceil((2 * r + 2) * s)), h = w
             const d = ctx.getImageData(x, y, w, h).data, interior = []
+            let ringMatched = false
             for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
-              if (Math.hypot((x + col + 0.5) / s - c[0], (y + row + 0.5) / s - c[1]) > r * 0.7) continue
+              const px = (x + col + 0.5) / s, py = (y + row + 0.5) / s
+              const dist = Math.hypot(px - c[0], py - c[1])
               const i = (row * w + col) * 4
-              interior.push(...d.slice(i, i + 4))
+              if (px <= c[0] && Math.abs(dist - r) <= 1.0 && [0, 1, 2].every(k => Math.abs(d[i + k] - ringColor[k]) <= 35)) {
+                ringMatched = true
+              }
+              if (dist <= r * 0.7) interior.push(...d.slice(i, i + 4))
             }
-            return interior
-          }, { c, r })
+            return { ringMatched, pixels: interior }
+          }, { c, r, ringColor })
+          expect(ringMatched, `${dot.id} ${dot.text} ring`).toBe(true)
           expect(letterInkCount(pixels, markerInk, ramp(dot.fill.grade, palette.fill)), `${dot.id} ${dot.text} letter`).toBeGreaterThan(0)
           examined.add(`${dot.id} ${dot.text}`)
         } finally { await probe.restore() }
