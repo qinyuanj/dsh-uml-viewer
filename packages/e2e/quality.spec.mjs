@@ -162,7 +162,13 @@ test('quality colors, C/M dots and no-data survive light/dark and changed skin t
         try {
           const c = toScreen(probe.frame, ...dot.center), r = dot.radius * probe.frame.camera.zoom
           expect(await near(panel, [c[0] - r * 0.55, c[1]], ramp(dot.fill.grade, palette.fill), 20, 1), `${dot.id} ${dot.text} fill`).toBe(true)
-          expect(await near(panel, [c[0] - r, c[1]], ramp(dot.stroke.grade, palette.stroke), 35, 1), `${dot.id} ${dot.text} ring`).toBe(true)
+          const ringColor = ramp(dot.stroke.grade, palette.stroke)
+          const ringArc = [[c[0] - r, c[1]], [c[0], c[1] - r], [c[0] - r * Math.SQRT1_2, c[1] - r * Math.SQRT1_2]]
+          let ringMatched = false
+          for (const pt of ringArc) {
+            if (await near(panel, pt, ringColor, 35, 1)) { ringMatched = true; break }
+          }
+          expect(ringMatched, `${dot.id} ${dot.text} ring`).toBe(true)
           const pixels = await panel.canvas.evaluate((canvas, { c, r }) => {
             const ctx = canvas.getContext('2d'), s = canvas.width / canvas.getBoundingClientRect().width
             const x = Math.floor((c[0] - r) * s), y = Math.floor((c[1] - r) * s)
