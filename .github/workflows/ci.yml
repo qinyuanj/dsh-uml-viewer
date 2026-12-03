@@ -28,7 +28,7 @@ jobs:
     # Tier 0: classifies the diff using the live Cargo/pnpm dependency graph,
     # so a documentation-only change skips all heavy lanes.
     name: route
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.route.outputs.docs_only }}
@@ -125,6 +125,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust toolchain pinned by rust-toolchain.toml
         run: rustup toolchain install
+      - name: Use rust-lld for faster Windows linking
+        run: |
+          $lld = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld"
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-rust
@@ -145,7 +149,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.panel_e2e == 'true'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CARGO_TERM_COLOR: always
       DSH_CLI: ${{ github.workspace }}\.scratch\dsh-cli\node_modules\.bin\dsh.cmd
@@ -159,6 +167,10 @@ jobs:
           cache: pnpm
       - name: Rust toolchain pinned by rust-toolchain.toml
         run: rustup toolchain install
+      - name: Use rust-lld for faster Windows linking
+        run: |
+          $lld = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld"
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-rust
@@ -167,32 +179,48 @@ jobs:
         run: pnpm build
       - name: Build the resident binary
         run: cargo build --locked -p uml-viewer
+      - name: Cache isolated DSH CLI
+        id: cache-dsh-cli
+        uses: actions/cache@v4
+        with:
+          path: .scratch/dsh-cli
+          key: windows-dsh-cli-0.2.2-rc.1-node24
       - name: Isolated DSH CLI
+        if: steps.cache-dsh-cli.outputs.cache-hit != 'true'
         run: npm install --prefix .scratch/dsh-cli --no-save @deepseek-ai/dsh@0.2.2-rc.1
+      - name: Cache Scratch Chromium
+        id: cache-chromium
+        uses: actions/cache@v4
+        with:
+          path: .scratch/e2e/browsers
+          key: windows-playwright-chromium-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Scratch Chromium
+        if: steps.cache-chromium.outputs.cache-hit != 'true'
         run: pnpm e2e:install
       - name: Assemble packages for install and removal acceptance
         id: panel-packages
+        if: matrix.shard == 1
         run: node scripts/package.mjs --binary "$env:UML_VIEWER_BIN" --out "${{ github.workspace }}/.scratch/panel-packages"
       - name: Read packaged acceptance version
         id: panel-version
+        if: matrix.shard == 1
         run: node --input-type=module -e "import fs from 'node:fs'; const report = JSON.parse(fs.readFileSync('.scratch/panel-packages/package-report.json', 'utf8')); fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + report.version + '\n')"
-      - name: Real panel acceptance
-        run: pnpm test:e2e
+      - name: Real panel acceptance (shard ${{ matrix.shard }}/3)
+        run: pnpm --filter @dsh-uml-viewer/e2e exec playwright test --shard=${{ matrix.shard }}/3
       - name: Packaged install display and removal acceptance
         id: packaged-acceptance
-        if: ${{ !cancelled() && steps.panel-packages.outcome == 'success' && steps.panel-version.outcome == 'success' }}
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.panel-packages.outcome == 'success' && steps.panel-version.outcome == 'success' }}
         env:
           UML_VIEWER_PACKAGE_MAIN: ${{ github.workspace }}/.scratch/panel-packages/dsh-uml-viewer-${{ steps.panel-version.outputs.version }}.tgz
           UML_VIEWER_PACKAGE_PLATFORM: ${{ github.workspace }}/.scratch/panel-packages/dsh-uml-viewer-win32-x64-${{ steps.panel-version.outputs.version }}.tgz
         run: pnpm --filter @dsh-uml-viewer/e2e exec playwright test package.spec.mjs --output ../../.scratch/e2e/package-results
       - name: Build and assemble disposable next-patch upgrade packages
         id: upgrade-packages
-        if: ${{ !cancelled() && steps.packaged-acceptance.outcome == 'success' && needs.changes.outputs.upgrade_e2e == 'true' }}
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.packaged-acceptance.outcome == 'success' && needs.changes.outputs.upgrade_e2e == 'true' }}
         timeout-minutes: 12
         run: node scripts/ci-upgrade-package.mjs
       - name: Installed live upgrade acceptance
-        if: ${{ !cancelled() && steps.upgrade-packages.outcome == 'success' && needs.changes.outputs.upgrade_e2e == 'true' }}
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.upgrade-packages.outcome == 'success' && needs.changes.outputs.upgrade_e2e == 'true' }}
         timeout-minutes: 5
         env:
           UML_VIEWER_PACKAGE_MAIN: ${{ github.workspace }}/.scratch/panel-packages/dsh-uml-viewer-${{ steps.panel-version.outputs.version }}.tgz
@@ -204,7 +232,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: panel-e2e-diagnostics
+          name: panel-e2e-diagnostics-shard-${{ matrix.shard }}
           include-hidden-files: true
           path: |
             .scratch/e2e/results/**
@@ -296,6 +324,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust toolchain pinned by rust-toolchain.toml
         run: rustup toolchain install
+      - name: Use rust-lld for faster Windows linking
+        run: |
+          $lld = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld"
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-rust
@@ -311,6 +343,16 @@ jobs:
           node-version: 24
       - name: Python fixture toolchain
         run: python -m pip install coverage pytest
+      - name: Cache Lua 5.4 fixture toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/lua54
+            ~/.local/luarocks
+            ~/.local/mingw64
+            ~/AppData/Roaming/luarocks
+            ~/.luarocks
+          key: windows-lua-${{ hashFiles('scripts/setup-windows-lua.ps1') }}
       - name: Lua 5.4 fixture toolchain
         run: ./scripts/setup-windows-lua.ps1
       - uses: actions/setup-go@v5
@@ -321,6 +363,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache Maven and Clojure fixture toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/dsh-language-fixtures/apache-maven-3.9.16
+            ~/dsh-language-fixtures/ClojureTools
+            ~/dsh-language-fixtures/bin
+            ~/.m2/repository
+            ~/.clojure
+            ~/.gitlibs
+          key: windows-maven-clojure-${{ hashFiles('scripts/setup-windows-maven-clojure.ps1') }}
       - name: Maven and Clojure fixture toolchain
         run: ./scripts/setup-windows-maven-clojure.ps1
       - name: External 7-language coverage and Lua mutation contracts
@@ -341,6 +394,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust toolchain pinned by rust-toolchain.toml
         run: rustup toolchain install
+      - name: Use rust-lld for faster Windows linking
+        run: |
+          $lld = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe'
+          Add-Content -Path $env:GITHUB_ENV -Value "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld"
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-rust
@@ -356,6 +413,16 @@ jobs:
           node-version: 24
       - name: Python fixture toolchain
         run: python -m pip install coverage pytest
+      - name: Cache Lua 5.4 fixture toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/lua54
+            ~/.local/luarocks
+            ~/.local/mingw64
+            ~/AppData/Roaming/luarocks
+            ~/.luarocks
+          key: windows-lua-${{ hashFiles('scripts/setup-windows-lua.ps1') }}
       - name: Lua 5.4 fixture toolchain
         run: ./scripts/setup-windows-lua.ps1
       - uses: actions/setup-go@v5
@@ -366,6 +433,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache Maven and Clojure fixture toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/dsh-language-fixtures/apache-maven-3.9.16
+            ~/dsh-language-fixtures/ClojureTools
+            ~/dsh-language-fixtures/bin
+            ~/.m2/repository
+            ~/.clojure
+            ~/.gitlibs
+          key: windows-maven-clojure-${{ hashFiles('scripts/setup-windows-maven-clojure.ps1') }}
       - name: Maven and Clojure fixture toolchain
         run: ./scripts/setup-windows-maven-clojure.ps1
       - name: External 7-language mutation contracts
@@ -402,17 +480,14 @@ jobs:
       - toolchain-crapper
       - toolchain-mutator
     if: always()
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Verify all triggered lanes passed
         env:
           RESULTS_JSON: ${{ toJSON(needs) }}
         run: |
-          @'
+          python3 - <<'PY'
           import json, os, sys
           results = json.loads(os.environ['RESULTS_JSON'])
           failed = []
@@ -425,8 +500,7 @@ jobs:
               print('ci-gate: FAILED -> ' + ', '.join(failed), file=sys.stderr)
               sys.exit(1)
           print('ci-gate: PASS')
-          '@ | python -
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          PY
 
   post-submit-alert:
     # Stop-the-bleeding alert for main push / nightly regressions (ADR 0020):
@@ -435,7 +509,7 @@ jobs:
     needs:
       - ci-gate
     if: failure() && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
@@ -447,13 +521,12 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.sha }}
         run: |
-          $title = '[CI] Post-submit / Nightly regression'
-          $body = "Workflow ``ci`` failed on ``$env:EVENT_NAME`` (``$env:HEAD_SHA``).`n`nRun: $env:RUN_URL"
-          $existing = gh issue list --repo "${{ github.repository }}" --state open --search "`"$title`" in:title" --json number --jq '.[0].number // empty'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if ($existing) {
-            gh issue comment $existing --repo "${{ github.repository }}" --body $body
-          } else {
-            gh issue create --repo "${{ github.repository }}" --title $title --body $body --label "bug" --label "needs-triage"
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          title='[CI] Post-submit / Nightly regression'
+          body="Workflow \`ci\` failed on \`${EVENT_NAME}\` (\`${HEAD_SHA}\`)."$'\n\n'"Run: ${RUN_URL}"
+          existing=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" --repo "${{ github.repository }}" --body "${body}"
+          else
+            gh issue create --repo "${{ github.repository }}" --title "${title}" --body "${body}" --label "bug" --label "needs-triage"
+          fi

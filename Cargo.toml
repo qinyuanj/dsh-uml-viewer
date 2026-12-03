@@ -14,21 +14,22 @@ edition = "2024"
 rust-version = "1.99.1"
 publish = false
 
-# Keep local checking small across the workspace and its worktrees: the
-# maintainer's resource policy (D17), not a rule for every contributor. These
-# profiles only drop debug symbols and incremental caches; CI exports its own
-# CARGO_BUILD_JOBS for job count. Raise them once the resource constraint is
-# gone.
+# Fast local dev/test profiles: drop debug symbols for quick links, keep
+# incremental caching enabled locally, and optimize third-party dependencies
+# once so dev binaries and tests run fast without slowing workspace rebuilds.
 [profile.dev]
 debug = false
-incremental = false
 
 [profile.test]
 debug = false
-incremental = false
 
 [profile.dev.package."*"]
 debug = false
+opt-level = 2
+
+[profile.test.package."*"]
+debug = false
+opt-level = 2
 
 [profile.release]
 debug = false
