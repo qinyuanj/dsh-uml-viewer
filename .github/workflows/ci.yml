@@ -19,10 +19,11 @@ env:
   CARGO_BUILD_JOBS: 4
 
 concurrency:
-  # A pull request keeps only its newest run. Main, a release tag and the nightly
-  # run never cancel each other, so the event name is part of the group.
+  # A pull request and rapid main pushes keep only their newest run. Release
+  # tags and the nightly run never cancel each other, so the event name is part
+  # of the group.
   group: ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   changes:

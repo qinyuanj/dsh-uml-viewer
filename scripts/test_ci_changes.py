@@ -112,13 +112,33 @@ class PresubmitAndPostsubmitRouting(unittest.TestCase):
         self.assertEqual('true', flags['mutate_refresh'])
         self.assertEqual('true', flags['release'])
 
-    def test_post_submit_main_push_promotes_all_heavy_lanes(self):
-        main_lanes = lanes(['crates/uml-viewer/src/main.rs'],
-                           event='push', ref='refs/heads/main')
-        for lane in ('fast', 'rust_hermetic', 'panel_e2e', 'upgrade_e2e',
-                     'mutate_refresh', 'toolchain_crapper',
-                     'toolchain_mutator', 'release'):
-            self.assertIn(lane, main_lanes)
+    def test_post_submit_main_push_routes_heavy_lanes_by_changed_paths(self):
+        viewer_lanes = lanes(['crates/uml-viewer/src/main.rs'],
+                             event='push', ref='refs/heads/main')
+        self.assertEqual({'fast', 'rust_hermetic', 'panel_e2e', 'mutate_refresh', 'release'},
+                         viewer_lanes)
+
+        ts_lanes = lanes(['packages/host/src/prompt.ts'],
+                         event='push', ref='refs/heads/main')
+        self.assertEqual({'fast', 'typescript', 'panel_e2e', 'mutate_refresh', 'release'},
+                         ts_lanes)
+
+        mutator_lanes = lanes(['crates/mutator/src/golang.rs'],
+                              event='push', ref='refs/heads/main')
+        self.assertEqual({'fast', 'rust_hermetic', 'mutate_refresh',
+                          'toolchain_mutator', 'release'},
+                         mutator_lanes)
+
+        crapper_lanes = lanes(['crates/crapper/src/lib.rs'],
+                              event='push', ref='refs/heads/main')
+        self.assertEqual({'fast', 'rust_hermetic', 'mutate_refresh',
+                          'toolchain_crapper', 'release'},
+                         crapper_lanes)
+
+        pkg_lanes = lanes(['scripts/package.mjs'],
+                          event='push', ref='refs/heads/main')
+        self.assertEqual({'fast', 'typescript', 'panel_e2e', 'upgrade_e2e', 'release'},
+                         pkg_lanes)
 
     def test_post_submit_main_docs_only_still_skips_windows_lanes(self):
         self.assertEqual({'docs_only'}, lanes([DOC], event='push', ref='refs/heads/main'))

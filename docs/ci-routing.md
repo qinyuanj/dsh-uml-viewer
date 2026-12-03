@@ -19,8 +19,8 @@ Local `python -I scripts/check.py --affected` imports the exact same solver.
 | --- | --- | --- |
 | 0 | `changes` | the unified dependency-graph classifier alone on `ubuntu-latest`, so a pure documentation change takes no Windows runner |
 | 1 | `windows-fast`, `typescript`, PR `windows-hermetic` (`--no-release`) | fast presubmit checks: `cargo fmt`, `cargo clippy --workspace --all-targets --all-features`, `scripts/check.py --fast`, TypeScript type check / unit tests / build / manifest, and hermetic Rust `nextest` + doctests without a release build |
-| 2 | `windows-hermetic` (full), `windows-mutate`, `panel-e2e` (3 shards), and `package-release` `assemble` | post-submit (`main` push, nightly `schedule`, `v*` tag, `workflow_dispatch`, or PR with the `full-ci` label): full release build + hermetic suite, self-hosting quality refresh (`crap`, differential `mutate`, gated `ir`), sharded browser/package acceptance, and offline package assembly |
-| 3 | `toolchain-crapper`, `toolchain-mutator`, `upgrade_e2e`, and full-matrix fallback | post-submit (`main` push, nightly `schedule`, `v*` tag, `workflow_dispatch`, PR with `full-ci` label, or CI control-plane/fail-closed fallback): external 7-language contract tests (`--features toolchain-contract --test toolchain_contract`, throttled by `.config/nextest.toml` `test-groups`) and live next-patch upgrade acceptance |
+| 2 | `windows-hermetic` (full), `windows-mutate`, `panel-e2e` (3 shards), and `package-release` `assemble` | path-routed post-submit on `main` push (cancelling superseded `main` runs), plus full-matrix on nightly `schedule`, `v*` tag, `workflow_dispatch`, or PR with the `full-ci` label |
+| 3 | `toolchain-crapper`, `toolchain-mutator`, `upgrade_e2e`, and full-matrix fallback | direct-touch path-routed on `main` push, and always on nightly `schedule` (1x/day), `v*` tag, `workflow_dispatch`, PR with `full-ci` label, or CI control-plane/fail-closed fallback |
 
 ## Lanes
 

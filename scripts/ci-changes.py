@@ -341,7 +341,6 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_p
 
     docs_only = (seeds | test_only_crates) == {'doc:pure'} and not has_unknown_or_ci
     full = has_unknown_or_ci or not normalized or (event == 'pull_request' and full_pr)
-    post_submit_main = (event == 'push' and ref == 'refs/heads/main' and not docs_only)
 
     if full:
         lanes = full_matrix()
@@ -375,35 +374,31 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_p
         )
 
         rust_hermetic = bool(affected_crates) or ('script:guard_and_refresh' in seeds)
-        # Fast-PR / post-submit-full policy: regular PRs only run fast Tier 1 +
-        # hermetic Rust tests; heavy browser E2E, quality refresh, 7-language
-        # toolchain contracts, and release assembly run on main push, nightly,
-        # v* tags, or when a PR carries the `full-ci` label.
+        # Fast-PR / path-routed post-submit policy:
+        # - Regular PRs only run Tier 1 + hermetic Rust tests.
+        # - Non-PR pushes (e.g. main) route heavy lanes strictly by changed paths
+        #   so unrelated merges do not trigger 25m 7-language toolchain contracts.
+        # - Nightly schedule, v* tags, workflow_dispatch, and `full-ci` PRs run
+        #   the full matrix.
         is_pr = (event == 'pull_request')
         panel_e2e_needed = (
             ('target:panel_e2e' in lib_reached)
             or ('cargo:quality-dispatch' in seeds)
             or uml_bin_touched
         )
-        panel_e2e = (not is_pr and panel_e2e_needed) or post_submit_main
-        upgrade_e2e = (not is_pr and panel_e2e_needed and direct_upgrade_e2e) or post_submit_main
-        toolchain_crapper = (not is_pr and direct_crapper_contract) or post_submit_main
-        toolchain_mutator = (not is_pr and direct_mutator_contract) or post_submit_main
-        mutate_refresh = (
-            (not is_pr and bool((lib_reached | test_only_crates) & mutate_refresh_triggers))
-            or post_submit_main
-        )
-        release = (
-            (not is_pr and bool(lib_reached & release_triggers))
-            or post_submit_main
-        )
+        panel_e2e = not is_pr and panel_e2e_needed
+        upgrade_e2e = not is_pr and panel_e2e_needed and direct_upgrade_e2e
+        toolchain_crapper = not is_pr and direct_crapper_contract
+        toolchain_mutator = not is_pr and direct_mutator_contract
+        mutate_refresh = not is_pr and bool((lib_reached | test_only_crates) & mutate_refresh_triggers)
+        release = not is_pr and bool(lib_reached & release_triggers)
 
         lanes = {
             'docs_only': docs_only,
             'full': False,
             'fast': not docs_only,
             'typescript': bool((lib_reached | seeds) & ts_triggers) or ('Cargo.toml' in normalized),
-            'rust_hermetic': rust_hermetic or post_submit_main,
+            'rust_hermetic': rust_hermetic,
             'panel_e2e': panel_e2e,
             'upgrade_e2e': upgrade_e2e,
             'mutate_refresh': mutate_refresh,
