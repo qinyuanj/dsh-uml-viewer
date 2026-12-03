@@ -539,7 +539,13 @@ export class PanelController {
   public pointerUp(x: number, y: number): void {
     const gesture = this.drag
     this.drag = null
-    if (gesture?.moved) this.flushCamera()
+    if (gesture?.moved) {
+      this.flushCamera()
+      if (this.previewActive) {
+        this.clearPreview()
+        if (this.frame) this.drawNow(this.frame)
+      }
+    }
     if (!gesture || gesture.moved || this.status.search.active) return
     const world = this.world(x, y)
     if (world) void this.send({ action: 'select', at: world })
@@ -548,7 +554,13 @@ export class PanelController {
   public pointerCancel(): void {
     const gesture = this.drag
     this.drag = null
-    if (gesture?.moved) this.flushCamera()
+    if (gesture?.moved) {
+      this.flushCamera()
+      if (this.previewActive) {
+        this.clearPreview()
+        if (this.frame) this.drawNow(this.frame)
+      }
+    }
   }
 
   public doubleClick(x: number, y: number): void {

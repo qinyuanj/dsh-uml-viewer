@@ -230,6 +230,17 @@ describe('rendering budget: A3 zero-stretch, B1 affine preview & batching, B3 co
     await vi.advanceTimersByTimeAsync(145)
     expect(canvas.recording.ops.some(op => op.op === 'fillText')).toBe(true)
 
+    // Pointer drag uses affine preview during pointerMove and flushes to exact vector paint on pointerUp.
+    ctrl.pointerDown(200, 200)
+    canvas.recording.ops.length = 0
+    ctrl.pointerMove(240, 220)
+    expect(canvas.recording.ops.some(op => op.op === 'drawImage')).toBe(true)
+    expect(canvas.recording.ops.some(op => op.op === 'fillText')).toBe(false)
+
+    canvas.recording.ops.length = 0
+    ctrl.pointerUp(240, 220)
+    expect(canvas.recording.ops.some(op => op.op === 'fillText')).toBe(true)
+
     ctrl.detach()
   })
 
