@@ -820,6 +820,138 @@
   "waiting": false,
   "world": [
     {
+      "bounds": {
+        "h": 2.0,
+        "w": 300.0,
+        "x": 68.0,
+        "y": 82.0
+      },
+      "dimmed": false,
+      "from": [
+        68.0,
+        83.0
+      ],
+      "kind": "rule",
+      "lod": "full",
+      "owner": null,
+      "stroke": {
+        "role": "muted"
+      },
+      "to": [
+        368.0,
+        83.0
+      ]
+    },
+    {
+      "at": [
+        68.0,
+        85.0
+      ],
+      "bounds": {
+        "h": 11.0,
+        "w": 22.0,
+        "x": 68.0,
+        "y": 85.0
+      },
+      "dimmed": false,
+      "ink": {
+        "role": "muted"
+      },
+      "kind": "level",
+      "lod": "full",
+      "owner": null,
+      "size": 11.0,
+      "text": "Util"
+    },
+    {
+      "bounds": {
+        "h": 2.0,
+        "w": 300.0,
+        "x": 68.0,
+        "y": 281.0
+      },
+      "dimmed": false,
+      "from": [
+        68.0,
+        282.0
+      ],
+      "kind": "rule",
+      "lod": "full",
+      "owner": null,
+      "stroke": {
+        "role": "muted"
+      },
+      "to": [
+        368.0,
+        282.0
+      ]
+    },
+    {
+      "at": [
+        68.0,
+        286.0
+      ],
+      "bounds": {
+        "h": 11.0,
+        "w": 60.5,
+        "x": 68.0,
+        "y": 286.0
+      },
+      "dimmed": false,
+      "ink": {
+        "role": "muted"
+      },
+      "kind": "level",
+      "lod": "full",
+      "owner": null,
+      "size": 11.0,
+      "text": "Api · Store"
+    },
+    {
+      "bounds": {
+        "h": 2.0,
+        "w": 300.0,
+        "x": 68.0,
+        "y": 543.0
+      },
+      "dimmed": false,
+      "from": [
+        68.0,
+        544.0
+      ],
+      "kind": "rule",
+      "lod": "full",
+      "owner": null,
+      "stroke": {
+        "role": "muted"
+      },
+      "to": [
+        368.0,
+        544.0
+      ]
+    },
+    {
+      "at": [
+        68.0,
+        548.0
+      ],
+      "bounds": {
+        "h": 11.0,
+        "w": 22.0,
+        "x": 68.0,
+        "y": 548.0
+      },
+      "dimmed": false,
+      "ink": {
+        "role": "muted"
+      },
+      "kind": "level",
+      "lod": "full",
+      "owner": null,
+      "size": 11.0,
+      "text": "Core"
+    },
+    {
       "band": "red",
       "bounds": {
         "h": 652.0,

@@ -177,6 +177,47 @@ fn marked(view_hit: Option<&Value>, kind: &str, id: Option<&Value>) -> bool {
     })
 }
 
+fn push_layer_bands(out: &mut Vec<Json>, scene: &Value) {
+    let label_size = fonts::LEVEL as f64;
+    let muted = role_json(Role::Muted);
+    for lb in seq(get(scene, "layer-bands")) {
+        let (Some(label), Some(from), Some(to), Some(at)) = (
+            get(lb, "label").and_then(edn::record::text),
+            get(lb, "from").and_then(vec2),
+            get(lb, "to").and_then(vec2),
+            get(lb, "at").and_then(vec2),
+        ) else {
+            continue;
+        };
+        let rule_bounds = Rect::new(
+            from[0].min(to[0]),
+            from[1].min(to[1]) - 1.0,
+            (to[0] - from[0]).abs().max(1.0),
+            2.0,
+        );
+        out.push(json!({
+            "kind": "rule", "lod": "full",
+            "bounds": rect_json(&rule_bounds),
+            "owner": Json::Null,
+            "from": point(&from), "to": point(&to),
+            "stroke": muted, "dimmed": false,
+        }));
+        let label_bounds = Rect::new(
+            at[0],
+            at[1],
+            estimate_w(label, label_size).max(1.0),
+            label_size,
+        );
+        out.push(json!({
+            "kind": "level", "lod": "full",
+            "bounds": rect_json(&label_bounds),
+            "owner": Json::Null,
+            "text": label, "at": point(&at),
+            "size": label_size, "ink": muted, "dimmed": false,
+        }));
+    }
+}
+
 pub fn world(
     scene: &Value,
     selected: Option<&Value>,
@@ -186,6 +227,7 @@ pub fn world(
     let h = Highlight::new(scene, selected, hover);
     let hover_id = h.hover.clone();
     let mut out = Vec::new();
+    push_layer_bands(&mut out, scene);
     for p in seq(get(scene, "packages")) {
         let Some(pr) = Rect::from_value(get(p, "rect").unwrap_or(&Value::Nil)) else {
             continue;

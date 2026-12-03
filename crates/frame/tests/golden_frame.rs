@@ -301,3 +301,107 @@ fn legend_no_data_roles_and_chrome_invariants() {
         .collect();
     assert_eq!(vec!["popup"], kinds);
 }
+
+#[test]
+fn layer_band_world_commands_lead_world_under_boxes_with_full_lod_and_muted_role() {
+    let root = frame_json(&["--lang", "zh"]);
+    let world = root["world"].as_array().unwrap();
+    let first_box_idx = world
+        .iter()
+        .position(|w| matches!(w["kind"].as_str(), Some("package" | "class")))
+        .expect("shop root draws boxes");
+    let prefix = &world[..first_box_idx];
+    assert_eq!(
+        6,
+        prefix.len(),
+        "3 descending architectural levels emit 3 rule + 3 level pairs before first package/class"
+    );
+
+    let expected_labels = ["Util", "Api · Store", "Core"];
+    let mut prev_rule_y = f64::NEG_INFINITY;
+    for (i, [rule, label]) in prefix.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!("rule", rule["kind"]);
+        assert_eq!("full", rule["lod"]);
+        assert!(rule["owner"].is_null(), "layer-band rule is non-hittable");
+        assert_eq!(false, rule["dimmed"]);
+        assert_eq!("muted", rule["stroke"]["role"]);
+        assert!(rule.get("band").is_none() && rule.get("grade").is_none());
+        let fx = rule["from"][0].as_f64().unwrap();
+        let fy = rule["from"][1].as_f64().unwrap();
+        let tx = rule["to"][0].as_f64().unwrap();
+        let ty = rule["to"][1].as_f64().unwrap();
+        assert!(fx < tx && (fy - ty).abs() < 1e-6);
+        assert!(fy > prev_rule_y);
+        prev_rule_y = fy;
+        assert!((rule["bounds"]["x"].as_f64().unwrap() - fx).abs() < 1e-6);
+        assert!((rule["bounds"]["y"].as_f64().unwrap() - (fy - 1.0)).abs() < 1e-6);
+        assert!((rule["bounds"]["w"].as_f64().unwrap() - (tx - fx)).abs() < 1e-6);
+        assert!((rule["bounds"]["h"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+
+        assert_eq!("level", label["kind"]);
+        assert_eq!("full", label["lod"]);
+        assert!(label["owner"].is_null(), "layer-band label is non-hittable");
+        assert_eq!(false, label["dimmed"]);
+        assert_eq!("muted", label["ink"]["role"]);
+        assert_eq!(11.0, label["size"].as_f64().unwrap());
+        assert_eq!(expected_labels[i], label["text"]);
+        assert!(label.get("band").is_none() && label.get("grade").is_none());
+        let ax = label["at"][0].as_f64().unwrap();
+        let ay = label["at"][1].as_f64().unwrap();
+        let est_w = frame::commands::estimate_w(expected_labels[i], 11.0).max(1.0);
+        assert!((label["bounds"]["x"].as_f64().unwrap() - ax).abs() < 1e-6);
+        assert!((label["bounds"]["y"].as_f64().unwrap() - ay).abs() < 1e-6);
+        assert!((label["bounds"]["w"].as_f64().unwrap() - est_w).abs() < 1e-6);
+        assert!((label["bounds"]["h"].as_f64().unwrap() - 11.0).abs() < 1e-6);
+    }
+
+    // Selection dimming & block-level zoom do not dim layer-band commands and keep them at full LOD.
+    let zoomed_sel = frame_json(&[
+        "--lang",
+        "zh",
+        "--zoom",
+        "0.12",
+        "--camera",
+        "0,0",
+        "--select",
+        "{:kind :class :id :api}",
+    ]);
+    assert_eq!("blocks", zoomed_sel["lod"]);
+    let zs_prefix = &zoomed_sel["world"].as_array().unwrap()[..6];
+    assert!(zs_prefix.iter().all(|w| {
+        matches!(w["kind"].as_str(), Some("rule" | "level"))
+            && w["lod"] == "full"
+            && w["owner"].is_null()
+            && w["dimmed"] == false
+    }));
+
+    // Single-level drilled view ([:core], level 0 only) emits zero ownerless layer-band commands.
+    let core = frame_json(&["--lang", "zh", "--focus", "[:core]"]);
+    assert!(
+        !core["world"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["owner"].is_null() && matches!(w["kind"].as_str(), Some("rule" | "level"))),
+        "single-level view must omit decorative layer-band rules and labels"
+    );
+
+    // Multi-layer proposal emits ownerless layer-band commands before its packages/classes.
+    let proposal = frame_json(&[
+        "--lang",
+        "zh",
+        "--extra",
+        "{:proposal true :proposal-id :p-shop}",
+    ]);
+    let prop_world = proposal["world"].as_array().unwrap();
+    let prop_first_box = prop_world
+        .iter()
+        .position(|w| matches!(w["kind"].as_str(), Some("package" | "class")))
+        .unwrap();
+    let prop_labels: Vec<&str> = prop_world[..prop_first_box]
+        .iter()
+        .filter(|w| w["kind"] == "level")
+        .map(|w| w["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(vec!["Api · Store", "Core"], prop_labels);
+}

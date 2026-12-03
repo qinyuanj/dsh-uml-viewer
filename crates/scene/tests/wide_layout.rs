@@ -1483,3 +1483,480 @@ fn proposal_view_and_open_layer_wrap_ultra_wide_bands_within_their_layer() {
         "open-layer wrapped rows preserve intra-layer sublayer order"
     );
 }
+
+#[test]
+fn layer_bands_emit_separators_and_labels_only_with_multiple_levels() {
+    let band_entries = |scene: &Value| -> Vec<Value> { seq(get(scene, "layer-bands")).to_vec() };
+
+    // 1. Unleveled document produces NO layer bands.
+    let unleveled = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "Plain"
+            :classes [{:id :a :name "Alpha"} {:id :b :name "Beta"}]
+            :edges [{:from :a :to :b :kind :dependency}]}"#,
+    )
+    .unwrap();
+    for extra_edn in ["{}", "{:wide true}"] {
+        let s = scene::document::compile_view(&unleveled, &[], &[], &parse(extra_edn).unwrap());
+        assert!(
+            band_entries(&s).is_empty(),
+            "unleveled ({extra_edn}) must emit zero :layer-bands"
+        );
+    }
+
+    // 2. Single architectural level (even with multiple peer components & foreign ovals) produces NO layer bands.
+    let single_level = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "SingleLevel"
+            :levels [[core]]
+            :classes [{:id :core.a :name "a" :level 0}
+                      {:id :core.b :name "b" :level 0}
+                      {:id :core.c :name "c" :level 0}
+                      {:id :ext :name "serde" :foreign true}]
+            :edges [{:from :core.a :to :core.b :kind :dependency}
+                    {:from :core.b :to :ext :kind :dependency}]}"#,
+    )
+    .unwrap();
+    for extra_edn in ["{}", "{:wide true}"] {
+        let s = scene::document::compile_view(&single_level, &[], &[], &parse(extra_edn).unwrap());
+        assert!(
+            band_entries(&s).is_empty(),
+            "single-level ({extra_edn}) must emit zero :layer-bands"
+        );
+    }
+
+    // 3. Shop fixture root (levels 2, 1, 0) vs drilled [:core] (level 0 only).
+    let shop_text = std::fs::read_to_string(
+        common::repo().join("crates/frame/tests/fixtures/shop/shop.ir.edn"),
+    )
+    .unwrap();
+    let shop = scene::ir::read_document(&shop_text).unwrap();
+    let shop_root = scene::document::compile_view(&shop, &[], &[], &Value::Map(vec![]));
+    let shop_bands = band_entries(&shop_root);
+    let got_shop: Vec<(i64, String)> = shop_bands
+        .iter()
+        .map(|b| {
+            (
+                num(get(b, "level").expect("band :level")).expect("numeric :level") as i64,
+                edn::record::text(get(b, "label").expect("band :label"))
+                    .expect("string :label")
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        vec![
+            (2, "Util".to_owned()),
+            (1, "Api · Store".to_owned()),
+            (0, "Core".to_owned()),
+        ],
+        got_shop,
+        "shop root emits descending bands with existing component names joined in order"
+    );
+
+    let shop_core =
+        scene::document::compile_view(&shop, &[], &[Value::keyword("core")], &Value::Map(vec![]));
+    assert!(
+        band_entries(&shop_core).is_empty(),
+        "drilled [:core] with only level 0 omits :layer-bands"
+    );
+
+    // 4. Multi-component level sharing & intra-band wrapping emit ONE separator + joined label per level.
+    let multi = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "Layered"
+            :levels [[core util] [api worker repo gateway] [app]]
+            :classes [{:id :app :name "app" :level 2}
+                      {:id :api :name "api" :level 1}
+                      {:id :worker :name "worker" :level 1}
+                      {:id :repo :name "repo" :level 1}
+                      {:id :gateway :name "gateway" :level 1}
+                      {:id :core :name "core" :level 0}
+                      {:id :util :name "util" :level 0}]
+            :edges [{:from :app :to :api :kind :dependency}
+                    {:from :app :to :worker :kind :dependency}
+                    {:from :worker :to :repo :kind :dependency}
+                    {:from :api :to :core :kind :dependency}
+                    {:from :repo :to :core :kind :dependency}
+                    {:from :gateway :to :util :kind :dependency}
+                    {:from :app :to :gateway :kind :dependency}]}"#,
+    )
+    .unwrap();
+    for (mode, extra_edn) in [
+        ("default", "{}"),
+        ("wide", "{:wide true}"),
+        ("wide-narrow", "{:wide true :aspect 0.3}"),
+    ] {
+        let scene = scene::document::compile_view(&multi, &[], &[], &parse(extra_edn).unwrap());
+        let bands = band_entries(&scene);
+        assert_eq!(
+            3,
+            bands.len(),
+            "{mode}: wrapped level 1 still emits exactly 1 band per level (no intra-band splits)"
+        );
+        let levels = level_bands(&scene);
+        assert_eq!(3, levels.len());
+        let pkg = package_rect_of(&scene, ":view");
+
+        let mut prev_line_y = f64::NEG_INFINITY;
+        for (idx, (band, (lv, band_top, band_bottom, member_ids))) in
+            bands.iter().zip(&levels).enumerate()
+        {
+            assert_eq!(
+                *lv,
+                num(get(band, "level").unwrap()).unwrap() as i64,
+                "{mode}: band[{idx}] matches descending architectural level"
+            );
+            let from = vec2(get(band, "from").expect("band :from")).unwrap();
+            let to = vec2(get(band, "to").expect("band :to")).unwrap();
+            let at = vec2(get(band, "at").expect("band :at")).unwrap();
+            let bounds = get(band, "bounds")
+                .and_then(Rect::from_value)
+                .expect("band :bounds");
+            let label = edn::record::text(get(band, "label").unwrap()).unwrap();
+
+            assert!(from[0] < to[0], "{mode}: horizontal line x span non-empty");
+            assert!(
+                (from[1] - to[1]).abs() < 1e-6,
+                "{mode}: separator line is horizontal"
+            );
+            assert!(
+                from[1] > prev_line_y,
+                "{mode}: band[{idx}] separator sits strictly below previous"
+            );
+            prev_line_y = from[1];
+
+            // Line spans package interior margins, and label sits beside/below the line above band boxes.
+            assert!(
+                from[0] >= pkg.x && to[0] <= pkg.right() + 1.0,
+                "{mode}: line within view horizontal span"
+            );
+            assert!(at[1] >= from[1], "{mode}: label anchored below/beside line");
+            assert!(
+                at[1] + 11.0 <= *band_top,
+                "{mode}: band[{idx}] label ({:.1}..{:.1}) clears band boxes ({band_top:.1})",
+                at[1],
+                at[1] + 11.0
+            );
+            if idx > 0 {
+                let prev_bottom = levels[idx - 1].2;
+                assert!(
+                    from[1] > prev_bottom && from[1] < *band_top,
+                    "{mode}: band[{idx}] separator ({:.1}) sits strictly between adjacent bands ({prev_bottom:.1}..{band_top:.1})",
+                    from[1]
+                );
+            } else {
+                assert!(
+                    from[1] > pkg.y && from[1] < *band_top,
+                    "{mode}: top band separator sits below package top ({:.1}) and above top boxes ({band_top:.1})",
+                    pkg.y
+                );
+            }
+
+            // Bounds encloses both separator line and label text.
+            assert!(bounds.x <= from[0].min(at[0]) + 1e-6);
+            assert!(bounds.right() >= to[0].max(at[0]) - 1e-6);
+            assert!(bounds.y <= from[1] + 1e-6);
+            assert!(bounds.bottom() >= at[1] + 11.0 - 1e-6);
+
+            // Joined label includes all member names in reading order.
+            let mut members: Vec<(f64, f64, String)> = seq(get(&scene, "classes"))
+                .iter()
+                .filter(|c| get(c, "id").is_some_and(|id| member_ids.contains(&key(id))))
+                .map(|c| {
+                    let rank = num(get(c, "rank").unwrap()).unwrap();
+                    let r = rect(c).unwrap();
+                    let name = edn::record::text(get(c, "name").unwrap())
+                        .unwrap()
+                        .to_owned();
+                    (-rank, r.x, name)
+                })
+                .collect();
+            members.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            let expected_label = members
+                .into_iter()
+                .map(|(_, _, n)| n)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            assert_eq!(expected_label, label, "{mode}: band[{idx}] joined label");
+            assert!(from[1] < *band_bottom);
+        }
+    }
+}
+
+#[test]
+fn layer_bands_protruding_labels_expand_diagram_size_and_camera_fit() {
+    let mid_ids = [
+        "alphaLongModule",
+        "bravoLongModule",
+        "charlieLongModule",
+        "deltaLongModule",
+        "echoLongModule",
+        "foxtrotLongModule",
+        "golfLongModule",
+        "hotelLongModule",
+    ];
+    let classes_edn: String = mid_ids
+        .iter()
+        .map(|id| format!("{{:id :{id} :level 1}}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let edges_edn: String = mid_ids
+        .iter()
+        .map(|id| {
+            format!("{{:from :ui :to :{id} :kind :dependency}} {{:from :{id} :to :core :kind :dependency}}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let doc = scene::ir::read_document(&format!(
+        r#"{{:hierarchical true
+             :title "WideLabels"
+             :levels [[core] [{}] [ui]]
+             :classes [{{:id :ui :level 2}} {classes_edn} {{:id :core :level 0}}]
+             :edges [{edges_edn}]}}"#,
+        mid_ids.join(" "),
+    ))
+    .unwrap();
+
+    // Narrow aspect wraps level 1 vertically while the joined band label extends wide beyond packages.
+    let extra = parse("{:wide true :aspect 0.25}").unwrap();
+    let scene = scene::document::compile_view(&doc, &[], &[], &extra);
+    let bands = seq(get(&scene, "layer-bands"));
+    assert_eq!(3, bands.len());
+    let mid_band = &bands[1];
+    let band_bounds = get(mid_band, "bounds").and_then(Rect::from_value).unwrap();
+    let pkg = package_rect_of(&scene, ":view");
+    assert!(
+        band_bounds.right() > pkg.right() + 100.0,
+        "fixture requires joined band label ({:.1}) to protrude well past package ({:.1})",
+        band_bounds.right(),
+        pkg.right()
+    );
+
+    let size_w = num(get(get(&scene, "size").unwrap(), "w").unwrap()).unwrap();
+    assert!(
+        size_w >= band_bounds.right() + 40.0 - 1e-6,
+        "compose bounds/size[:w] ({size_w:.1}) must enclose protruding layer-band right ({:.1})",
+        band_bounds.right()
+    );
+
+    let content = scene::events::scene_content_bounds(&scene);
+    assert!(
+        content.right() >= band_bounds.right() - 1e-6 && content.x <= band_bounds.x + 1e-6,
+        "scene_content_bounds ({content:?}) must cover horizontal span of {band_bounds:?}"
+    );
+    assert!(
+        content.y <= band_bounds.y + 1e-6 && content.bottom() >= band_bounds.bottom() - 1e-6,
+        "scene_content_bounds ({content:?}) must cover vertical span of {band_bounds:?}"
+    );
+
+    let state = scene::document::new_state(doc, None, None, Some(&extra), &[], None);
+    let dims = scene::events::Dims {
+        window_w: 500.0,
+        window_h: 700.0,
+        view_w: Some(500.0),
+    };
+    let fitted = scene::events::fit(&state, &dims);
+    let right_screen = (band_bounds.right() - fitted.cam_x) * fitted.zoom;
+    let left_screen = (band_bounds.x - fitted.cam_x) * fitted.zoom;
+    assert!(
+        left_screen >= scene::events::FIT_PADDING_PX - 1e-6
+            && right_screen <= 500.0 - scene::events::FIT_PADDING_PX + 1e-6,
+        "fit camera leaves protruding band visible within padding ({left_screen:.1}..{right_screen:.1})"
+    );
+
+    // Also verify top-band vertical protrusion when nothing sits above band 0 in scene_content_bounds.
+    let mut synthetic = scene.clone();
+    let mut top_band = bands[0].clone();
+    edn::record::put(
+        &mut top_band,
+        "bounds",
+        Rect::new(band_bounds.x, 2.0, band_bounds.w, 20.0).to_value(),
+    );
+    edn::record::put(&mut synthetic, "layer-bands", Value::Vector(vec![top_band]));
+    let syn_bounds = scene::events::scene_content_bounds(&synthetic);
+    assert!(
+        syn_bounds.y <= 2.0 + 1e-6,
+        "scene_content_bounds must cover top separator protrusion above boxes ({syn_bounds:?})"
+    );
+}
+
+#[test]
+fn layer_bands_drilled_subnamespaces_proposals_and_non_interference() {
+    let doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "Nested"
+            :levels [[app.db app.db.sql app.db.cache] [app.svc] [app.ui]]
+            :classes [{:id :app.ui :name "Ui" :level 2}
+                      {:id :app.svc :name "Svc" :level 1}
+                      {:id :app.db.sql :name "Sql" :level 0}
+                      {:id :app.db.cache :name "Cache" :level 0}]
+            :edges [{:from :app.ui :to :app.svc :kind :dependency}
+                    {:from :app.svc :to :app.db.sql :kind :dependency}
+                    {:from :app.svc :to :app.db.cache :kind :dependency}]
+            :proposals [{:id :layered
+                         :name "Layered"
+                         :layers [{:id :core :label "Core" :nses [:app.db]}
+                                  {:id :service :label "Service" :nses [:app.svc]}
+                                  {:id :edge :label "Edge" :nses [:app.ui]}]}]}"#,
+    )
+    .unwrap();
+
+    // Drilled [:app] sees 3 distinct sub-namespace levels (ui=2, svc=1, db=0).
+    let state_app = scene::document::new_state(
+        doc.clone(),
+        None,
+        Some(&[Value::keyword("app")]),
+        None,
+        &[],
+        None,
+    );
+    let app_labels: Vec<(i64, String)> = seq(get(&state_app.scene, "layer-bands"))
+        .iter()
+        .map(|b| {
+            (
+                num(get(b, "level").unwrap()).unwrap() as i64,
+                edn::record::text(get(b, "label").unwrap())
+                    .unwrap()
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        vec![
+            (2, "Ui".to_owned()),
+            (1, "Svc".to_owned()),
+            (0, "Db".to_owned()),
+        ],
+        app_labels
+    );
+
+    // Drilled [:app :db] has only level 0 (Sql, Cache) -> omits :layer-bands.
+    let db_scene = scene::document::compile_view(
+        &doc,
+        &[],
+        &[Value::keyword("app"), Value::keyword("db")],
+        &Value::Map(vec![]),
+    );
+    assert!(seq(get(&db_scene, "layer-bands")).is_empty());
+
+    // Proposal view & :declutter :classes keep layer bands across the 3 proposal layers.
+    let prop = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :wide true}").unwrap(),
+    );
+    let prop_bands = seq(get(&prop, "layer-bands"));
+    assert_eq!(3, prop_bands.len());
+    assert_eq!(
+        vec!["Ui", "Svc", "Sql · Cache"],
+        prop_bands
+            .iter()
+            .map(|b| edn::record::text(get(b, "label").unwrap()).unwrap())
+            .collect::<Vec<_>>()
+    );
+    let collapsed = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :wide true :declutter :classes}").unwrap(),
+    );
+    assert_eq!(
+        vec!["Edge", "Service", "Core"],
+        seq(get(&collapsed, "layer-bands"))
+            .iter()
+            .map(|b| edn::record::text(get(b, "label").unwrap()).unwrap())
+            .collect::<Vec<_>>()
+    );
+
+    // Non-interference: separators and labels are non-hittable and absent from breadcrumbs & class cards.
+    // Between separate proposal packages, hitting directly on band[1]'s separator line or label hits NOTHING.
+    let mid_from = vec2(get(&prop_bands[1], "from").unwrap()).unwrap();
+    let mid_to = vec2(get(&prop_bands[1], "to").unwrap()).unwrap();
+    let mid_at = vec2(get(&prop_bands[1], "at").unwrap()).unwrap();
+    let sep_mid_x = (mid_from[0] + mid_to[0]) / 2.0;
+    assert!(
+        scene::hit::at(&prop, sep_mid_x, mid_from[1]).is_none(),
+        "separator line in inter-package gap must not hit anything"
+    );
+    assert!(
+        scene::hit::at(&prop, mid_at[0] + 4.0, mid_at[1] + 4.0).is_none(),
+        "layer label in inter-package gap must not hit anything"
+    );
+
+    // Inside a single enclosing package (`[:app]`), separator/label hits pass straight through to the package.
+    let app_band1 = &seq(get(&state_app.scene, "layer-bands"))[1];
+    let app_from = vec2(get(app_band1, "from").unwrap()).unwrap();
+    let app_to = vec2(get(app_band1, "to").unwrap()).unwrap();
+    let app_at = vec2(get(app_band1, "at").unwrap()).unwrap();
+    let hit_line = scene::hit::at(
+        &state_app.scene,
+        (app_from[0] + app_to[0]) / 2.0,
+        app_from[1],
+    )
+    .expect("enclosing package remains beneath separator");
+    let hit_label = scene::hit::at(&state_app.scene, app_at[0] + 4.0, app_at[1] + 4.0)
+        .expect("enclosing package remains beneath label");
+    assert_eq!(Some(&Value::keyword("package")), get(&hit_line, "kind"));
+    assert_eq!(Some(&Value::keyword("package")), get(&hit_label, "kind"));
+
+    let crumbs = scene::events::breadcrumbs(&state_app);
+    assert_eq!(2, crumbs.len(), "layer bands never pollute breadcrumbs");
+    let card = scene::class_card(&state_app, &Value::keyword("app.svc")).unwrap();
+    assert!(get(&card.class, "layer-bands").is_none());
+}
+
+#[test]
+fn layer_bands_aggregate_across_multi_view_document_and_projection() {
+    let doc = scene::ir::read_document(
+        r#"{:title "MultiDoc"
+            :diagrams [{:title "TwoLevels"
+                        :packages [{:id :p0 :label "Mod"
+                                    :classes [{:id :hi :name "Hi" :level 1}
+                                              {:id :lo :name "Lo" :level 0}]}]
+                        :edges [{:from :hi :to :lo :kind :dependency}]}
+                       {:title "OneLevel"
+                        :packages [{:id :p1 :label "Flat"
+                                    :classes [{:id :a :name "Alpha" :level 0}
+                                              {:id :b :name "Beta" :level 0}]}]
+                        :edges [{:from :a :to :b :kind :dependency}]}]}"#,
+    )
+    .unwrap();
+
+    let scene = scene::document::compile_view(&doc, &[], &[], &Value::Map(vec![]));
+    let sections = seq(get(&scene, "sections"));
+    assert_eq!(2, sections.len());
+    assert_eq!(2, seq(get(&sections[0], "layer-bands")).len());
+    assert!(seq(get(&sections[1], "layer-bands")).is_empty());
+
+    let root_bands = seq(get(&scene, "layer-bands"));
+    assert_eq!(2, root_bands.len());
+    assert_eq!(
+        seq(get(&sections[0], "layer-bands")),
+        root_bands,
+        "root aggregates translated section :layer-bands"
+    );
+
+    let proj = scene::cli::project(&doc, None, &Value::Vector(vec![]), &Value::Map(vec![]));
+    assert_eq!(2, seq(get(&proj, "layer-bands")).len());
+    let proj_sections = seq(get(&proj, "sections"));
+    assert_eq!(2, seq(get(&proj_sections[0], "layer-bands")).len());
+    assert!(get(&proj_sections[1], "layer-bands").is_none());
+
+    // Single-view hierarchical CLI projection exposes :layer-bands only when >= 2 levels.
+    let shop_text = std::fs::read_to_string(
+        common::repo().join("crates/frame/tests/fixtures/shop/shop.ir.edn"),
+    )
+    .unwrap();
+    let shop = scene::ir::read_document(&shop_text).unwrap();
+    let root_proj = scene::cli::project(&shop, None, &Value::Vector(vec![]), &Value::Map(vec![]));
+    assert_eq!(3, seq(get(&root_proj, "layer-bands")).len());
+    let core_proj = scene::cli::project(
+        &shop,
+        None,
+        &Value::Vector(vec![Value::keyword("core")]),
+        &Value::Map(vec![]),
+    );
+    assert!(get(&core_proj, "layer-bands").is_none());
+}

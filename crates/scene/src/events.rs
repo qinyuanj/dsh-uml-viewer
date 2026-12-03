@@ -418,6 +418,11 @@ pub fn scene_content_bounds(scene: &Value) -> Rect {
             include_rect(&mut bounds, r);
         }
     }
+    for lb in seq(get(scene, "layer-bands")) {
+        if let Some(r) = get(lb, "bounds").and_then(Rect::from_value) {
+            include_rect(&mut bounds, r);
+        }
+    }
     let hide_edges = get(scene, "diagram").is_some_and(|d| flag(d, "hide-edges"));
     if hide_edges {
         for ind in seq(get(scene, "dep-indicators")) {

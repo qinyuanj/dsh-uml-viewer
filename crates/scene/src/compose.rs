@@ -188,6 +188,21 @@ fn translate(scene: &mut Value, dx: f64, dy: f64) {
         }
         put(scene, "edges", Value::Vector(shifted));
     }
+    if let Some(Value::Vector(bands)) = get(scene, "layer-bands").cloned() {
+        let mut shifted = Vec::with_capacity(bands.len());
+        for mut b in bands.into_iter() {
+            for k in ["from", "to", "at"] {
+                if let Some(p) = get(&b, k).and_then(geom::vec2) {
+                    put(&mut b, k, geom::point([p[0] + dx, p[1] + dy]));
+                }
+            }
+            if let Some(r) = get(&b, "bounds").and_then(Rect::from_value) {
+                put(&mut b, "bounds", r.translate(dx, dy).to_value());
+            }
+            shifted.push(b);
+        }
+        put(scene, "layer-bands", Value::Vector(shifted));
+    }
 }
 
 fn bounds(scene: &Value, index: &ClassIndex) -> Rect {
@@ -196,6 +211,9 @@ fn bounds(scene: &Value, index: &ClassIndex) -> Rect {
         for c in seq(get(scene, key)) {
             rects.push(get(c, "rect").and_then(Rect::from_value));
         }
+    }
+    for lb in seq(get(scene, "layer-bands")) {
+        rects.push(get(lb, "bounds").and_then(Rect::from_value));
     }
     for e in seq(get(scene, "edges")) {
         if let Some(p) = path(e, index) {
@@ -337,6 +355,7 @@ pub fn compile_diagram(diagram: &Value) -> Value {
     let mut scene = crate::layout::layout(diagram);
     crate::route::route(&mut scene);
     hold_inner_edges(&mut scene);
+    crate::layout::attach_layer_bands(&mut scene);
     fit(&mut scene);
     prepare_scene(&mut scene);
     if flag(diagram, "hide-edges") {
@@ -379,8 +398,8 @@ fn prefix_ids(scene: &mut Value, prefix: &str) {
 }
 
 pub fn compile_document(doc: &Value) -> Value {
-    let (mut sections, mut classes, mut packages, mut edges) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut sections, mut classes, mut packages, mut edges, mut layer_bands) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut y = 24.0;
     let diagrams = match get(doc, "diagrams") {
         Some(Value::Vector(ds)) => ds.clone(),
@@ -390,6 +409,7 @@ pub fn compile_document(doc: &Value) -> Value {
         let mut scene = crate::layout::layout(d);
         crate::route::route(&mut scene);
         hold_inner_edges(&mut scene);
+        crate::layout::attach_layer_bands(&mut scene);
         fit(&mut scene);
         let h = get(&scene, "size")
             .and_then(|s| get(s, "h"))
@@ -409,18 +429,19 @@ pub fn compile_document(doc: &Value) -> Value {
             get(d, "crap").cloned().unwrap_or(Value::Nil),
         );
         put(&mut scene, "title-y", numval(y));
-        for key in ["classes", "packages", "edges"] {
+        for key in ["classes", "packages", "edges", "layer-bands"] {
             match key {
                 "classes" => classes.extend(seq(get(&scene, key)).iter().cloned()),
                 "packages" => packages.extend(seq(get(&scene, key)).iter().cloned()),
-                _ => edges.extend(seq(get(&scene, key)).iter().cloned()),
+                "edges" => edges.extend(seq(get(&scene, key)).iter().cloned()),
+                _ => layer_bands.extend(seq(get(&scene, key)).iter().cloned()),
             }
         }
         sections.push(scene);
         y += 40.0 + h + 64.0;
     }
     let title = get(doc, "title").cloned().unwrap_or(Value::Nil);
-    let mut scene = Value::Map(vec![
+    let mut entries = vec![
         (Value::keyword("title"), title.clone()),
         (
             Value::keyword("diagram"),
@@ -430,7 +451,11 @@ pub fn compile_document(doc: &Value) -> Value {
         (Value::keyword("classes"), Value::Vector(classes)),
         (Value::keyword("packages"), Value::Vector(packages)),
         (Value::keyword("edges"), Value::Vector(edges)),
-    ]);
+    ];
+    if !layer_bands.is_empty() {
+        entries.push((Value::keyword("layer-bands"), Value::Vector(layer_bands)));
+    }
+    let mut scene = Value::Map(entries);
     let index = ClassIndex::new(&scene);
     let b = bounds(&scene, &index);
     let dx = (40.0 - b.x).max(0.0);

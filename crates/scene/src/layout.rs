@@ -1430,13 +1430,311 @@ pub fn layout(diagram: &Value) -> Value {
     } else {
         stack_ovals_right(&mut ovals, &mut classes, bounds);
     }
-    Value::Map(vec![
+    let mut scene = Value::Map(vec![
         (Value::keyword("diagram"), diagram.clone()),
         (Value::keyword("packages"), Value::Vector(pkgs)),
         (Value::keyword("classes"), Value::Vector(classes)),
         (Value::keyword("edges"), Value::Vector(vec![])),
         (Value::keyword("lanes"), Value::Vector(lanes)),
-    ])
+    ]);
+    attach_layer_bands(&mut scene);
+    scene
+}
+
+const LAYER_LABEL_FONT_PX: f64 = 11.0;
+const LAYER_BAND_HEADER_H: f64 = 16.0;
+const LAYER_BAND_SEP_GAP: f64 = 22.0;
+
+fn level_text_w(text: &str) -> f64 {
+    text_w(Some(text)) / 16.0 * LAYER_LABEL_FONT_PX
+}
+
+fn outer_class_rect(c: &Value) -> Option<Rect> {
+    let mut rs = vec![get(c, "rect").and_then(Rect::from_value)];
+    for k in ["in-ports", "out-ports"] {
+        for p in seq(get(c, k)) {
+            rs.push(get(p, "rect").and_then(Rect::from_value));
+        }
+    }
+    geom::union(&rs)
+}
+
+fn component_label(c: &Value) -> String {
+    get(c, "name")
+        .and_then(edn::record::text)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| get(c, "id").and_then(local_name).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn collect_band_classes(scene: &Value) -> Vec<(usize, i64, &Value)> {
+    use std::collections::HashSet;
+    let classes = seq(get(scene, "classes"));
+    let mut real_pkgs: HashSet<Option<String>> = HashSet::new();
+    for c in classes {
+        if flag(c, "foreign") || flag(c, "dummy?") {
+            continue;
+        }
+        if get(c, "level").and_then(num).is_some()
+            && get(c, "rect").and_then(Rect::from_value).is_some()
+        {
+            real_pkgs.insert(get(c, "package").and_then(|p| edn::encode(p).ok()));
+        }
+    }
+    classes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            if flag(c, "foreign") || get(c, "rect").and_then(Rect::from_value).is_none() {
+                return None;
+            }
+            let lv = get(c, "level").and_then(num)?;
+            let pkg = get(c, "package").and_then(|p| edn::encode(p).ok());
+            (!flag(c, "dummy?") || !real_pkgs.contains(&pkg)).then_some((i, lv.round() as i64, c))
+        })
+        .collect()
+}
+
+struct BandInfo {
+    level: i64,
+    label: String,
+    outer: Rect,
+}
+
+fn sort_band_members(members: &mut [(usize, &Value)]) {
+    members.sort_by(|(ia, a), (ib, b)| {
+        let ra = get(a, "rank").and_then(num);
+        let rb = get(b, "rank").and_then(num);
+        let rect_a = outer_class_rect(a);
+        let rect_b = outer_class_rect(b);
+        let by_y = match (ra, rb) {
+            (Some(ra), Some(rb)) => (-ra).total_cmp(&(-rb)),
+            _ => rect_a
+                .map_or(0.0, |r| r.y)
+                .total_cmp(&rect_b.map_or(0.0, |r| r.y)),
+        };
+        let xa = rect_a.map_or(0.0, |r| r.x);
+        let xb = rect_b.map_or(0.0, |r| r.x);
+        by_y.then_with(|| xa.total_cmp(&xb))
+            .then_with(|| ia.cmp(ib))
+    });
+}
+
+fn collect_unleveled_rects(
+    scene: &Value,
+    pkg_rects: &std::collections::HashMap<String, Rect>,
+    pkg_band_count: &std::collections::HashMap<String, usize>,
+    selected: &[(usize, i64, &Value)],
+) -> Vec<Rect> {
+    use std::collections::HashSet;
+    let leveled_ids: HashSet<String> = selected
+        .iter()
+        .filter_map(|(_, _, c)| get(c, "id").and_then(|v| edn::encode(v).ok()))
+        .collect();
+    let mut rects: Vec<Rect> = pkg_rects
+        .iter()
+        .filter(|(pid, _)| !pkg_band_count.contains_key(*pid))
+        .map(|(_, r)| *r)
+        .collect();
+    for c in seq(get(scene, "classes")) {
+        if flag(c, "foreign") || flag(c, "dummy?") {
+            continue;
+        }
+        if get(c, "id")
+            .and_then(|v| edn::encode(v).ok())
+            .is_some_and(|id| leveled_ids.contains(&id))
+        {
+            continue;
+        }
+        let in_leveled_pkg = get(c, "package")
+            .and_then(|v| edn::encode(v).ok())
+            .is_some_and(|pid| pkg_band_count.contains_key(&pid));
+        if !in_leveled_pkg && let Some(r) = outer_class_rect(c) {
+            rects.push(r);
+        }
+    }
+    rects
+}
+
+fn build_band_info(
+    level: i64,
+    mut members: Vec<(usize, &Value)>,
+    pkgs: &std::collections::HashSet<String>,
+    pkg_rects: &std::collections::HashMap<String, Rect>,
+    pkg_band_count: &std::collections::HashMap<String, usize>,
+) -> Option<BandInfo> {
+    sort_band_members(&mut members);
+    let label = members
+        .iter()
+        .map(|(_, c)| component_label(c))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let boxes_rs: Vec<Rect> = members
+        .iter()
+        .filter_map(|(_, c)| outer_class_rect(c))
+        .collect();
+    let boxes_rect = union_all(&boxes_rs)?;
+    let all_dedicated = !pkgs.is_empty()
+        && pkgs.iter().all(|pid| {
+            pkg_band_count.get(pid).copied().unwrap_or(0) == 1 && pkg_rects.contains_key(pid)
+        });
+    let outer = if all_dedicated {
+        let mut rs = vec![boxes_rect];
+        rs.extend(pkgs.iter().filter_map(|pid| pkg_rects.get(pid).copied()));
+        union_all(&rs)?
+    } else {
+        boxes_rect
+    };
+    Some(BandInfo {
+        level,
+        label,
+        outer,
+    })
+}
+
+fn top_band_y(
+    top_outer: Rect,
+    pkg_rects: &std::collections::HashMap<String, Rect>,
+    pkg_band_count: &std::collections::HashMap<String, usize>,
+    unleveled_rects: &[Rect],
+) -> (f64, f64) {
+    if let Some(ab) = unleveled_rects
+        .iter()
+        .filter(|r| r.bottom() <= top_outer.y)
+        .map(|r| r.bottom())
+        .reduce(f64::max)
+    {
+        let ly = (ab + top_outer.y) / 2.0;
+        return (ly, ly + 4.0);
+    }
+    let shared_enclosing: Vec<Rect> = pkg_rects
+        .iter()
+        .filter(|(pid, r)| {
+            pkg_band_count.get(*pid).copied().unwrap_or(0) >= 2
+                && r.y < top_outer.y
+                && r.bottom() >= top_outer.bottom()
+        })
+        .map(|(_, r)| *r)
+        .collect();
+    if let Some(pkg) = union_all(&shared_enclosing) {
+        let title_bottom = pkg.y + 24.0;
+        if top_outer.y - title_bottom >= LAYER_BAND_HEADER_H {
+            let ly = title_bottom + 3.0;
+            return (ly, ly + 2.0);
+        }
+    }
+    let ly = top_outer.y - LAYER_BAND_SEP_GAP;
+    (ly, ly + 4.0)
+}
+
+/// Compute `:layer-bands` separator geometry when >= 2 distinct architectural levels appear.
+pub(crate) fn compute_layer_bands(scene: &Value) -> Vec<Value> {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    let selected = collect_band_classes(scene);
+    let mut by_level: BTreeMap<i64, Vec<(usize, &Value)>> = BTreeMap::new();
+    for &(idx, lv, c) in &selected {
+        by_level.entry(lv).or_default().push((idx, c));
+    }
+    if by_level.len() < 2 {
+        return Vec::new();
+    }
+
+    let mut pkg_rects: HashMap<String, Rect> = HashMap::new();
+    let mut all_pkg_rects: Vec<Rect> = Vec::new();
+    for p in seq(get(scene, "packages")) {
+        if let (Some(id), Some(r)) = (
+            get(p, "id").and_then(|v| edn::encode(v).ok()),
+            get(p, "rect").and_then(Rect::from_value),
+        ) {
+            pkg_rects.insert(id, r);
+            all_pkg_rects.push(r);
+        }
+    }
+
+    let ordered: Vec<(i64, Vec<(usize, &Value)>)> = by_level.into_iter().rev().collect();
+    let mut band_pkgs: Vec<HashSet<String>> = Vec::with_capacity(ordered.len());
+    let mut pkg_band_count: HashMap<String, usize> = HashMap::new();
+    for (_, members) in &ordered {
+        let set: HashSet<String> = members
+            .iter()
+            .filter_map(|(_, c)| get(c, "package").and_then(|v| edn::encode(v).ok()))
+            .collect();
+        for pid in &set {
+            *pkg_band_count.entry(pid.clone()).or_insert(0) += 1;
+        }
+        band_pkgs.push(set);
+    }
+
+    let unleveled_rects = collect_unleveled_rects(scene, &pkg_rects, &pkg_band_count, &selected);
+    let bands: Vec<BandInfo> = ordered
+        .into_iter()
+        .zip(&band_pkgs)
+        .filter_map(|((lv, members), pkgs)| {
+            build_band_info(lv, members, pkgs, &pkg_rects, &pkg_band_count)
+        })
+        .collect();
+    if bands.len() < 2 {
+        return Vec::new();
+    }
+
+    let (base_x0, base_x1) = if let Some(u) = union_all(&all_pkg_rects) {
+        let x0 = u.x + 12.0;
+        (x0, (u.right() - 12.0).max(x0 + 1.0))
+    } else {
+        let band_rs: Vec<Rect> = bands.iter().map(|b| b.outer).collect();
+        let Some(u) = union_all(&band_rs) else {
+            return Vec::new();
+        };
+        (u.x, u.right().max(u.x + 1.0))
+    };
+
+    let mut out = Vec::with_capacity(bands.len());
+    for i in 0..bands.len() {
+        let (line_y, label_y) = if i > 0 {
+            let ly = (bands[i - 1].outer.bottom() + bands[i].outer.y) / 2.0;
+            (ly, ly + 4.0)
+        } else {
+            top_band_y(
+                bands[0].outer,
+                &pkg_rects,
+                &pkg_band_count,
+                &unleveled_rects,
+            )
+        };
+        let label_w = level_text_w(&bands[i].label);
+        let x0 = base_x0;
+        let x1 = base_x1.max(x0 + label_w);
+        let line_rect = Rect::new(x0, line_y - 1.0, (x1 - x0).max(1.0), 2.0);
+        let label_rect = Rect::new(x0, label_y, label_w.max(1.0), LAYER_LABEL_FONT_PX);
+        let Some(total_bounds) = geom::union(&[Some(line_rect), Some(label_rect)]) else {
+            continue;
+        };
+
+        out.push(Value::Map(vec![
+            (Value::keyword("level"), Value::Integer(bands[i].level)),
+            (
+                Value::keyword("label"),
+                Value::String(bands[i].label.clone()),
+            ),
+            (Value::keyword("from"), geom::point([x0, line_y])),
+            (Value::keyword("to"), geom::point([x1, line_y])),
+            (Value::keyword("at"), geom::point([x0, label_y])),
+            (Value::keyword("bounds"), total_bounds.to_value()),
+        ]));
+    }
+    out
+}
+
+/// Attach or refresh `:layer-bands` on `scene`; removes it when fewer than 2 levels exist.
+pub(crate) fn attach_layer_bands(scene: &mut Value) {
+    let bands = compute_layer_bands(scene);
+    if bands.is_empty() {
+        *scene = edn::record::drop_keys(scene, &["layer-bands"]);
+    } else {
+        put(scene, "layer-bands", Value::Vector(bands));
+    }
 }
 
 /// Stack foreign ovals vertically on the right of unleveled packages.

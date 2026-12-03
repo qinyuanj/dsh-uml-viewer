@@ -75,6 +75,23 @@ fn scene_cli_exports_geometry_multiple_focuses_metrics_overlay_and_frame_json() 
     assert!(frame.status.success());
     let fj: serde_json::Value = serde_json::from_slice(&frame.stdout).unwrap();
     assert_eq!("dsh-uml-viewer/scene-frame", fj["schema"]);
+
+    // Leveled IR exports :layer-bands only when a view contains >= 2 distinct levels.
+    let shop_ir = repo().join("crates/frame/tests/fixtures/shop/shop.ir.edn");
+    let leveled = run(&[
+        "--ir",
+        shop_ir.to_str().unwrap(),
+        "--focus",
+        "[]",
+        "--focus",
+        "[:core]",
+    ]);
+    assert!(leveled.status.success());
+    let ldoc = parse(&String::from_utf8_lossy(&leveled.stdout)).unwrap();
+    let lviews = seq(get(&ldoc, "views"));
+    assert_eq!(2, lviews.len());
+    assert_eq!(3, seq(get(&lviews[0], "layer-bands")).len());
+    assert!(get(&lviews[1], "layer-bands").is_none());
 }
 
 #[test]
