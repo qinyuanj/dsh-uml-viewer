@@ -17,12 +17,7 @@ const card = {
 
 const source = {
   file: 'D:/project/src/order.rs', title: 'src/order.rs:1', line: 1, lang: 'rust',
-  rows: [
-    { number: 1, text: '\tpub fn place()', display: '  pub fn place()', marked: true,
-      tokens: [{ text: '  ', kind: 'ink' }, { text: 'pub', kind: 'keyword' }, { text: ' fn place()', kind: 'ink' }] },
-    { number: 2, text: '\tself.id', display: '  self.id', marked: false,
-      tokens: [{ text: '  ', kind: 'ink' }, { text: 'self.id', kind: 'ink' }] },
-  ],
+  text: '\tpub fn place()\n\tself.id',
 }
 
 describe('overlay validators', () => {
@@ -30,30 +25,36 @@ describe('overlay validators', () => {
     const [detail, opened] = ['card', 'source'].map(name =>
       parseResidentLine(readFileSync(new URL(`./protocol-samples/${name}.json`, import.meta.url), 'utf8').trimEnd()))
     expect(detail?.event === 'card' && detail.card?.id).toBe(':catalog')
-    expect(opened?.event === 'source' && opened.source.rows.filter(r => r.marked).map(r => r.number)).toEqual([82])
+    expect(opened?.event === 'source' && opened.source.line).toBe(82)
+    expect(opened?.event === 'source' && opened.source.text.split('\n')[81]).toContain('export function target()')
     expect(validateCardModel(card)).toEqual(card)
     expect(validateSourceModel(source)).toEqual(source)
+    expect(validateSourceModel({ ...source, line: null, text: '' })).toEqual({ ...source, line: null, text: '' })
     expect(parseResidentLine(JSON.stringify({ version: 1, seq: 8, event: 'card', card: null }))).toEqual({ version: 1, seq: 8, event: 'card', card: null })
     expect(parseResidentLine(JSON.stringify({ version: 1, seq: 7, event: 'inspector', inspector: {} }))).toBeNull()
     expect(RESIDENT_LINE_MAX_BYTES).toBe(16_777_216)
     expect(Object.isFrozen(SOURCE_LIMITS)).toBe(true)
+    expect(SOURCE_LIMITS).toEqual({
+      maxFileBytes: 4 * 1024 * 1024,
+      maxRows: 200_000,
+      maxEventBytes: 8 * 1024 * 1024,
+      maxPathBytes: 4096,
+      maxLangBytes: 64,
+    })
     for (const t of ['', 'ascii', 'é', '中文', '😀x', 'a\uD800b']) expect(utf8Bytes(t)).toBe(new TextEncoder().encode(t).length)
   })
 
-  it('enforces source row invariants, bounds, and overlay panel actions', () => {
-    const row = (n: number, text = 'x') => ({ number: n, text, display: text, marked: false, tokens: text ? [{ text, kind: 'ink' }] : [] })
-    const long = 'é'.repeat(SOURCE_LIMITS.maxLineBytes / 2)
-    const punct = ';'.repeat(SOURCE_LIMITS.maxRunsPerRow + 1)
+  it('enforces source invariants, bounds, and overlay panel actions', () => {
     for (const [bad, err] of [
       [{ ...source, line: 3 }, /source\.line/],
-      [{ ...source, rows: [source.rows[0], { ...source.rows[1], number: 3 }] }, /rows\[1\]\.number/],
-      [{ ...source, rows: source.rows.map(r => ({ ...r, marked: true })) }, /rows\[1\]\.marked/],
-      [{ ...source, rows: [{ ...source.rows[0], tokens: [] }, source.rows[1]] }, /must join/],
-      [{ ...source, rows: [{ ...source.rows[0], tokens: [{ text: source.rows[0]!.display, kind: 'bold' }] }, source.rows[1]] }, /kind/],
-      [{ ...source, line: null, rows: Array.from({ length: SOURCE_LIMITS.maxRows + 1 }, (_, i) => row(i + 1, '')) }, /limit is 4000/],
-      [{ ...source, line: null, rows: [{ ...row(1, long), text: `${long}x` }] }, /exceeds 4096/],
-      [{ ...source, line: null, rows: [{ ...row(1, punct), tokens: [...punct].map(t => ({ text: t, kind: 'ink' })) }] }, /513 items/],
+      [{ ...source, line: 0 }, /source\.line/],
+      [{ ...source, line: 1.5 }, /source\.line/],
+      [{ ...source, line: null, text: '\n'.repeat(SOURCE_LIMITS.maxRows) }, /exceeds 200000 lines/],
+      [{ ...source, line: null, text: 'a'.repeat(SOURCE_LIMITS.maxFileBytes + 1) }, /exceeds 4194304/],
+      [{ ...source, text: 42 }, /source\.text/],
       [{ ...source, file: 'f'.repeat(4097) }, /source\.file/],
+      [{ ...source, title: 't'.repeat(4097) }, /source\.title/],
+      [{ ...source, lang: 'l'.repeat(65) }, /source\.lang/],
     ] as const) expect(() => validateSourceModel(bad)).toThrow(err)
     expect(() => validateCardModel({ ...card, maxScroll: Number.NaN })).toThrow(/maxScroll/)
     expect(parsePanelAction({ action: 'open-card', at: [10, 20] })).toEqual({ action: 'open-card', at: [10, 20] })

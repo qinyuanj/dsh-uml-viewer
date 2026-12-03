@@ -169,8 +169,69 @@ fn match_here(items: &[(Class, Quant)], text: &[u8], pos: usize) -> Option<usize
     }
 }
 
+fn match_here_rev(rev_items: &[(Class, Quant)], text: &[u8], pos: usize) -> Option<usize> {
+    let Some(((class, quant), rest)) = rev_items.split_first() else {
+        return Some(pos);
+    };
+    let fits = |p: usize| p > 0 && class.matches(text[p - 1]);
+    match quant {
+        Quant::One => {
+            if fits(pos) {
+                match_here_rev(rest, text, pos - 1)
+            } else {
+                None
+            }
+        }
+        Quant::Optional => {
+            if fits(pos)
+                && let Some(start) = match_here_rev(rest, text, pos - 1)
+            {
+                return Some(start);
+            }
+            match_here_rev(rest, text, pos)
+        }
+        Quant::Plus | Quant::Star => {
+            let mut n = 0;
+            while fits(pos - n) {
+                n += 1;
+            }
+            let least = usize::from(*quant == Quant::Plus);
+            (least..=n)
+                .rev()
+                .find_map(|k| match_here_rev(rest, text, pos - k))
+        }
+    }
+}
+
 fn find(text: &[u8], items: &[(Class, Quant)], from: usize) -> Option<(usize, usize)> {
     (from..=text.len()).find_map(|start| match_here(items, text, start).map(|end| (start, end)))
+}
+
+fn find_occurrences(text: &str, needle: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find(needle) {
+        let abs = pos + rel;
+        out.push(abs);
+        pos = abs + text[abs..].chars().next().map_or(1, char::len_utf8);
+    }
+    out
+}
+
+fn find_pattern_linear(bytes: &[u8], items: &[(Class, Quant)]) -> Option<usize> {
+    let mut from = 0;
+    while from <= bytes.len() {
+        let Some((first, end)) = find(bytes, items, from) else {
+            break;
+        };
+        // Java regex \b compares both sides, including non-word names.
+        let last = end.checked_sub(1).map(|i| bytes[i]);
+        if is_word(last) != is_word(bytes.get(end).copied()) {
+            return Some(first);
+        }
+        from = first + 1;
+    }
+    None
 }
 
 fn is_word(b: Option<u8>) -> bool {
@@ -196,33 +257,70 @@ fn quote(name: &str) -> String {
 /// Earliest declaration start of `name` by pattern-group priority.
 pub fn pattern_start(text: &str, name: &str, groups: &[Vec<String>]) -> Option<usize> {
     let bytes = text.as_bytes();
-    let quoted: Vec<u8> = { quote(name).chars().map(|c| c as u32 as u8).collect() };
+    let name_bytes = name.as_bytes();
+    let quoted: Vec<u8> = quote(name).chars().map(|c| c as u32 as u8).collect();
+    let occurrences = (!name_bytes.is_empty()).then(|| find_occurrences(text, name));
+
     for group in groups {
         let mut best: Option<usize> = None;
         for fmt in group {
-            let mut pattern = Vec::new();
-            for &b in fmt.as_bytes() {
-                if b == b'@' {
-                    pattern.extend_from_slice(&quoted);
+            let fmt_bytes = fmt.as_bytes();
+            let found = if let (Some(occs), Some(at)) = (
+                occurrences.as_deref(),
+                fmt_bytes.iter().position(|&b| b == b'@'),
+            ) {
+                if occs.is_empty() {
+                    None
                 } else {
-                    pattern.push(b);
-                }
-            }
-            let items = compile(&pattern);
-            let mut from = 0;
-            while from <= bytes.len() {
-                let Some((first, end)) = find(bytes, &items, from) else {
-                    break;
-                };
-                // Java regex \b compares both sides, including non-word names.
-                let last = end.checked_sub(1).map(|i| bytes[i]);
-                if is_word(last) != is_word(bytes.get(end).copied()) {
-                    if best.is_none_or(|b| first < b) {
-                        best = Some(first);
+                    let mut prefix_rev = compile(&fmt_bytes[..at]);
+                    prefix_rev.reverse();
+                    let mut suffix_pat = Vec::new();
+                    for &b in &fmt_bytes[at + 1..] {
+                        if b == b'@' {
+                            suffix_pat.extend_from_slice(&quoted);
+                        } else {
+                            suffix_pat.push(b);
+                        }
                     }
-                    break;
+                    let suffix_items = compile(&suffix_pat);
+                    let mut pat_best: Option<usize> = None;
+                    for &occ in occs {
+                        let after_name = occ + name_bytes.len();
+                        let Some(end) = match_here(&suffix_items, bytes, after_name) else {
+                            continue;
+                        };
+                        // Java regex \b compares both sides, including non-word names.
+                        let last = end.checked_sub(1).map(|i| bytes[i]);
+                        if is_word(last) == is_word(bytes.get(end).copied()) {
+                            continue;
+                        }
+                        if let Some(first) = match_here_rev(&prefix_rev, bytes, occ) {
+                            if pat_best.is_none_or(|b| first < b) {
+                                pat_best = Some(first);
+                            }
+                            if prefix_rev.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    pat_best
                 }
-                from = first + 1;
+            } else {
+                let mut pattern = Vec::new();
+                for &b in fmt_bytes {
+                    if b == b'@' {
+                        pattern.extend_from_slice(&quoted);
+                    } else {
+                        pattern.push(b);
+                    }
+                }
+                let items = compile(&pattern);
+                find_pattern_linear(bytes, &items)
+            };
+            if let Some(first) = found
+                && best.is_none_or(|b| first < b)
+            {
+                best = Some(first);
             }
         }
         if best.is_some() {
@@ -433,9 +531,17 @@ pub fn tokens(text: &str, lang: &str) -> Vec<Run> {
 /// The native caller keeps the same unlimited presentation through `tokens`.
 pub fn tokens_bounded(text: &str, lang: &str, max_runs: usize) -> Option<Vec<Run>> {
     let bytes = text.as_bytes();
-    let mut out = Vec::new();
+    let mut out: Vec<Run> = Vec::new();
     let mut i = 0;
     let mut emit = |from: usize, to: usize, kind: &'static str| {
+        if kind == "ink"
+            && let Some(last) = out.last_mut()
+            && last.kind == "ink"
+        {
+            last.text
+                .push_str(&String::from_utf8_lossy(&bytes[from..to]));
+            return Some(());
+        }
         if out.len() >= max_runs {
             return None;
         }
@@ -500,11 +606,104 @@ mod bounded_token_tests {
     use super::*;
 
     #[test]
-    fn refuses_punctuation_amplification_without_truncating() {
-        assert!(tokens_bounded(&";".repeat(513), "rust", 512).is_none());
+    fn coalesces_adjacent_ink_and_refuses_excess_runs() {
+        let coalesced = tokens_bounded(&";".repeat(513), "rust", 512).unwrap();
+        assert_eq!(coalesced.len(), 1);
+        assert_eq!(coalesced[0].kind, "ink");
+        assert_eq!(coalesced[0].text.len(), 513);
+
+        let mixed = tokens("foo(bar, baz);", "rust");
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].kind, "ink");
+        assert_eq!(mixed[0].text, "foo(bar, baz);");
+
+        // Alternating keyword + ink produces 2 runs per repetition.
         assert_eq!(
-            tokens_bounded(&";".repeat(512), "rust", 512).unwrap().len(),
+            tokens_bounded(&"fn ".repeat(256), "rust", 512)
+                .unwrap()
+                .len(),
             512
+        );
+        assert!(tokens_bounded(&"fn ".repeat(257), "rust", 512).is_none());
+    }
+
+    #[test]
+    fn anchored_pattern_start_matches_all_languages_and_large_files() {
+        // Multi-line Rust attribute, pub(crate), Lua method & assignment, Python, TypeScript.
+        let rust = "#[tauri::command]\npub(crate) async fn target_fn() {}\nfn other() {}\n";
+        let rust_src = lookup("rust").unwrap();
+        assert_eq!(
+            rust_src.start_line(
+                rust,
+                &Ident {
+                    name: Some("target_fn".into()),
+                    ..Ident::default()
+                }
+            ),
+            Some(1)
+        );
+        let lua = "local helper = function() end\nfunction M:run() end\n";
+        let lua_src = lookup("lua").unwrap();
+        assert_eq!(
+            lua_src.start_line(
+                lua,
+                &Ident {
+                    name: Some("helper".into()),
+                    ..Ident::default()
+                }
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            lua_src.start_line(
+                lua,
+                &Ident {
+                    name: Some("M".into()),
+                    ..Ident::default()
+                }
+            ),
+            Some(2)
+        );
+        let py = "class Widget:\n    async def render(self):\n        pass\n";
+        let py_src = lookup("python").unwrap();
+        assert_eq!(
+            py_src.start_line(
+                py,
+                &Ident {
+                    name: Some("render".into()),
+                    ..Ident::default()
+                }
+            ),
+            Some(2)
+        );
+        let ts = "export const alpha = 1;\nexport async function beta() {}\n";
+        let ts_src = lookup("typescript").unwrap();
+        assert_eq!(
+            ts_src.start_line(
+                ts,
+                &Ident {
+                    name: Some("beta".into()),
+                    ..Ident::default()
+                }
+            ),
+            Some(2)
+        );
+
+        // Large 20,000-line file with target near EOF.
+        let mut large = String::with_capacity(1_200_000);
+        for i in 0..19_999 {
+            large.push_str(&format!("pub fn filler_fn_{i}(x: usize) -> usize {{ x + 1 }}\n"));
+        }
+        large.push_str("pub fn near_eof_target() {}\n");
+        assert_eq!(
+            rust_src.start_line(
+                &large,
+                &Ident {
+                    name: Some("near_eof_target".into()),
+                    ..Ident::default()
+                }
+            ),
+            Some(20_000)
         );
     }
 

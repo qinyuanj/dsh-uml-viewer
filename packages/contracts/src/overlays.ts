@@ -1,5 +1,5 @@
 import type { FrameColor } from './scene-frame.js'
-import { at, bool, boundedList, boundedStr, color, list, num, optNum, optStr, record, str, utf8Bytes } from './validate.js'
+import { at, bool, boundedStr, color, list, num, optNum, optStr, record, str, utf8Bytes } from './validate.js'
 
 export { utf8Bytes }
 
@@ -15,18 +15,12 @@ export interface CardItem {
 export interface CardModel {
   id: string; title: string; contentHeight: number; viewHeight: number; scroll: number; maxScroll: number; items: CardItem[]
 }
-export interface SourceToken { text: string; kind: string }
-export interface SourceRow { number: number; text: string; display: string; marked: boolean; tokens: SourceToken[] }
-export interface SourceModel { file: string; title: string; line: number | null; lang: string; rows: SourceRow[] }
+export interface SourceModel { file: string; title: string; line: number | null; lang: string; text: string }
 
 export const SOURCE_LIMITS = Object.freeze({
-  maxFileBytes: 256 * 1024,
-  maxRows: 4000,
-  maxLineBytes: 4096,
-  maxDisplayBytes: 8192,
-  maxRunsPerRow: 512,
-  maxRuns: 20_000,
-  maxEventBytes: 2 * 1024 * 1024,
+  maxFileBytes: 4 * 1024 * 1024,
+  maxRows: 200_000,
+  maxEventBytes: 8 * 1024 * 1024,
   maxPathBytes: 4096,
   maxLangBytes: 64,
 })
@@ -68,38 +62,27 @@ export function validateCardModel(value: unknown, label = 'card'): CardModel {
   }
 }
 
-const TOKEN_KINDS = new Set(['keyword', 'string', 'comment', 'ink'])
+function countRows(text: string, maxRows: number, label: string): number {
+  let rows = 1
+  let index = text.indexOf('\n')
+  while (index !== -1) {
+    rows += 1
+    if (rows > maxRows) at(label, `exceeds ${maxRows} lines`)
+    index = text.indexOf('\n', index + 1)
+  }
+  return rows
+}
 
 export function validateSourceModel(value: unknown, label = 'source'): SourceModel {
   const source = record(value, label)
+  const file = boundedStr(source.file, `${label}.file`, SOURCE_LIMITS.maxPathBytes)
+  const title = boundedStr(source.title, `${label}.title`, SOURCE_LIMITS.maxPathBytes)
+  const lang = boundedStr(source.lang, `${label}.lang`, SOURCE_LIMITS.maxLangBytes)
+  const text = boundedStr(source.text, `${label}.text`, SOURCE_LIMITS.maxFileBytes)
+  const rowCount = countRows(text, SOURCE_LIMITS.maxRows, `${label}.text`)
   const line = optNum(source.line, `${label}.line`)
-  const items = boundedList(source.rows, `${label}.rows`, SOURCE_LIMITS.maxRows)
-  if (line !== null && (!Number.isInteger(line) || line < 1 || line > items.length)) {
-    at(`${label}.line`, `must be null or a row number from 1 to ${items.length}`)
+  if (line !== null && (!Number.isInteger(line) || line < 1 || line > rowCount)) {
+    at(`${label}.line`, `must be null or a row number from 1 to ${rowCount}`)
   }
-  let runs = 0
-  const rows = items.map((row, index): SourceRow => {
-    const where = `${label}.rows[${index}]`, item = record(row, where)
-    const number = num(item.number, `${where}.number`)
-    if (number !== index + 1) at(`${where}.number`, `must be ${index + 1}`)
-    const display = boundedStr(item.display, `${where}.display`, SOURCE_LIMITS.maxDisplayBytes)
-    const marked = bool(item.marked, `${where}.marked`)
-    if (marked !== (number === line)) at(`${where}.marked`, 'must mark exactly the declaration line')
-    const tokenItems = boundedList(item.tokens, `${where}.tokens`, SOURCE_LIMITS.maxRunsPerRow)
-    runs += tokenItems.length
-    if (runs > SOURCE_LIMITS.maxRuns) at(`${label}.rows`, `exceed ${SOURCE_LIMITS.maxRuns} token runs`)
-    const tokens = tokenItems.map((token, ti) => {
-      const tw = `${where}.tokens[${ti}]`, run = record(token, tw)
-      const kind = str(run.kind, `${tw}.kind`)
-      if (!TOKEN_KINDS.has(kind)) at(`${tw}.kind`, `unknown token kind ${JSON.stringify(kind)}`)
-      return { text: str(run.text, `${tw}.text`), kind }
-    })
-    if (tokens.map(run => run.text).join('') !== display) at(`${where}.tokens`, 'must join to the display text')
-    return { number, text: boundedStr(item.text, `${where}.text`, SOURCE_LIMITS.maxLineBytes), display, marked, tokens }
-  })
-  return {
-    file: boundedStr(source.file, `${label}.file`, SOURCE_LIMITS.maxPathBytes),
-    title: boundedStr(source.title, `${label}.title`, SOURCE_LIMITS.maxPathBytes),
-    line, lang: boundedStr(source.lang, `${label}.lang`, SOURCE_LIMITS.maxLangBytes), rows,
-  }
+  return { file, title, line, lang, text }
 }

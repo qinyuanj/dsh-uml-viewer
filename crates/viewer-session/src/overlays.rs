@@ -9,26 +9,26 @@ use frame::{detail, source};
 use crate::Session;
 
 /// Whole source file, in bytes; the read stops one byte past it.
-pub const SOURCE_MAX_FILE_BYTES: u64 = 256 * 1024;
+pub const SOURCE_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Rows in one source (a trailing newline counts its empty last row).
-pub const SOURCE_MAX_ROWS: usize = 4000;
-/// One source row in UTF-8 bytes, CR trimmed.
-pub const SOURCE_MAX_LINE_BYTES: usize = 4096;
-/// One tab-expanded row in UTF-8 bytes (a tab paints two spaces).
-pub const SOURCE_MAX_DISPLAY_BYTES: usize = 8192;
-/// Token runs in one row.
-pub const SOURCE_MAX_RUNS_PER_ROW: usize = 512;
-/// Token runs in the whole source.
-pub const SOURCE_MAX_RUNS: usize = 20_000;
-/// One serialized `source` event line, newline excluded.
-pub const SOURCE_MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
+pub const SOURCE_MAX_ROWS: usize = 200_000;
+/// One serialized `source` event line, newline excluded (safely under
+/// `ACTION_LINE_MAX_BYTES` / `RESIDENT_LINE_MAX_BYTES` = 16 MiB).
+pub const SOURCE_MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
 /// `file` and `title`, in UTF-8 bytes.
 pub const SOURCE_MAX_PATH_BYTES: usize = 4096;
 /// `lang`, in UTF-8 bytes.
 pub const SOURCE_MAX_LANG_BYTES: usize = 64;
-/// Room left in [`SOURCE_MAX_EVENT_BYTES`] for the resident's
-/// `{"version":1,"seq":N,"event":"source","source":…}` envelope.
-const SOURCE_ENVELOPE_BYTES: usize = 256;
+
+/// Typed source payload sent in the `source` resident event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcePayload {
+    pub file: String,
+    pub title: String,
+    pub line: Option<usize>,
+    pub lang: String,
+    pub text: String,
+}
 
 fn too_large(what: &str, detail: String) -> String {
     format!("source too large to open: {what} {detail}; it is not truncated")
@@ -63,60 +63,61 @@ fn check_body(body: &str) -> Result<(), String> {
             format!("has {rows} rows; the limit is {SOURCE_MAX_ROWS}"),
         ));
     }
-    for (index, line) in body.split('\n').enumerate() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        let number = index + 1;
-        if line.len() > SOURCE_MAX_LINE_BYTES {
-            return Err(too_large(
-                &format!("line {number}"),
-                format!(
-                    "has {} bytes; the limit is {SOURCE_MAX_LINE_BYTES}",
-                    line.len()
-                ),
-            ));
-        }
-        let painted = line.len() + line.bytes().filter(|b| *b == b'\t').count();
-        if painted > SOURCE_MAX_DISPLAY_BYTES {
-            return Err(too_large(
-                &format!("line {number}"),
-                format!("paints {painted} bytes; the limit is {SOURCE_MAX_DISPLAY_BYTES}"),
-            ));
-        }
-    }
     Ok(())
 }
 
-fn source_rows(body: &str, line: Option<usize>, lang: &str) -> Result<Vec<Json>, String> {
-    let mut runs = 0usize;
-    source::rows(body, line)
-        .iter()
-        .map(|row| {
-            let display = source::display(&row.text);
-            let budget = SOURCE_MAX_RUNS_PER_ROW.min(SOURCE_MAX_RUNS - runs);
-            let tokens = source::tokens_bounded(&display, lang, budget).ok_or_else(|| {
-                if budget < SOURCE_MAX_RUNS_PER_ROW {
-                    too_large("file", format!("has over {SOURCE_MAX_RUNS} token runs"))
-                } else {
-                    too_large(
-                        &format!("line {}", row.number),
-                        format!("has over {SOURCE_MAX_RUNS_PER_ROW} token runs"),
-                    )
-                }
-            })?;
-            runs += tokens.len();
-            let tokens: Vec<Json> = tokens
-                .iter()
-                .map(|run| json!({"text": run.text, "kind": run.kind}))
-                .collect();
-            Ok(json!({
-                "number": row.number,
-                "text": row.text,
-                "display": display,
-                "marked": row.marker.is_some(),
-                "tokens": tokens,
-            }))
-        })
-        .collect()
+struct BoundedVec {
+    buf: Vec<u8>,
+    max: usize,
+}
+
+impl std::io::Write for BoundedVec {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.max {
+            return Err(std::io::Error::other("over budget"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serialize a `source` resident event in a single pass into a bounded byte
+/// buffer without constructing intermediate `serde_json::Value` trees.
+pub fn serialize_source_event(
+    version: i64,
+    seq: &Json,
+    payload: &SourcePayload,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let initial = payload.text.len().saturating_add(256).min(max_bytes);
+    let mut w = BoundedVec {
+        buf: Vec::with_capacity(initial),
+        max: max_bytes,
+    };
+    let over = || too_large("event", format!("serializes over {max_bytes} bytes"));
+    let write_all = |w: &mut BoundedVec| -> Result<(), ()> {
+        write!(w, r#"{{"version":{version},"seq":"#).map_err(|_| ())?;
+        serde_json::to_writer(&mut *w, seq).map_err(|_| ())?;
+        w.write_all(br#","event":"source","source":{"file":"#)
+            .map_err(|_| ())?;
+        serde_json::to_writer(&mut *w, &payload.file).map_err(|_| ())?;
+        w.write_all(br#","title":"#).map_err(|_| ())?;
+        serde_json::to_writer(&mut *w, &payload.title).map_err(|_| ())?;
+        w.write_all(br#","line":"#).map_err(|_| ())?;
+        serde_json::to_writer(&mut *w, &payload.line).map_err(|_| ())?;
+        w.write_all(br#","lang":"#).map_err(|_| ())?;
+        serde_json::to_writer(&mut *w, &payload.lang).map_err(|_| ())?;
+        w.write_all(br#","text":"#).map_err(|_| ())?;
+        serde_json::to_writer(&mut *w, &payload.text).map_err(|_| ())?;
+        w.write_all(b"}}").map_err(|_| ())
+    };
+    write_all(&mut w).map_err(|()| over())?;
+    Ok(w.buf)
 }
 
 struct Budget {
@@ -233,12 +234,12 @@ pub fn card_json(
 /// member's declaration line. The file is read from the session project by
 /// `frame::source`, which owns the per-language declaration patterns. A
 /// source that cannot be opened says so in `language`.
-pub fn source_json(
+pub fn source_payload(
     session: &Session,
     id: &Value,
     member: Option<&str>,
     language: Lang,
-) -> Result<Json, String> {
+) -> Result<SourcePayload, String> {
     let state = session.state();
     let model = detail::for_state(state, id).ok_or_else(|| format!("no class {}", edn_text(id)))?;
     let ident = detail::member_ident(&model, member);
@@ -279,26 +280,17 @@ pub fn source_json(
             .source_not_opened
             .replace("%s", &opened_title(member, &model))
     })?;
-    let lang = opened.lang.clone().unwrap_or_default();
+    let lang = opened.lang.unwrap_or_default();
     check_text("file path", &opened.file, SOURCE_MAX_PATH_BYTES)?;
     check_text("title", &opened.title, SOURCE_MAX_PATH_BYTES)?;
     check_text("language", &lang, SOURCE_MAX_LANG_BYTES)?;
-    let rows = source_rows(&opened.body, opened.line, &lang)?;
-    let payload = json!({
-        "file": opened.file,
-        "title": opened.title,
-        "line": opened.line,
-        "lang": lang,
-        "rows": rows,
-    });
-    let budget = SOURCE_MAX_EVENT_BYTES - SOURCE_ENVELOPE_BYTES;
-    if !serializes_within(&payload, budget) {
-        return Err(too_large(
-            "event",
-            format!("serializes over {budget} bytes"),
-        ));
-    }
-    Ok(payload)
+    Ok(SourcePayload {
+        file: opened.file,
+        title: opened.title,
+        line: opened.line,
+        lang,
+        text: opened.body,
+    })
 }
 
 pub(crate) fn project_source(
@@ -347,20 +339,35 @@ mod source_bound_tests {
 
         assert!(check_body(&"\n".repeat(SOURCE_MAX_ROWS - 1)).is_ok());
         assert!(check_body(&"\n".repeat(SOURCE_MAX_ROWS)).is_err());
-        let line = "é".repeat(SOURCE_MAX_LINE_BYTES / 2);
-        assert!(check_body(&format!("{line}\r\nnext")).is_ok());
-        assert!(check_body(&format!("ok\n{line}x")).is_err());
+        // Minified 50,000-char single line is accepted (client handles soft line truncation).
+        assert!(check_body(&"x".repeat(50_000)).is_ok());
 
-        let rows = source_rows("fn a() {}\n\tpub fn b() {}\n", Some(2), "rust").unwrap();
-        assert_eq!(
-            (rows.len(), &rows[1]["display"], &rows[1]["marked"]),
-            (3, &json!("  pub fn b() {}"), &json!(true))
-        );
-        assert!(source_rows(&";".repeat(SOURCE_MAX_RUNS_PER_ROW), None, "rust").is_ok());
-        assert!(source_rows(&";".repeat(SOURCE_MAX_RUNS_PER_ROW + 1), None, "rust").is_err());
+        let payload = SourcePayload {
+            file: "src/order.rs".into(),
+            title: "src/order.rs:2".into(),
+            line: Some(2),
+            lang: "rust".into(),
+            text: "fn a() {}\n\tpub fn b() {}\n".into(),
+        };
+        let bytes = serialize_source_event(1, &json!(9), &payload, SOURCE_MAX_EVENT_BYTES).unwrap();
+        let parsed: Json = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["version"], json!(1));
+        assert_eq!(parsed["seq"], json!(9));
+        assert_eq!(parsed["event"], json!("source"));
+        assert_eq!(parsed["source"]["file"], json!("src/order.rs"));
+        assert_eq!(parsed["source"]["title"], json!("src/order.rs:2"));
+        assert_eq!(parsed["source"]["line"], json!(2));
+        assert_eq!(parsed["source"]["lang"], json!("rust"));
+        assert_eq!(parsed["source"]["text"], json!(payload.text));
+        assert!(parsed["source"].get("rows").is_none());
+
+        let exact = bytes.len();
+        assert!(serialize_source_event(1, &json!(9), &payload, exact).is_ok());
+        assert!(serialize_source_event(1, &json!(9), &payload, exact - 1).is_err());
+
         let val = json!({"text": "x".repeat(100)});
-        let exact = serde_json::to_vec(&val).unwrap().len();
-        assert!(serializes_within(&val, exact) && !serializes_within(&val, exact - 1));
+        let val_exact = serde_json::to_vec(&val).unwrap().len();
+        assert!(serializes_within(&val, val_exact) && !serializes_within(&val, val_exact - 1));
         assert!(
             check_text(
                 "title",

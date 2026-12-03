@@ -69,6 +69,7 @@ const SCENE_BOUNDS_INSET = 16
 const SCENE_OUTER_MARGIN = 40
 const ZOOM_MIN = 0.1
 const ZOOM_MAX = 10
+const VIEWPORT_SETTLE_MS = 64
 
 const EMPTY_SEARCH: SearchState = { active: false, query: '', results: [], selection: -1 }
 const SINGLE_PACKAGE_DECLUTTER_MODES: readonly DeclutterMode[] = ['full', 'triangles', 'elements']
@@ -89,11 +90,20 @@ export class PanelController {
   private frame: SceneFrame | null = null
   private frameSeq = 0
   public get frameVersion(): number { return this.frameSeq }
+  private lastFrameWasViewportOnly = false
+  public get lastFrameViewportOnly(): boolean { return this.lastFrameWasViewportOnly }
   private cachedBounds: { world: SceneFrame['world']; edges: SceneFrame['edges']; value: { x0: number; y0: number; x1: number; y1: number } | null } | null = null
   private canvasBounds: { width: number; height: number } | null = null
   private pendingRaf: number | null = null
   private pendingCamera: SceneFrame['camera'] | null = null
   private cameraRaf: number | null = null
+  private cameraInFlight = 0
+  private optimisticCamera: SceneFrame['camera'] | null = null
+  private viewportTimer: ReturnType<typeof setTimeout> | null = null
+  private viewportInFlight = false
+  private pendingViewport: { width: number; height: number } | null = null
+  private lastSentViewport: { width: number; height: number } | null = null
+  private awaitingViewportFrame = false
   private pendingDeclutterFit = false
   private status: PanelStatus = { kind: 'connecting', reason: null, actions: [], frame: null, context: null,
     search: EMPTY_SEARCH, breadcrumbs: [], statusCode: null, view: 'source', proposals: [], requests: [] }
@@ -209,7 +219,14 @@ export class PanelController {
     this.sessionId = null
     this.owner = null
     this.frameSeq = 0
+    this.lastFrameWasViewportOnly = false
     this.drag = null
+    this.cameraInFlight = 0
+    this.optimisticCamera = null
+    this.viewportInFlight = false
+    this.pendingViewport = null
+    this.lastSentViewport = null
+    this.awaitingViewportFrame = false
     this.pendingDeclutterFit = false
     this.cancelScheduled()
     const stream = this.stream
@@ -245,7 +262,23 @@ export class PanelController {
       caf?.(this.cameraRaf)
       this.cameraRaf = null
     }
+    if (this.viewportTimer !== null) {
+      clearTimeout(this.viewportTimer)
+      this.viewportTimer = null
+    }
     this.pendingCamera = null
+  }
+
+  private dispatchCamera(camera: SceneFrame['camera']): void {
+    this.cameraInFlight += 1
+    const binding = this.abort
+    void this.send({ action: 'camera', ...camera }).finally(() => {
+      if (binding !== this.abort || binding?.signal.aborted) return
+      this.cameraInFlight = Math.max(0, this.cameraInFlight - 1)
+      if (this.cameraInFlight === 0 && this.pendingCamera === null && !this.drag?.moved) {
+        this.optimisticCamera = null
+      }
+    })
   }
 
   private flushCamera(): void {
@@ -255,7 +288,7 @@ export class PanelController {
     }
     const camera = this.pendingCamera
     this.pendingCamera = null
-    if (camera) void this.send({ action: 'camera', ...camera })
+    if (camera) this.dispatchCamera(camera)
   }
 
   private sendCamera(camera: SceneFrame['camera'], immediate = false): void {
@@ -266,17 +299,17 @@ export class PanelController {
         this.cameraRaf = null
       }
       this.pendingCamera = null
-      void this.send({ action: 'camera', ...camera })
+      this.dispatchCamera(camera)
       return
     }
     if (this.cameraRaf === null) {
-      void this.send({ action: 'camera', ...camera })
+      this.dispatchCamera(camera)
       this.pendingCamera = null
       this.cameraRaf = raf(() => {
         this.cameraRaf = null
         const queued = this.pendingCamera
         this.pendingCamera = null
-        if (queued) void this.send({ action: 'camera', ...queued })
+        if (queued) this.dispatchCamera(queued)
       })
       return
     }
@@ -324,12 +357,16 @@ export class PanelController {
       this.customPaint(next, this.canvas)
     } else {
       this.cachedTheme ??= resolveTheme(this.canvas)
-      paintFrame(next, this.canvas, this.cachedTheme)
+      paintFrame(next, this.canvas, this.cachedTheme, this.viewport ?? undefined)
     }
   }
 
   public async send(action: PanelAction): Promise<PanelAck | null> {
     if (this.sessionId === null) return null
+    if (action.action !== 'viewport' && action.action !== 'save' && action.action !== 'camera'
+      && action.action !== 'card' && action.action !== 'open-source' && action.action !== 'dismiss-request') {
+      this.awaitingViewportFrame = false
+    }
     const binding = this.abort
     const result = await this.api.action(this.sessionId, action)
     if (binding !== this.abort || binding?.signal.aborted) return null
@@ -338,6 +375,7 @@ export class PanelController {
 
   private updateCamera(camera: SceneFrame['camera'], immediate = false): void {
     if (!this.frame) return
+    this.optimisticCamera = { ...camera }
     const frame = { ...this.frame, camera }
     this.frame = frame
     this.publish({ ...this.status, frame })
@@ -345,18 +383,77 @@ export class PanelController {
     this.sendCamera(camera, immediate)
   }
 
+  private scheduleViewportSend(viewport: { width: number; height: number }): void {
+    if (this.lastSentViewport === null && !this.viewportInFlight) {
+      this.flushViewportNow(viewport)
+      return
+    }
+    this.pendingViewport = viewport
+    if (this.viewportTimer !== null) clearTimeout(this.viewportTimer)
+    this.viewportTimer = setTimeout(() => {
+      this.viewportTimer = null
+      this.drainPendingViewport()
+    }, VIEWPORT_SETTLE_MS)
+  }
+
+  private flushViewportNow(viewport: { width: number; height: number }): void {
+    if (this.viewportTimer !== null) {
+      clearTimeout(this.viewportTimer)
+      this.viewportTimer = null
+    }
+    this.pendingViewport = viewport
+    this.drainPendingViewport()
+  }
+
+  private drainPendingViewport(): void {
+    if (this.viewportInFlight || this.pendingViewport === null || this.status.kind !== 'live') return
+    const next = this.pendingViewport
+    this.pendingViewport = null
+    if (this.lastSentViewport && this.lastSentViewport.width === next.width && this.lastSentViewport.height === next.height) {
+      return
+    }
+    this.viewportInFlight = true
+    this.lastSentViewport = next
+    if (this.frame !== null) this.awaitingViewportFrame = true
+    const binding = this.abort
+    void this.send({ action: 'viewport', viewport: next }).finally(() => {
+      if (binding !== this.abort || binding?.signal.aborted) return
+      this.viewportInFlight = false
+      if (this.pendingViewport !== null && this.viewportTimer === null) {
+        this.drainPendingViewport()
+      }
+    })
+  }
+
   public setViewport(width: number, height: number): void {
     if (width <= 0 || height <= 0) return
-    this.viewport = { width, height }
-    if (this.status.kind === 'live') void this.send({ action: 'viewport', viewport: { width, height } })
+    const nextW = Math.max(1, Math.round(width))
+    const nextH = Math.max(1, Math.round(height))
+    const unchanged = this.viewport !== null && this.viewport.width === nextW && this.viewport.height === nextH
+    this.viewport = { width: nextW, height: nextH }
+    this.canvasBounds = { width: nextW, height: nextH }
+    if (unchanged) return
+    if (this.frame) {
+      const nextFrame: SceneFrame = { ...this.frame, viewport: { width: nextW, height: nextH } }
+      this.frame = nextFrame
+      this.patchStatus({ frame: nextFrame })
+      this.drawNow(nextFrame)
+    }
+    if (this.status.kind === 'live') {
+      this.scheduleViewportSend({ width: nextW, height: nextH })
+    }
   }
 
   private viewport: { width: number; height: number } | null = null
 
-  public async measureViewport(): Promise<{ width: number; height: number }> {
+  public measureViewportSync(): { width: number; height: number } {
     const rect = this.canvas.getBoundingClientRect()
     this.canvasBounds = rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null
     return { width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) }
+  }
+
+  public async measureViewport(): Promise<{ width: number; height: number }> {
+    return this.measureViewportSync()
   }
 
   private world(x: number, y: number): [number, number] | null {
@@ -389,6 +486,7 @@ export class PanelController {
     const gesture = this.drag
     this.drag = null
     if (gesture?.moved) this.flushCamera()
+    if (this.cameraInFlight === 0 && this.pendingCamera === null) this.optimisticCamera = null
     if (!gesture || gesture.moved || this.status.search.active) return
     const world = this.world(x, y)
     if (world) void this.send({ action: 'select', at: world })
@@ -398,6 +496,7 @@ export class PanelController {
     const gesture = this.drag
     this.drag = null
     if (gesture?.moved) this.flushCamera()
+    if (this.cameraInFlight === 0 && this.pendingCamera === null) this.optimisticCamera = null
   }
 
   public doubleClick(x: number, y: number): void {
@@ -657,9 +756,10 @@ export class PanelController {
     switch (event.kind) {
       case 'ready':
         this.patchStatus({ kind: 'live', reason: null, actions: event.actions, frame: this.frame })
-        if (this.viewport) void this.send({ action: 'viewport', viewport: this.viewport })
+        if (this.viewport) this.flushViewportNow(this.viewport)
         return
       case 'state':
+        this.awaitingViewportFrame = false
         this.mode = event.state.declutter?.replace(/^:/, '') ?? 'full'
         this.selectedHit = event.state.selected
         this.patchStatus({
@@ -668,7 +768,11 @@ export class PanelController {
         })
         return
       case 'frame': {
+        const prevFrame = this.frame
         let frame = event.frame
+        if (this.viewport && (frame.viewport.width !== this.viewport.width || frame.viewport.height !== this.viewport.height)) {
+          frame = { ...frame, viewport: { ...this.viewport } }
+        }
         let fitted = false
         if (this.pendingDeclutterFit) {
           this.pendingDeclutterFit = false
@@ -677,7 +781,14 @@ export class PanelController {
             frame = { ...frame, camera }
             fitted = true
           }
+        } else if (this.optimisticCamera !== null && (this.drag?.moved || this.cameraInFlight > 0 || this.pendingCamera !== null)) {
+          frame = { ...frame, camera: { ...this.optimisticCamera } }
         }
+        const viewportOnly = prevFrame !== null && !fitted && this.awaitingViewportFrame
+        if (!this.viewportInFlight && this.pendingViewport === null) {
+          this.awaitingViewportFrame = false
+        }
+        this.lastFrameWasViewportOnly = viewportOnly
         this.frame = frame
         this.frameSeq += 1
         this.patchStatus({
@@ -685,8 +796,11 @@ export class PanelController {
           context: this.status.context ?? { kind: 'real', edn: '{:context :real}' },
         })
         this.drawNow(frame)
-        if (fitted) this.sendCamera(frame.camera, true)
-        void this.send({ action: 'save' })
+        if (fitted) {
+          this.optimisticCamera = { ...frame.camera }
+          this.sendCamera(frame.camera, true)
+        }
+        if (!viewportOnly) void this.send({ action: 'save' })
         return
       }
       case 'context':

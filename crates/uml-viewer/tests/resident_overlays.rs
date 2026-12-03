@@ -85,10 +85,12 @@ fn card_open_scroll_close_source_and_language_localization() {
     )["source"]
         .clone();
     assert_eq!(json!(3), member["line"]);
+    assert_eq!(json!("rust"), member["lang"]);
     assert_eq!(
-        json!("  pub fn place(&mut self) -> u64 { self.id }"),
-        member["rows"][2]["display"]
+        json!("pub struct Order { pub id: u64 }\nimpl Order {\n\tpub fn place(&mut self) -> u64 { self.id }\n}\n"),
+        member["text"]
     );
+    assert!(member.get("rows").is_none());
 
     // Language switch changes frame no-data marker.
     let zh = r.ask(10, json!({"action": "language", "language": "zh"}), "frame");

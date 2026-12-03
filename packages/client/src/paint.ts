@@ -245,23 +245,26 @@ export function paintFrame(
   frame: SceneFrame,
   canvas: HTMLCanvasElement,
   resolvedTheme?: Theme,
+  viewportOverride?: { width: number; height: number },
 ): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const doc = canvas.ownerDocument
   const dpr = doc?.defaultView?.devicePixelRatio ?? 1
-  const pixelWidth = Math.max(1, Math.round(frame.viewport.width * dpr))
-  const pixelHeight = Math.max(1, Math.round(frame.viewport.height * dpr))
+  const width = viewportOverride && viewportOverride.width > 0 ? viewportOverride.width : frame.viewport.width
+  const height = viewportOverride && viewportOverride.height > 0 ? viewportOverride.height : frame.viewport.height
+  const pixelWidth = Math.max(1, Math.round(width * dpr))
+  const pixelHeight = Math.max(1, Math.round(height * dpr))
   if (canvas.width !== pixelWidth) canvas.width = pixelWidth
   if (canvas.height !== pixelHeight) canvas.height = pixelHeight
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
   const theme = resolvedTheme ?? resolveTheme(canvas)
-  const view = viewTransform(frame, frame.viewport.width, frame.viewport.height)
+  const view = viewTransform(frame, width, height)
   const lod = tierOf(frame)
   const measure = measureFor(ctx)
   const p: Painter = {
-    ctx, view, width: frame.viewport.width, height: frame.viewport.height, theme,
+    ctx, view, width, height, theme,
     measure, measureText: (size, value) => measure.measure(size, value),
     frame, lod, dim: dimAlpha(frame), ovalOwners: ovalOwnersOf(frame.world), deferred: lod === 'full' ? null : [],
   }

@@ -58,6 +58,7 @@
     "source.label": "Source window {title}",
     "source.close": "Close source window",
     "source.back": "Back to class card",
+    "source.expandLine": "Expand full line (+{count} chars)",
     "tool.valid": "Valid",
     "tool.invalid": "Invalid",
     "tool.running": "Running",

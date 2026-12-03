@@ -50,6 +50,13 @@ pub const ACTIONS: &[&str] = &[
 
 const USAGE: &str = "usage: uml-viewer resident [--project <dir>]";
 
+/// One outbound NDJSON line from the resident.
+#[derive(Debug)]
+pub enum OutLine {
+    Json(Json),
+    Raw(Vec<u8>),
+}
+
 /// The `resident` role.
 pub fn run(args: &[OsString]) -> ExitCode {
     let project = match parse(args) {
@@ -96,19 +103,23 @@ pub fn run(args: &[OsString]) -> ExitCode {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut resident = Resident::new(project);
-    let mut emit = |lines: Vec<Json>| -> bool {
-        lines
-            .iter()
-            .all(|line| writeln!(out, "{line}").and_then(|_| out.flush()).is_ok())
+    let mut emit = |lines: Vec<OutLine>| -> bool {
+        lines.iter().all(|line| {
+            let written = match line {
+                OutLine::Json(json) => writeln!(out, "{json}"),
+                OutLine::Raw(bytes) => out.write_all(bytes).and_then(|()| out.write_all(b"\n")),
+            };
+            written.and_then(|()| out.flush()).is_ok()
+        })
     };
-    if !emit(vec![ready()]) {
+    if !emit(vec![OutLine::Json(ready())]) {
         return ExitCode::FAILURE;
     }
     loop {
         let lines = match rx.recv_timeout(POLL_INTERVAL) {
             Ok(Ok(line)) => resident.line(&line),
             Ok(Err(reason)) => {
-                let _ = emit(vec![error(&Json::Null, reason)]);
+                let _ = emit(vec![OutLine::Json(error(&Json::Null, reason))]);
                 return ExitCode::FAILURE;
             }
             Err(RecvTimeoutError::Timeout) => resident.tick(Instant::now()),
@@ -245,35 +256,43 @@ impl Resident {
     }
 
     /// A poll without input: a hot reload answers with an unprompted frame.
-    pub fn tick(&mut self, at: Instant) -> Vec<Json> {
+    pub fn tick(&mut self, at: Instant) -> Vec<OutLine> {
         let reloaded = self.session.as_mut().is_some_and(|s| s.tick(at));
         if reloaded {
-            vec![self.frame(&Json::Null)]
+            vec![OutLine::Json(self.frame(&Json::Null))]
         } else {
             Vec::new()
         }
     }
 
     /// Handle one input line.
-    pub fn line(&mut self, line: &str) -> Vec<Json> {
+    pub fn line(&mut self, line: &str) -> Vec<OutLine> {
         if line.trim().is_empty() {
             return Vec::new();
         }
         let action: Json = match serde_json::from_str(line) {
             Ok(action @ Json::Object(_)) => action,
-            Ok(_) => return vec![error(&Json::Null, "an action is a JSON object")],
-            Err(e) => return vec![error(&Json::Null, format!("not JSON: {e}"))],
+            Ok(_) => {
+                return vec![OutLine::Json(error(
+                    &Json::Null,
+                    "an action is a JSON object",
+                ))];
+            }
+            Err(e) => return vec![OutLine::Json(error(&Json::Null, format!("not JSON: {e}")))],
         };
         let seq = action.get("seq").cloned().unwrap_or(Json::Null);
         if action.get("version").and_then(Json::as_i64) != Some(VERSION) {
-            return vec![error(&seq, format!("version must be {VERSION}"))];
+            return vec![OutLine::Json(error(
+                &seq,
+                format!("version must be {VERSION}"),
+            ))];
         }
         let Some(name) = action.get("action").and_then(Json::as_str) else {
-            return vec![error(&seq, "missing action")];
+            return vec![OutLine::Json(error(&seq, "missing action"))];
         };
         match self.handle(name, &action, &seq) {
             Ok(lines) => lines,
-            Err(message) => vec![error(&seq, message)],
+            Err(message) => vec![OutLine::Json(error(&seq, message))],
         }
     }
 
@@ -283,7 +302,7 @@ impl Resident {
             .ok_or_else(|| "no session: send open first".to_owned())
     }
 
-    fn handle(&mut self, name: &str, action: &Json, seq: &Json) -> Result<Vec<Json>, String> {
+    fn handle(&mut self, name: &str, action: &Json, seq: &Json) -> Result<Vec<OutLine>, String> {
         let dims = self.dims();
         match name {
             "open" => {
@@ -319,7 +338,7 @@ impl Resident {
                 );
                 self.session()?
                     .canvas(Canvas::Camera { cx, cy, zoom }, dims);
-                return Ok(vec![event("ack", seq, json!({}))]);
+                return Ok(vec![OutLine::Json(event("ack", seq, json!({})))]);
             }
             "display" => {
                 let path = text(action, "path")?;
@@ -404,11 +423,11 @@ impl Resident {
                                "label": m.label})
                     })
                     .collect();
-                return Ok(vec![event(
+                return Ok(vec![OutLine::Json(event(
                     "search",
                     seq,
                     json!({"query": query, "results": results}),
-                )]);
+                ))]);
             }
             "locate" => {
                 let id = edn_field(action, "id")?;
@@ -435,8 +454,8 @@ impl Resident {
                     .as_ref()
                     .map_or(Json::Null, state::context_json);
                 return Ok(vec![
-                    event("context", seq, json!({"context": context})),
-                    self.frame(seq),
+                    OutLine::Json(event("context", seq, json!({"context": context}))),
+                    OutLine::Json(self.frame(seq)),
                 ]);
             }
             "declutter" => {
@@ -467,7 +486,7 @@ impl Resident {
                 let pending = self.pending.as_ref().map(|pending| pending.state.clone());
                 let session = self.session()?;
                 let saved = pending.unwrap_or_else(|| session.saved_state());
-                return Ok(vec![event(
+                return Ok(vec![OutLine::Json(event(
                     "state",
                     seq,
                     json!({
@@ -476,18 +495,18 @@ impl Resident {
                         "status": session.status_code().map_or(Json::Null, |code| code.to_json()),
                         "proposals": proposals_json(session.state()),
                     }),
-                )]);
+                ))]);
             }
             "quit" => {
                 self.quit = true;
-                return Ok(vec![event("ack", seq, json!({}))]);
+                return Ok(vec![OutLine::Json(event("ack", seq, json!({})))]);
             }
             "card" => {
                 let width = optional_number(action, "width")?;
                 let view_height = optional_number(action, "viewHeight")?;
                 let language = self.language;
                 let card = overlays::card_json(self.session()?, width, view_height, language);
-                return Ok(vec![event("card", seq, json!({"card": card}))]);
+                return Ok(vec![OutLine::Json(event("card", seq, json!({"card": card})))]);
             }
             "open-card" => {
                 let session = self.session()?;
@@ -531,27 +550,33 @@ impl Resident {
                     Some(other) => return Err(format!("member must be a string, not {other}")),
                 };
                 let language = self.language;
-                let source = overlays::source_json(self.session()?, &id, member, language)?;
-                return Ok(vec![event("source", seq, json!({"source": source}))]);
+                let payload = overlays::source_payload(self.session()?, &id, member, language)?;
+                let raw = overlays::serialize_source_event(
+                    VERSION,
+                    seq,
+                    &payload,
+                    overlays::SOURCE_MAX_EVENT_BYTES,
+                )?;
+                return Ok(vec![OutLine::Raw(raw)]);
             }
             "quality-target" => {
                 let id = edn_field(action, "id")?;
                 let target = targets::quality_target_json(self.session()?, &id)?;
-                return Ok(vec![event(
+                return Ok(vec![OutLine::Json(event(
                     "quality-target",
                     seq,
                     json!({"target": target}),
-                )]);
+                ))]);
             }
             "language" => {
                 self.language = Lang::from_tag(text(action, "language")?);
                 if self.session.is_none() {
-                    return Ok(vec![event("ack", seq, json!({}))]);
+                    return Ok(vec![OutLine::Json(event("ack", seq, json!({})))]);
                 }
             }
             other => return Err(format!("unknown action {other}")),
         }
-        Ok(vec![self.frame(seq)])
+        Ok(vec![OutLine::Json(self.frame(seq))])
     }
 
     fn viewport(&self, action: &Json) -> Result<(f64, f64), String> {
@@ -676,8 +701,12 @@ mod fingerprint_tests {
         action["version"] = json!(1);
         let lines = resident.line(&action.to_string());
         assert_eq!(1, lines.len(), "{lines:?}");
-        assert_ne!(json!("error"), lines[0]["event"], "{lines:?}");
-        lines[0].clone()
+        let value = match &lines[0] {
+            OutLine::Json(v) => v.clone(),
+            OutLine::Raw(b) => serde_json::from_slice(b).unwrap(),
+        };
+        assert_ne!(json!("error"), value["event"], "{value:?}");
+        value
     }
 
     #[test]

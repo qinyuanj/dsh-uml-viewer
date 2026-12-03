@@ -360,7 +360,9 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
     }
     if (state.kind === 'live' && frame && overlays && frameVersion !== overlayFrameVersion) {
       overlayFrameVersion = frameVersion
-      void overlays.refresh()
+      if (!controller.lastFrameViewportOnly && overlays.current.drawer !== 'source') {
+        void overlays.refresh()
+      }
       options.views?.shown(options.sessionId)
     }
     summary.dataset.kind = frame ? 'frame' : state.kind
@@ -504,7 +506,8 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
   })
   const onResize = (): void => {
     placeOverlays()
-    void controller.measureViewport().then(size => controller.setViewport(size.width, size.height))
+    const size = controller.measureViewportSync()
+    controller.setViewport(size.width, size.height)
   }
   const resize = host.ownerDocument.defaultView?.ResizeObserver
   const observer = resize ? new resize(() => onResize()) : null
