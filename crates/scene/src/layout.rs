@@ -216,8 +216,6 @@ fn ports(c: &mut Value) {
 
 const SUB_ROWS: usize = 3;
 
-const GRID: usize = 4;
-
 const LEVEL_GAP: f64 = 220.0;
 const RANK_GAP: f64 = 140.0;
 
@@ -238,6 +236,7 @@ fn place(
     direction: &str,
     sinks: &[(String, f64, f64)],
     wide: Option<f64>,
+    connected: &std::collections::HashSet<String>,
 ) -> (Vec<Value>, Vec<Lane>, Vec<Sunk>) {
     use std::collections::HashMap;
     let mut cs: Vec<Value> = Vec::with_capacity(classes.len());
@@ -355,13 +354,8 @@ fn place(
     let mut groups: HashMap<String, Vec<String>> = HashMap::new();
     let mut keys: Vec<f64> = Vec::new();
     let mut pos: HashMap<String, f64> = HashMap::new();
-    let mut alone: Vec<String> = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         pos.insert(id.clone(), (i as f64) * 80.0);
-        if levels && nbr[id].is_empty() {
-            alone.push(id.clone());
-            continue;
-        }
         let r = class_rank(id);
         let key = rank_key(r);
         if !groups.contains_key(&key) {
@@ -377,6 +371,7 @@ fn place(
             a.partial_cmp(b).unwrap()
         }
     });
+    let level_keys: std::collections::HashSet<String> = keys.iter().map(|r| rank_key(*r)).collect();
     let sink_rank = keys.last().copied().unwrap_or(0.0) - 1.0;
     if !sink.is_empty() {
         keys.push(sink_rank);
@@ -388,21 +383,6 @@ fn place(
             .entry(rank_key(sink_rank))
             .or_default()
             .append(&mut ids);
-    }
-    let level_keys: std::collections::HashSet<String> = keys.iter().map(|r| rank_key(*r)).collect();
-    let grid_top = if sink.is_empty() {
-        sink_rank
-    } else {
-        sink_rank - 1.0
-    };
-    let mut grid: HashMap<String, f64> = HashMap::new();
-    for (row, chunk) in alone.chunks(GRID).enumerate() {
-        let r = grid_top - row as f64;
-        keys.push(r);
-        groups.insert(rank_key(r), chunk.to_vec());
-        for id in chunk {
-            grid.insert(id.clone(), r);
-        }
     }
     let size = |id: &str| match sink.get(id) {
         Some(&wh) => wh,
@@ -420,8 +400,6 @@ fn place(
         .map(|id| {
             let r = if sink.contains_key(id) {
                 sink_rank
-            } else if let Some(&r) = grid.get(id) {
-                r
             } else {
                 class_rank(id)
             };
@@ -441,13 +419,14 @@ fn place(
         .collect();
     // Leveled views stack vertically top-to-bottom at natural width; wide folding only applies to unleveled horizontal layouts.
     let fold_wide = if levels || !horizontal { None } else { wide };
+    let trailing = levels.then_some(connected);
     let mut shelf_of: HashMap<String, usize> = HashMap::new();
     if let Some(aspect) = fold_wide {
-        sweep(&keys, &groups, &mut pos, &nbr);
+        sweep(&keys, &groups, &mut pos, &nbr, trailing);
         let ranks: Vec<Column> = keys
             .iter()
             .map(|r| {
-                let ids = ordered(&groups[&rank_key(*r)], &pos, &nbr);
+                let ids = ordered(&groups[&rank_key(*r)], &pos, &nbr, trailing);
                 let sized = ids
                     .into_iter()
                     .map(|id| {
@@ -534,10 +513,10 @@ fn place(
             BOX_GAP
         }
     };
-    sweep(&keys, &groups, &mut pos, &nbr);
+    sweep(&keys, &groups, &mut pos, &nbr, trailing);
     let mut gs: Vec<(f64, Vec<String>, f64, f64, f64)> = Vec::new();
     for r in &keys {
-        let xs = ordered(&groups[&rank_key(*r)], &pos, &nbr);
+        let xs = ordered(&groups[&rank_key(*r)], &pos, &nbr, trailing);
         let (mut w, mut h, mut colh): (f64, f64, f64) = (0.0, 0.0, 0.0);
         for (i, id) in xs.iter().enumerate() {
             let lane = lane_of.contains_key(id);
@@ -568,6 +547,10 @@ fn place(
     let start: Option<HashMap<String, f64>> = levels.then(|| {
         let mut out: HashMap<String, f64> = HashMap::new();
         for run in &shelves {
+            let is_sink: Vec<bool> = gs[run.clone()]
+                .iter()
+                .map(|g| !sink.is_empty() && g.0 == sink_rank)
+                .collect();
             let rows: Vec<Vec<Slot>> = gs[run.clone()]
                 .iter()
                 .map(|g| {
@@ -581,7 +564,7 @@ fn place(
                         .collect()
                 })
                 .collect();
-            out.extend(nearby(&rows, &nbr, &gap));
+            out.extend(nearby(&rows, &is_sink, &nbr, &gap));
         }
         out
     });
@@ -675,12 +658,19 @@ fn place(
     (result, lanes, sunk)
 }
 
+/// Order items in a rank by neighbor barycenter, keeping isolated items last when requested.
 fn ordered(
     xs: &[String],
     pos: &std::collections::HashMap<String, f64>,
     nbr: &std::collections::HashMap<String, Vec<String>>,
+    trailing_isolated: Option<&std::collections::HashSet<String>>,
 ) -> Vec<String> {
-    let score = |id: &str| -> f64 {
+    let score = |id: &str| -> (bool, f64) {
+        let isolated = trailing_isolated
+            .is_some_and(|connected| nbr[id].is_empty() && !connected.contains(id));
+        if isolated {
+            return (true, 0.0);
+        }
         let mut sum = 0.0;
         let mut n = 0.0;
         for t in &nbr[id] {
@@ -689,23 +679,25 @@ fn ordered(
                 n += 1.0;
             }
         }
-        if n > 0.0 {
+        let x = if n > 0.0 {
             sum / n
         } else {
             pos.get(id).copied().unwrap_or(0.0)
-        }
+        };
+        (false, x)
     };
-    let mut list: Vec<(String, usize, f64)> = xs
+    let mut list: Vec<(String, usize, bool, f64)> = xs
         .iter()
         .enumerate()
-        .map(|(i, id)| (id.clone(), i + 1, score(id)))
+        .map(|(i, id)| {
+            let (isolated, x) = score(id);
+            (id.clone(), i + 1, isolated, x)
+        })
         .collect();
     list.sort_by(|a, b| {
-        if a.2 == b.2 {
-            a.1.cmp(&b.1)
-        } else {
-            a.2.partial_cmp(&b.2).unwrap()
-        }
+        a.2.cmp(&b.2)
+            .then_with(|| a.3.partial_cmp(&b.3).unwrap())
+            .then_with(|| a.1.cmp(&b.1))
     });
     list.into_iter().map(|x| x.0).collect()
 }
@@ -715,10 +707,14 @@ fn sweep(
     groups: &std::collections::HashMap<String, Vec<String>>,
     pos: &mut std::collections::HashMap<String, f64>,
     nbr: &std::collections::HashMap<String, Vec<String>>,
+    trailing_isolated: Option<&std::collections::HashSet<String>>,
 ) {
     for _ in 0..5 {
         for r in keys {
-            for (i, id) in ordered(&groups[&rank_key(*r)], pos, nbr).iter().enumerate() {
+            for (i, id) in ordered(&groups[&rank_key(*r)], pos, nbr, trailing_isolated)
+                .iter()
+                .enumerate()
+            {
                 pos.insert(id.clone(), (i as f64) * 80.0);
             }
         }
@@ -914,8 +910,10 @@ fn isotonic(targets: &[(f64, f64)], lo: f64, hi: f64) -> Vec<f64> {
         .collect()
 }
 
+/// Align boxes and routing lanes along the cross axis without letting foreign sinks widen project bands.
 fn nearby(
     rows: &[Vec<Slot>],
+    is_sink: &[bool],
     nbr: &std::collections::HashMap<String, Vec<String>>,
     gap: &impl Fn(bool, bool) -> f64,
 ) -> std::collections::HashMap<String, f64> {
@@ -939,7 +937,10 @@ fn nearby(
             .last()
             .map_or(0.0, |l| packed[k].last().unwrap() + l.1)
     };
-    let widest = (0..rows.len()).map(width).fold(0.0, f64::max);
+    let project_widest = (0..rows.len())
+        .filter(|&k| !is_sink[k])
+        .map(width)
+        .fold(0.0, f64::max);
     let mut left: HashMap<&str, f64> = HashMap::new();
     let mut centre: HashMap<&str, f64> = HashMap::new();
     for (row, offs) in rows.iter().zip(&packed) {
@@ -983,7 +984,13 @@ fn nearby(
                     (target - offs[i] - w / 2.0, weight)
                 })
                 .collect();
-            let shifts = isotonic(&targets, 0.0, widest - width(k));
+            let (lo, hi) = if is_sink[k] && width(k) > project_widest {
+                let centered = (project_widest - width(k)) / 2.0;
+                (centered, centered)
+            } else {
+                (0.0, (project_widest - width(k)).max(0.0))
+            };
+            let shifts = isotonic(&targets, lo, hi);
             for (&i, z) in boxes.iter().zip(shifts) {
                 left.insert(&row[i].0, offs[i] + z);
             }
@@ -1003,7 +1010,7 @@ fn nearby(
                 };
                 let hi = match row.get(i) {
                     Some(b) => left[b.0.as_str()] - gap(true, false),
-                    None => widest,
+                    None => project_widest,
                 };
                 let step = gap(true, true);
                 let targets: Vec<(f64, f64)> = (first..i)
@@ -1125,6 +1132,31 @@ fn oval(c0: &Value, uniform: bool) -> (Value, f64, f64) {
     (c, w, h)
 }
 
+/// Collect encoded IDs of all classes and foreign packages that participate in any diagram edge.
+fn diagram_connected_ids(diagram: &Value) -> std::collections::HashSet<String> {
+    use std::collections::HashSet;
+    let nodes: HashSet<String> = seq(get(diagram, "packages"))
+        .iter()
+        .flat_map(|p| seq(get(p, "classes")))
+        .chain(seq(get(diagram, "foreign")))
+        .filter_map(|c| get(c, "id").and_then(|id| edn::encode(id).ok()))
+        .collect();
+    let mut connected = HashSet::new();
+    for e in seq(get(diagram, "edges")) {
+        let (Some(f), Some(t)) = (
+            get(e, "from").and_then(|id| edn::encode(id).ok()),
+            get(e, "to").and_then(|id| edn::encode(id).ok()),
+        ) else {
+            continue;
+        };
+        if nodes.contains(&f) && nodes.contains(&t) {
+            connected.insert(f);
+            connected.insert(t);
+        }
+    }
+    connected
+}
+
 /// True when any package class in a diagram/view carries an architectural `:level`.
 pub(crate) fn has_levels(diagram: &Value) -> bool {
     seq(get(diagram, "packages"))
@@ -1169,15 +1201,8 @@ pub fn layout(diagram: &Value) -> Value {
         .iter()
         .map(|c| oval(c, uniform_ovals))
         .collect();
-    let sunk = match seq(get(&diagram, "packages")) {
-        [p] => {
-            (!horizontal || wide.is_some())
-                && seq(get(p, "classes"))
-                    .iter()
-                    .any(|c| get(c, "level").is_some())
-        }
-        _ => false,
-    };
+    let pkgs_slice = seq(get(&diagram, "packages"));
+    let sunk = leveled && pkgs_slice.len() == 1;
     let sinks: Vec<(String, f64, f64)> = if sunk {
         ovals
             .iter()
@@ -1186,6 +1211,7 @@ pub fn layout(diagram: &Value) -> Value {
     } else {
         Vec::new()
     };
+    let connected = diagram_connected_ids(&diagram);
     let placed: Vec<(Vec<Value>, Vec<Lane>, Vec<Sunk>)> = seq(get(&diagram, "packages"))
         .iter()
         .map(|p| {
@@ -1197,6 +1223,7 @@ pub fn layout(diagram: &Value) -> Value {
                     .unwrap_or_else(|| "tb".into()),
                 &sinks,
                 wide,
+                &connected,
             )
         })
         .collect();
@@ -1310,6 +1337,22 @@ pub fn layout(diagram: &Value) -> Value {
         .map(|p| Rect::from_value(get(p, "rect").unwrap()).unwrap())
         .collect();
     let bounds = union_all(&rs).unwrap_or(Rect::new(40.0, 40.0, 400.0, 300.0));
+    if leveled {
+        place_ovals_bottom_band(&mut ovals, &mut classes, &diagram, bounds);
+    } else {
+        stack_ovals_right(&mut ovals, &mut classes, bounds);
+    }
+    Value::Map(vec![
+        (Value::keyword("diagram"), diagram.clone()),
+        (Value::keyword("packages"), Value::Vector(pkgs)),
+        (Value::keyword("classes"), Value::Vector(classes)),
+        (Value::keyword("edges"), Value::Vector(vec![])),
+        (Value::keyword("lanes"), Value::Vector(lanes)),
+    ])
+}
+
+/// Stack foreign ovals vertically on the right of unleveled packages.
+fn stack_ovals_right(ovals: &mut [(Value, f64, f64)], classes: &mut Vec<Value>, bounds: Rect) {
     let mut oy = bounds.y;
     let mut stacked: Vec<Value> = Vec::new();
     for (c, w, h) in ovals.iter_mut() {
@@ -1342,13 +1385,95 @@ pub fn layout(diagram: &Value) -> Value {
         put(c, "rect", moved.to_value());
         classes.push(c.clone());
     }
-    Value::Map(vec![
-        (Value::keyword("diagram"), diagram.clone()),
-        (Value::keyword("packages"), Value::Vector(pkgs)),
-        (Value::keyword("classes"), Value::Vector(classes)),
-        (Value::keyword("edges"), Value::Vector(vec![])),
-        (Value::keyword("lanes"), Value::Vector(lanes)),
-    ])
+}
+
+/// Place remaining foreign ovals in a dedicated horizontal band below all leveled packages.
+fn place_ovals_bottom_band(
+    ovals: &mut [(Value, f64, f64)],
+    classes: &mut Vec<Value>,
+    diagram: &Value,
+    bounds: Rect,
+) {
+    use std::collections::{HashMap, HashSet};
+    let mut pending: Vec<(usize, String, Value, f64, f64)> = Vec::new();
+    for (i, (c, w, h)) in ovals.iter().enumerate() {
+        if get(c, "rect").is_some() {
+            classes.push(c.clone());
+        } else {
+            let id = get(c, "id")
+                .and_then(|v| edn::encode(v).ok())
+                .unwrap_or_default();
+            pending.push((i, id, c.clone(), *w, *h));
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let pending_ids: HashSet<String> = pending.iter().map(|(_, id, _, _, _)| id.clone()).collect();
+    let mut class_cx: HashMap<String, f64> = HashMap::new();
+    let mut max_rank = 0.0_f64;
+    for c in classes.iter() {
+        if let Some(rank) = get(c, "rank").and_then(num) {
+            max_rank = max_rank.max(rank);
+        }
+        if let (Some(id), Some(r)) = (
+            get(c, "id").and_then(|v| edn::encode(v).ok()),
+            get(c, "rect").and_then(Rect::from_value),
+        ) {
+            class_cx.insert(id, r.cx());
+        }
+    }
+    let mut nbr_sum: HashMap<String, (f64, f64)> = HashMap::new();
+    let (mut all_sum, mut all_n) = (0.0, 0.0);
+    for e in seq(get(diagram, "edges")) {
+        let (Some(f), Some(t)) = (
+            get(e, "from").and_then(|v| edn::encode(v).ok()),
+            get(e, "to").and_then(|v| edn::encode(v).ok()),
+        ) else {
+            continue;
+        };
+        for (oval_id, other) in [(&f, &t), (&t, &f)] {
+            if let Some(&cx) = class_cx.get(other)
+                && pending_ids.contains(oval_id)
+            {
+                let entry = nbr_sum.entry(oval_id.clone()).or_insert((0.0, 0.0));
+                entry.0 += cx;
+                entry.1 += 1.0;
+                all_sum += cx;
+                all_n += 1.0;
+            }
+        }
+    }
+    pending.sort_by(|a, b| {
+        let ka = nbr_sum.get(&a.1).map(|(s, n)| s / n);
+        let kb = nbr_sum.get(&b.1).map(|(s, n)| s / n);
+        match (ka, kb) {
+            (Some(xa), Some(xb)) => xa.partial_cmp(&xb).unwrap().then_with(|| a.0.cmp(&b.0)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.0.cmp(&b.0),
+        }
+    });
+    let total_w: f64 = pending.iter().map(|(_, _, _, w, _)| *w).sum::<f64>()
+        + BOX_GAP * (pending.len().saturating_sub(1) as f64);
+    let anchor_cx = if all_n > 0.0 {
+        all_sum / all_n
+    } else {
+        bounds.cx()
+    };
+    let mut x = if total_w <= bounds.w {
+        (anchor_cx - total_w / 2.0).clamp(bounds.x, bounds.right() - total_w)
+    } else {
+        bounds.cx() - total_w / 2.0
+    };
+    let band_y = bounds.bottom() + 80.0;
+    let foreign_rank = max_rank + 1.0;
+    for (_, _, mut c, w, h) in pending {
+        put(&mut c, "rect", Rect::new(x, band_y, w, h).to_value());
+        put(&mut c, "rank", numval(foreign_rank));
+        classes.push(c);
+        x += w + BOX_GAP;
+    }
 }
 
 fn union_all(rects: &[Rect]) -> Option<Rect> {
