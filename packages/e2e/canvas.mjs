@@ -54,7 +54,7 @@ export async function holdRenderer(panel, ms = 1500) {
   }, ms)
 }
 
-export async function producerFrame(panel, { root, home, focus = null, extra = '{}', select = null, hover = null, pointer = null, hoverMetadata = false }) {
+export async function producerFrame(panel, { root, home, irPath = null, focus = null, extra = '{}', select = null, hover = null, pointer = null, hoverMetadata = false }) {
   for (let attempt = 1; ; attempt++) {
     await settleCanvas(panel)
     const camera = await panelCamera(panel)
@@ -62,7 +62,7 @@ export async function producerFrame(panel, { root, home, focus = null, extra = '
     const output = path.join(home, `oracle-${Date.now()}-${attempt}.frame.json`)
     execFileSync(viewerBinary(), [
       'scene', '--frame',
-      '--ir', path.join(root, 'diagram.edn'),
+      '--ir', irPath ?? path.join(root, 'diagram.edn'),
       '--metrics-root', root,
       '--wide',
       ...(focus ? ['--focus', `[${focus}]`] : []),

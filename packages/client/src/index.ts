@@ -3,7 +3,7 @@ import { OverlayController } from './overlays.js'
 import { Overlays, OVERLAY_STYLE } from './overlay-view.js'
 import { UML_VIEWER_REMOTE, type PanelOwner, type SceneFrame } from '@dsh-uml-viewer/contracts'
 import { FONT_FAMILY, loadSarasa } from './font.js'
-import { PanelController, type PanelRemoteApi, type PanelStatus } from './panel.js'
+import { PanelController, type FitInsets, type PanelRemoteApi, type PanelStatus } from './panel.js'
 import { cssToWorld } from './fit.js'
 import { REQUEST_MENU_STYLE, mountQualityMenu } from './requests.js'
 import { panelText, type PanelText } from './locale.js'
@@ -30,7 +30,7 @@ const STYLE = `${TOPBAR_STYLE}${MORE_MENU_STYLE}${STATUSBAR_STYLE}${REQUEST_MENU
 .dsh-uml-viewer-canvas-area { position: relative; display: flex; flex: 1 1 auto; flex-shrink: 1; min-height: 0; min-width: 0; }
 .dsh-uml-viewer-dock-space { flex: 0 0 0; min-width: 0; }
 .dsh-uml-viewer-panel[data-layout=docked]:has(.dsh-uml-drawer) .dsh-uml-viewer-dock-space { flex-basis: var(--dsh-uml-dock-width); }
-.dsh-uml-viewer-panel canvas { display: block; width: 100%; height: 100%; outline: none; cursor: grab; }
+.dsh-uml-viewer-panel canvas { display: block; width: 100%; height: 100%; object-fit: contain; outline: none; cursor: grab; }
 .dsh-uml-viewer-panel canvas[data-dragging="true"] { cursor: grabbing; }
 .dsh-uml-viewer-panel > .dsh-uml-overlay-root {
   top: var(--dsh-uml-toolbar-height, 0px); bottom: var(--dsh-uml-statusbar-height, 0px);
@@ -130,6 +130,30 @@ function closeTab(ctx: ClientContext, sessionId: string, tabId: string): void {
   const close = holders.get(key)
   holders.delete(key)
   void close?.().catch(() => {})
+}
+
+function observeDpr(win: Window | null | undefined, onChange: () => void): () => void {
+  if (!win || typeof win.matchMedia !== 'function') return () => {}
+  let disposed = false
+  let current: MediaQueryList | null = null
+  const handle = (): void => {
+    if (disposed) return
+    listen()
+    onChange()
+  }
+  const listen = (): void => {
+    if (disposed) return
+    current?.removeEventListener?.('change', handle)
+    const dpr = win.devicePixelRatio || 1
+    current = win.matchMedia(`(resolution: ${dpr}dppx)`)
+    current?.addEventListener?.('change', handle)
+  }
+  listen()
+  return () => {
+    disposed = true
+    current?.removeEventListener?.('change', handle)
+    current = null
+  }
 }
 
 function summaryLine(): HTMLElement {
@@ -272,6 +296,7 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
   const text: PanelText = panelText(name => options.ctx.get(name))
   const canvas = document.createElement('canvas')
   canvas.style.touchAction = 'none'
+  canvas.style.objectFit = 'contain'
   canvas.className = 'dsh-uml-viewer-canvas'
   canvas.tabIndex = 0
   const summary = summaryLine()
@@ -396,12 +421,49 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
     }
     actionBar?.render(elementSelection(controller.selected, frame))
   }
+  const measureFitInsets = (): FitInsets => {
+    if (typeof canvas.getBoundingClientRect !== 'function') {
+      return { top: 0, right: 0, bottom: 0, left: 0 }
+    }
+    const canvasRect = canvas.getBoundingClientRect()
+    if (!(canvasRect.width > 0) || !(canvasRect.height > 0)) {
+      return { top: 0, right: 0, bottom: 0, left: 0 }
+    }
+    let top = 0
+    let right = 0
+    let bottom = 0
+    let left = 0
+    const reserve = (element: HTMLElement | null | undefined, side: 'top' | 'right' | 'bottom' | 'left'): void => {
+      if (!element || element.hidden || typeof element.getBoundingClientRect !== 'function') return
+      const rect = element.getBoundingClientRect()
+      if (!(rect.width > 0) || !(rect.height > 0)) return
+      if (rect.right <= canvasRect.left || rect.left >= canvasRect.right
+        || rect.bottom <= canvasRect.top || rect.top >= canvasRect.bottom) return
+      if (side === 'top') top = Math.max(top, Math.min(canvasRect.height, rect.bottom - canvasRect.top))
+      else if (side === 'bottom') bottom = Math.max(bottom, Math.min(canvasRect.height, canvasRect.bottom - rect.top))
+      else if (side === 'left') left = Math.max(left, Math.min(canvasRect.width, rect.right - canvasRect.left))
+      else right = Math.max(right, Math.min(canvasRect.width, canvasRect.right - rect.left))
+    }
+    reserve(actionBar?.element, 'bottom')
+    if (panelElement.dataset.layout !== 'docked') {
+      const drawer = panelElement.querySelector?.<HTMLElement>('.dsh-uml-drawer') ?? null
+      reserve(drawer, 'bottom')
+    }
+    if (legend && legend.element.dataset.mode === 'popover') {
+      reserve(legend.element, 'top')
+    }
+    if (dryClusters?.isOpen()) {
+      reserve(dryClusters.element, 'top')
+    }
+    return { top, right, bottom, left }
+  }
   const controller = new PanelController({
     canvas,
     api,
     language: () => text.language,
     owner: () => (lastOwner = { pageId: pageId(host.ownerDocument), holderId: crypto.randomUUID() }),
     onStatus: renderStatus,
+    fitInsets: measureFitInsets,
   })
   const switcherActions: SwitcherActions = {
     choose: proposalId => { void overlays?.choose(proposalId) },
@@ -513,6 +575,7 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
   const observer = resize ? new resize(() => onResize()) : null
   observer?.observe(host)
   observer?.observe(canvasArea)
+  const stopDpr = observeDpr(host.ownerDocument.defaultView, () => controller.onDprChange())
   const disposeInput = bindPanelInput({
     panelElement, host, canvas, controller, overlays,
     topBar: () => topBar, focusCanvas, namespaceTree,
@@ -530,6 +593,7 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
       }
     }
     observer?.disconnect()
+    stopDpr()
     stopLayout()
     controller.setDrawer(null)
     controller.setLegend(null)

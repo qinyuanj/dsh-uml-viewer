@@ -115,6 +115,7 @@ export class ResidentConnection {
   actions: readonly string[] = []
   latestFrame: SceneFrame | null = null
   latestState: SessionState | null = null
+  latestStateEvent: Extract<ResidentEvent, { event: 'state' }> | null = null
   latestContext: DiscussionContext | null = null
   activeLanguage: string | null = null
   refs = 0
@@ -245,7 +246,10 @@ export class ResidentConnection {
     this.lineBytes.set(event, bytes)
     if (event.event === 'ready') this.actions = event.actions
     else if (event.event === 'frame') this.latestFrame = event.frame
-    else if (event.event === 'state') this.latestState = event.state
+    else if (event.event === 'state') {
+      this.latestState = event.state
+      this.latestStateEvent = event
+    }
     else if (event.event === 'context') this.latestContext = event.context
     const seq = typeof event.seq === 'number' ? event.seq : null
     let quiet = false
@@ -330,11 +334,12 @@ export class ResidentPool {
   }
 }
 
-export async function saveView(states: SessionStates, connection: ResidentConnection): Promise<void> {
+export async function saveView(states: SessionStates, connection: ResidentConnection, broadcast = false): Promise<void> {
   try {
-    if (connection.latestFrame?.waiting && await states.read(connection.id)) return
-    const saved = await connection.request({ action: 'save' }, ACTION_TIMEOUT_MS, { quiet: true })
-    if (saved.event === 'state') await states.write(connection.id, saved.state)
+    const skipWrite = Boolean(connection.latestFrame?.waiting && await states.read(connection.id))
+    if (skipWrite && !broadcast) return
+    const saved = await connection.request({ action: 'save' }, ACTION_TIMEOUT_MS, broadcast ? { quietError: true } : { quiet: true })
+    if (saved.event === 'state' && !skipWrite) await states.write(connection.id, saved.state)
   } catch {
   }
 }
@@ -490,6 +495,10 @@ export class ResidentSessions {
       if (opened.event !== 'frame') throw new Error(`uml-viewer resident answered open with ${opened.event}`)
       connection.latestFrame = opened.frame
       connection.activeLanguage = language
+      try {
+        await connection.request({ action: 'save' }, ACTION_TIMEOUT_MS, { quiet: true })
+      } catch {
+      }
       return connection
     } catch (error) {
       await this.stop(connection)
@@ -631,7 +640,7 @@ export class ResidentSessions {
       return { event, note }
     } finally {
       if (DEBOUNCED_SAVE_ACTIONS.has(action.action)) this.scheduleSave(connection)
-      else if (SAVED_ACTIONS.has(action.action)) await this.save(connection)
+      else if (SAVED_ACTIONS.has(action.action)) await this.save(connection, true)
       await this.release(connection, 'borrowed')
     }
   }
@@ -682,9 +691,9 @@ export class ResidentSessions {
     this.pool.saves.set(connection.id, timer)
   }
 
-  private save(connection: ResidentConnection): Promise<void> {
+  private save(connection: ResidentConnection, broadcast = false): Promise<void> {
     this.clearSave(connection.id)
-    return saveView(this.states, connection)
+    return saveView(this.states, connection, broadcast)
   }
 
   async shownView(agent: Agent, signal: AbortSignal): Promise<{ frame: SceneFrame | null; context: DiscussionContext }> {

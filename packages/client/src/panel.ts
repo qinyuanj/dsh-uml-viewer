@@ -1,9 +1,9 @@
 import { DECLUTTER_MODES, type BreadcrumbLevel, type DeclutterMode, type DiscussionContext, type PanelAck,
   type PanelAction, type PanelEvent, type PanelOwner, type ProposalEntry, type RequestStatusEntry,
   type SceneFrame, type SearchResult, type SessionStatus } from '@dsh-uml-viewer/contracts'
-import { hitTest, paintFrame } from './paint.js'
+import { hitTest, invalidateBitmapCache, paintAffinePreview, paintFrame } from './paint.js'
 import { hoverAt, sameHover, showsPopup, withHover, type HoverHit } from './hover.js'
-import { cssToWorld, screenToWorld, viewTransform } from './fit.js'
+import { cssToWorld } from './fit.js'
 import { resolveTheme } from './theme.js'
 
 export interface PanelStream extends AsyncIterable<PanelEvent> {
@@ -40,6 +40,13 @@ export interface PanelStatus {
   requests: readonly RequestStatusEntry[]
 }
 
+export interface FitInsets {
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+  readonly left: number
+}
+
 export interface PanelDeps {
   canvas: HTMLCanvasElement
   api: PanelRemoteApi
@@ -47,6 +54,7 @@ export interface PanelDeps {
   onStatus?: (status: PanelStatus) => void
   owner?: () => PanelOwner
   language?: () => string
+  fitInsets?: () => FitInsets
 }
 
 export interface KeyModifiers { control?: boolean; shift?: boolean }
@@ -67,9 +75,11 @@ const ZOOM_STEP = 1.1
 const SCROLL_UNIT = 48
 const SCENE_BOUNDS_INSET = 16
 const SCENE_OUTER_MARGIN = 40
+const FIT_PADDING = 16
+const IDLE_REPAINT_MS = 140
 const ZOOM_MIN = 0.1
 const ZOOM_MAX = 10
-const VIEWPORT_SETTLE_MS = 64
+const ZERO_INSETS: FitInsets = { top: 0, right: 0, bottom: 0, left: 0 }
 
 const EMPTY_SEARCH: SearchState = { active: false, query: '', results: [], selection: -1 }
 const SINGLE_PACKAGE_DECLUTTER_MODES: readonly DeclutterMode[] = ['full', 'triangles', 'elements']
@@ -86,24 +96,17 @@ export class PanelController {
   private owner: PanelOwner | null = null
   private readonly makeOwner: (() => PanelOwner) | undefined
   private readonly language: () => string
+  private readonly measureFitInsets: (() => FitInsets) | undefined
   private sentLanguage: string | null = null
   private frame: SceneFrame | null = null
   private frameSeq = 0
   public get frameVersion(): number { return this.frameSeq }
-  private lastFrameWasViewportOnly = false
-  public get lastFrameViewportOnly(): boolean { return this.lastFrameWasViewportOnly }
   private cachedBounds: { world: SceneFrame['world']; edges: SceneFrame['edges']; value: { x0: number; y0: number; x1: number; y1: number } | null } | null = null
   private canvasBounds: { width: number; height: number } | null = null
+  private lastMeasuredRect: { width: number; height: number } | null = null
   private pendingRaf: number | null = null
-  private pendingCamera: SceneFrame['camera'] | null = null
-  private cameraRaf: number | null = null
-  private cameraInFlight = 0
-  private optimisticCamera: SceneFrame['camera'] | null = null
-  private viewportTimer: ReturnType<typeof setTimeout> | null = null
-  private viewportInFlight = false
-  private pendingViewport: { width: number; height: number } | null = null
-  private lastSentViewport: { width: number; height: number } | null = null
-  private awaitingViewportFrame = false
+  private previewActive = false
+  private idleRepaintTimer: ReturnType<typeof setTimeout> | null = null
   private pendingDeclutterFit = false
   private status: PanelStatus = { kind: 'connecting', reason: null, actions: [], frame: null, context: null,
     search: EMPTY_SEARCH, breadcrumbs: [], statusCode: null, view: 'source', proposals: [], requests: [] }
@@ -119,6 +122,18 @@ export class PanelController {
   private hoverHit: HoverHit | null = null
   private drawer: DrawerHook | null = null
   private legend: LegendHook | null = null
+  private viewportTimer: ReturnType<typeof setTimeout> | null = null
+  private viewportInFlight = false
+  private pendingViewportIpc: { width: number; height: number } | null = null
+  private lastSentViewport: { width: number; height: number } | null = null
+  private cameraInFlight = false
+  private queuedCamera: { camera: SceneFrame['camera']; gen: number } | null = null
+  private cameraGen = 0
+  private ackedCameraGen = 0
+  private viewportSentAtCameraGen = 0
+  private stateChangedSinceFrame = false
+  private viewportOnlyFrame = false
+  public get lastFrameViewportOnly(): boolean { return this.viewportOnlyFrame }
 
   public constructor(deps: PanelDeps) {
     this.canvas = deps.canvas
@@ -127,6 +142,7 @@ export class PanelController {
     this.onStatus = deps.onStatus
     this.makeOwner = deps.owner
     this.language = deps.language ?? (() => 'en')
+    this.measureFitInsets = deps.fitInsets
   }
 
   public get current(): PanelStatus {
@@ -219,14 +235,7 @@ export class PanelController {
     this.sessionId = null
     this.owner = null
     this.frameSeq = 0
-    this.lastFrameWasViewportOnly = false
     this.drag = null
-    this.cameraInFlight = 0
-    this.optimisticCamera = null
-    this.viewportInFlight = false
-    this.pendingViewport = null
-    this.lastSentViewport = null
-    this.awaitingViewportFrame = false
     this.pendingDeclutterFit = false
     this.cancelScheduled()
     const stream = this.stream
@@ -236,6 +245,8 @@ export class PanelController {
     this.observer?.disconnect()
     this.observer = null
     this.cachedTheme = null
+    this.lastMeasuredRect = null
+    invalidateBitmapCache(this.canvas)
   }
 
   private viewCallbacks(): {
@@ -252,82 +263,99 @@ export class PanelController {
     }
   }
 
+  private clearPreview(): void {
+    if (this.idleRepaintTimer !== null) {
+      clearTimeout(this.idleRepaintTimer)
+      this.idleRepaintTimer = null
+    }
+    this.previewActive = false
+  }
+
   private cancelScheduled(): void {
     const { caf } = this.viewCallbacks()
     if (this.pendingRaf !== null) {
       caf?.(this.pendingRaf)
       this.pendingRaf = null
     }
-    if (this.cameraRaf !== null) {
-      caf?.(this.cameraRaf)
-      this.cameraRaf = null
-    }
+    this.clearPreview()
     if (this.viewportTimer !== null) {
       clearTimeout(this.viewportTimer)
       this.viewportTimer = null
     }
-    this.pendingCamera = null
-  }
-
-  private dispatchCamera(camera: SceneFrame['camera']): void {
-    this.cameraInFlight += 1
-    const binding = this.abort
-    void this.send({ action: 'camera', ...camera }).finally(() => {
-      if (binding !== this.abort || binding?.signal.aborted) return
-      this.cameraInFlight = Math.max(0, this.cameraInFlight - 1)
-      if (this.cameraInFlight === 0 && this.pendingCamera === null && !this.drag?.moved) {
-        this.optimisticCamera = null
-      }
-    })
+    this.pendingViewportIpc = null
+    this.viewportInFlight = false
+    this.lastSentViewport = null
+    this.cameraInFlight = false
+    this.queuedCamera = null
+    this.cameraGen = 0
+    this.ackedCameraGen = 0
+    this.viewportSentAtCameraGen = 0
+    this.stateChangedSinceFrame = false
+    this.viewportOnlyFrame = false
   }
 
   private flushCamera(): void {
-    if (this.cameraRaf !== null) {
-      this.viewCallbacks().caf?.(this.cameraRaf)
-      this.cameraRaf = null
-    }
-    const camera = this.pendingCamera
-    this.pendingCamera = null
-    if (camera) this.dispatchCamera(camera)
+    if (this.cameraInFlight || !this.queuedCamera) return
+    const next = this.queuedCamera
+    this.queuedCamera = null
+    this.sendCamera(next.camera, next.gen)
   }
 
-  private sendCamera(camera: SceneFrame['camera'], immediate = false): void {
-    const { raf } = this.viewCallbacks()
-    if (immediate || !raf) {
-      if (this.cameraRaf !== null) {
-        this.viewCallbacks().caf?.(this.cameraRaf)
-        this.cameraRaf = null
-      }
-      this.pendingCamera = null
-      this.dispatchCamera(camera)
+  private sendCamera(camera: SceneFrame['camera'], gen: number): void {
+    if (this.cameraInFlight) {
+      this.queuedCamera = { camera, gen }
       return
     }
-    if (this.cameraRaf === null) {
-      this.dispatchCamera(camera)
-      this.pendingCamera = null
-      this.cameraRaf = raf(() => {
-        this.cameraRaf = null
-        const queued = this.pendingCamera
-        this.pendingCamera = null
-        if (queued) this.dispatchCamera(queued)
-      })
-      return
-    }
-    this.pendingCamera = camera
+    const binding = this.abort
+    this.cameraInFlight = true
+    this.queuedCamera = null
+    void this.send({ action: 'camera', ...camera }).finally(() => {
+      if (binding !== this.abort || binding?.signal.aborted) return
+      this.cameraInFlight = false
+      if (gen > this.ackedCameraGen) this.ackedCameraGen = gen
+      const next = this.queuedCamera
+      this.queuedCamera = null
+      if (next) this.sendCamera(next.camera, next.gen)
+    })
   }
 
   private bounds(): { width: number; height: number } {
     if (this.canvasBounds && this.canvasBounds.width > 0 && this.canvasBounds.height > 0) return this.canvasBounds
     const rect = this.canvas.getBoundingClientRect()
     if (rect.width > 0 && rect.height > 0) {
+      this.lastMeasuredRect = { width: rect.width, height: rect.height }
       this.canvasBounds = { width: rect.width, height: rect.height }
       return this.canvasBounds
     }
     return rect
   }
 
+  private resolveLiveViewport(frame: SceneFrame): { width: number; height: number } {
+    const rect = typeof this.canvas.getBoundingClientRect === 'function' ? this.canvas.getBoundingClientRect() : null
+    if (rect && rect.width > 0 && rect.height > 0) {
+      const changed = !this.lastMeasuredRect
+        || this.lastMeasuredRect.width !== rect.width
+        || this.lastMeasuredRect.height !== rect.height
+      if (changed) {
+        this.lastMeasuredRect = { width: rect.width, height: rect.height }
+        this.canvasBounds = { width: rect.width, height: rect.height }
+        this.viewport = { width: rect.width, height: rect.height }
+        return this.viewport
+      }
+    }
+    return this.viewport ?? frame.viewport
+  }
+
   public repaint(): void {
+    invalidateBitmapCache(this.canvas)
+    this.clearPreview()
     if (this.frame) this.drawNow(this.frame)
+  }
+
+  public onDprChange(): void {
+    invalidateBitmapCache(this.canvas)
+    this.clearPreview()
+    if (this.frame) this.scheduleDraw()
   }
 
   private scheduleDraw(): void {
@@ -348,25 +376,31 @@ export class PanelController {
       this.viewCallbacks().caf?.(this.pendingRaf)
       this.pendingRaf = null
     }
+    const effectiveViewport = this.resolveLiveViewport(frame)
+    const effectiveFrame = frame.viewport.width !== effectiveViewport.width || frame.viewport.height !== effectiveViewport.height
+      ? { ...frame, viewport: effectiveViewport }
+      : frame
+    const sceneKey = { world: effectiveFrame.world, edges: effectiveFrame.edges }
+    if (!this.customPaint) {
+      this.cachedTheme ??= resolveTheme(this.canvas)
+      if (this.previewActive && paintAffinePreview(effectiveFrame, this.canvas, this.cachedTheme, effectiveViewport, sceneKey)) {
+        return
+      }
+    }
     const bounds = this.bounds()
     const pointer = this.pointer && bounds.width > 0 && bounds.height > 0
-      ? [this.pointer.x * frame.viewport.width / bounds.width, this.pointer.y * frame.viewport.height / bounds.height] as const
+      ? [this.pointer.x * effectiveFrame.viewport.width / bounds.width, this.pointer.y * effectiveFrame.viewport.height / bounds.height] as const
       : null
-    const next = withHover(frame, this.hoverHit, pointer)
+    const next = withHover(effectiveFrame, this.hoverHit, pointer)
     if (this.customPaint) {
       this.customPaint(next, this.canvas)
     } else {
-      this.cachedTheme ??= resolveTheme(this.canvas)
-      paintFrame(next, this.canvas, this.cachedTheme, this.viewport ?? undefined)
+      paintFrame(next, this.canvas, this.cachedTheme!, effectiveViewport, sceneKey)
     }
   }
 
   public async send(action: PanelAction): Promise<PanelAck | null> {
     if (this.sessionId === null) return null
-    if (action.action !== 'viewport' && action.action !== 'save' && action.action !== 'camera'
-      && action.action !== 'card' && action.action !== 'open-source' && action.action !== 'dismiss-request') {
-      this.awaitingViewportFrame = false
-    }
     const binding = this.abort
     const result = await this.api.action(this.sessionId, action)
     if (binding !== this.abort || binding?.signal.aborted) return null
@@ -375,72 +409,84 @@ export class PanelController {
 
   private updateCamera(camera: SceneFrame['camera'], immediate = false): void {
     if (!this.frame) return
-    this.optimisticCamera = { ...camera }
+    this.cameraGen += 1
+    const gen = this.cameraGen
     const frame = { ...this.frame, camera }
     this.frame = frame
     this.publish({ ...this.status, frame })
+    if (immediate) {
+      this.clearPreview()
+    } else {
+      this.previewActive = true
+      if (this.idleRepaintTimer !== null) clearTimeout(this.idleRepaintTimer)
+      this.idleRepaintTimer = setTimeout(() => {
+        this.idleRepaintTimer = null
+        this.previewActive = false
+        if (this.frame) this.drawNow(this.frame)
+      }, IDLE_REPAINT_MS)
+    }
     this.scheduleDraw()
-    this.sendCamera(camera, immediate)
+    this.sendCamera(camera, gen)
   }
 
-  private scheduleViewportSend(viewport: { width: number; height: number }): void {
-    if (this.lastSentViewport === null && !this.viewportInFlight) {
-      this.flushViewportNow(viewport)
+  private scheduleViewportIpc(size: { width: number; height: number }, immediate = false): void {
+    const rounded = { width: Math.max(1, Math.round(size.width)), height: Math.max(1, Math.round(size.height)) }
+    if (this.lastSentViewport && this.lastSentViewport.width === rounded.width && this.lastSentViewport.height === rounded.height && !this.pendingViewportIpc) {
       return
     }
-    this.pendingViewport = viewport
-    if (this.viewportTimer !== null) clearTimeout(this.viewportTimer)
-    this.viewportTimer = setTimeout(() => {
-      this.viewportTimer = null
-      this.drainPendingViewport()
-    }, VIEWPORT_SETTLE_MS)
-  }
-
-  private flushViewportNow(viewport: { width: number; height: number }): void {
+    this.pendingViewportIpc = rounded
     if (this.viewportTimer !== null) {
       clearTimeout(this.viewportTimer)
       this.viewportTimer = null
     }
-    this.pendingViewport = viewport
-    this.drainPendingViewport()
+    if (immediate) {
+      this.flushViewportIpc()
+      return
+    }
+    this.viewportTimer = setTimeout(() => {
+      this.viewportTimer = null
+      this.flushViewportIpc()
+    }, 64)
   }
 
-  private drainPendingViewport(): void {
-    if (this.viewportInFlight || this.pendingViewport === null || this.status.kind !== 'live') return
-    const next = this.pendingViewport
-    this.pendingViewport = null
+  private flushViewportIpc(): void {
+    if (this.viewportInFlight || !this.pendingViewportIpc || this.status.kind !== 'live') return
+    const next = this.pendingViewportIpc
+    this.pendingViewportIpc = null
     if (this.lastSentViewport && this.lastSentViewport.width === next.width && this.lastSentViewport.height === next.height) {
       return
     }
+    const binding = this.abort
     this.viewportInFlight = true
     this.lastSentViewport = next
-    if (this.frame !== null) this.awaitingViewportFrame = true
-    const binding = this.abort
+    this.viewportSentAtCameraGen = this.cameraGen
     void this.send({ action: 'viewport', viewport: next }).finally(() => {
       if (binding !== this.abort || binding?.signal.aborted) return
       this.viewportInFlight = false
-      if (this.pendingViewport !== null && this.viewportTimer === null) {
-        this.drainPendingViewport()
+      if (this.pendingViewportIpc && this.viewportTimer === null) {
+        this.flushViewportIpc()
       }
     })
   }
 
   public setViewport(width: number, height: number): void {
     if (width <= 0 || height <= 0) return
-    const nextW = Math.max(1, Math.round(width))
-    const nextH = Math.max(1, Math.round(height))
-    const unchanged = this.viewport !== null && this.viewport.width === nextW && this.viewport.height === nextH
-    this.viewport = { width: nextW, height: nextH }
-    this.canvasBounds = { width: nextW, height: nextH }
-    if (unchanged) return
+    const nextViewport = { width, height }
+    this.viewport = nextViewport
+    this.canvasBounds = nextViewport
+    const dpr = this.canvas.ownerDocument?.defaultView?.devicePixelRatio ?? 1
+    const pixelWidth = Math.max(1, Math.round(width * dpr))
+    const pixelHeight = Math.max(1, Math.round(height * dpr))
+    if (this.canvas.width !== pixelWidth) this.canvas.width = pixelWidth
+    if (this.canvas.height !== pixelHeight) this.canvas.height = pixelHeight
+    this.clearPreview()
     if (this.frame) {
-      const nextFrame: SceneFrame = { ...this.frame, viewport: { width: nextW, height: nextH } }
-      this.frame = nextFrame
-      this.patchStatus({ frame: nextFrame })
-      this.drawNow(nextFrame)
+      this.frame = { ...this.frame, viewport: nextViewport }
+      this.status = { ...this.status, frame: this.frame }
+      this.drawNow(this.frame)
     }
     if (this.status.kind === 'live') {
-      this.scheduleViewportSend({ width: nextW, height: nextH })
+      this.scheduleViewportIpc(nextViewport, !this.frame || this.lastSentViewport === null)
     }
   }
 
@@ -448,17 +494,24 @@ export class PanelController {
 
   public measureViewportSync(): { width: number; height: number } {
     const rect = this.canvas.getBoundingClientRect()
-    this.canvasBounds = rect.width > 0 && rect.height > 0 ? { width: rect.width, height: rect.height } : null
-    return { width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) }
+    if (rect.width > 0 && rect.height > 0) {
+      const size = { width: rect.width, height: rect.height }
+      this.lastMeasuredRect = size
+      this.canvasBounds = size
+      return size
+    }
+    this.canvasBounds = null
+    return { width: 0, height: 0 }
   }
 
   public async measureViewport(): Promise<{ width: number; height: number }> {
-    return this.measureViewportSync()
+    const size = this.measureViewportSync()
+    return { width: size.width > 0 ? size.width : 1, height: size.height > 0 ? size.height : 1 }
   }
 
   private world(x: number, y: number): [number, number] | null {
-    if (!this.frame || !this.viewport) return null
-    return screenToWorld(viewTransform(this.frame, this.viewport.width, this.viewport.height), x, y)
+    if (!this.frame) return null
+    return cssToWorld(this.frame, this.bounds(), x, y)
   }
 
   public pointerDown(x: number, y: number): void {
@@ -473,6 +526,7 @@ export class PanelController {
     const dx = x - this.drag.x
     const dy = y - this.drag.y
     if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return
+    this.hoverHit = null
     this.drag = { x, y, moved: true }
     const zoom = this.frame.camera.zoom
     this.updateCamera({
@@ -486,7 +540,6 @@ export class PanelController {
     const gesture = this.drag
     this.drag = null
     if (gesture?.moved) this.flushCamera()
-    if (this.cameraInFlight === 0 && this.pendingCamera === null) this.optimisticCamera = null
     if (!gesture || gesture.moved || this.status.search.active) return
     const world = this.world(x, y)
     if (world) void this.send({ action: 'select', at: world })
@@ -496,7 +549,6 @@ export class PanelController {
     const gesture = this.drag
     this.drag = null
     if (gesture?.moved) this.flushCamera()
-    if (this.cameraInFlight === 0 && this.pendingCamera === null) this.optimisticCamera = null
   }
 
   public doubleClick(x: number, y: number): void {
@@ -573,21 +625,29 @@ export class PanelController {
     return value
   }
 
-  private fitCamera(frame: SceneFrame): SceneFrame['camera'] | null {
-    if (!this.viewport) return null
+  public fitCamera(frame: SceneFrame, insets?: FitInsets): SceneFrame['camera'] | null {
+    const viewport = this.viewport ?? frame.viewport
+    if (!(viewport.width > 0) || !(viewport.height > 0)) return null
     const bounds = this.sceneBounds(frame)
     if (!bounds) return null
-    const { width: vw, height: vh } = this.viewport
-    const margin = SCENE_BOUNDS_INSET + SCENE_OUTER_MARGIN
-    const x0 = Math.min(0, bounds.x0 - margin)
-    const y0 = Math.min(0, bounds.y0 - margin)
-    const w = Math.max(1, bounds.x1 + margin - x0)
-    const h = Math.max(1, bounds.y1 + margin - y0)
-    const usable = Math.max(1, vh)
-    const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.min(vw / w, usable / h, 1)))
+    const { width: vw, height: vh } = viewport
+    const resolved = insets ?? this.measureFitInsets?.() ?? ZERO_INSETS
+    const top = Math.max(0, Number.isFinite(resolved.top) ? resolved.top : 0)
+    const right = Math.max(0, Number.isFinite(resolved.right) ? resolved.right : 0)
+    const bottom = Math.max(0, Number.isFinite(resolved.bottom) ? resolved.bottom : 0)
+    const left = Math.max(0, Number.isFinite(resolved.left) ? resolved.left : 0)
+    const bboxW = Math.max(1, bounds.x1 - bounds.x0)
+    const bboxH = Math.max(1, bounds.y1 - bounds.y0)
+    const availW = Math.max(1, vw - left - right - 2 * FIT_PADDING)
+    const availH = Math.max(1, vh - top - bottom - 2 * FIT_PADDING)
+    const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.min(availW / bboxW, availH / bboxH, 1)))
+    const cx = (bounds.x0 + bounds.x1) / 2
+    const cy = (bounds.y0 + bounds.y1) / 2
+    const usableCenterX = left + FIT_PADDING + availW / 2
+    const usableCenterY = top + FIT_PADDING + availH / 2
     return {
-      x: x0 + w / 2 - vw / (2 * zoom),
-      y: y0 + h / 2 - usable / (2 * zoom),
+      x: cx - usableCenterX / zoom,
+      y: cy - usableCenterY / zoom,
       zoom,
     }
   }
@@ -607,9 +667,9 @@ export class PanelController {
     this.updateCamera({ ...camera, ...(horizontal ? { x: value } : { y: value }) })
   }
 
-  public fit(): void {
+  public fit(insets?: FitInsets): void {
     if (!this.frame) return
-    const camera = this.fitCamera(this.frame)
+    const camera = this.fitCamera(this.frame, insets)
     if (camera) this.updateCamera(camera, true)
   }
 
@@ -756,10 +816,10 @@ export class PanelController {
     switch (event.kind) {
       case 'ready':
         this.patchStatus({ kind: 'live', reason: null, actions: event.actions, frame: this.frame })
-        if (this.viewport) this.flushViewportNow(this.viewport)
+        if (this.viewport) this.scheduleViewportIpc(this.viewport, true)
         return
       case 'state':
-        this.awaitingViewportFrame = false
+        this.stateChangedSinceFrame = true
         this.mode = event.state.declutter?.replace(/^:/, '') ?? 'full'
         this.selectedHit = event.state.selected
         this.patchStatus({
@@ -768,11 +828,7 @@ export class PanelController {
         })
         return
       case 'frame': {
-        const prevFrame = this.frame
         let frame = event.frame
-        if (this.viewport && (frame.viewport.width !== this.viewport.width || frame.viewport.height !== this.viewport.height)) {
-          frame = { ...frame, viewport: { ...this.viewport } }
-        }
         let fitted = false
         if (this.pendingDeclutterFit) {
           this.pendingDeclutterFit = false
@@ -781,14 +837,27 @@ export class PanelController {
             frame = { ...frame, camera }
             fitted = true
           }
-        } else if (this.optimisticCamera !== null && (this.drag?.moved || this.cameraInFlight > 0 || this.pendingCamera !== null)) {
-          frame = { ...frame, camera: { ...this.optimisticCamera } }
         }
-        const viewportOnly = prevFrame !== null && !fitted && this.awaitingViewportFrame
-        if (!this.viewportInFlight && this.pendingViewport === null) {
-          this.awaitingViewportFrame = false
+        const hasPendingCamera = this.drag !== null
+          || this.cameraInFlight
+          || this.queuedCamera !== null
+          || this.ackedCameraGen < this.cameraGen
+        const staleViewportCamera = !this.stateChangedSinceFrame
+          && this.frame !== null
+          && this.viewportSentAtCameraGen < this.cameraGen
+        if (!fitted && (hasPendingCamera || staleViewportCamera) && this.frame) {
+          frame = { ...frame, camera: this.frame.camera }
+        } else if (!fitted) {
+          this.ackedCameraGen = this.cameraGen
         }
-        this.lastFrameWasViewportOnly = viewportOnly
+        if (this.viewport) {
+          frame = { ...frame, viewport: this.viewport }
+        }
+        const wasViewportOnly = !this.stateChangedSinceFrame && this.frame !== null && !fitted
+        this.viewportOnlyFrame = wasViewportOnly
+        this.stateChangedSinceFrame = false
+        const sceneChanged = !this.frame || this.frame.world !== frame.world || this.frame.edges !== frame.edges
+        if (sceneChanged || fitted) this.clearPreview()
         this.frame = frame
         this.frameSeq += 1
         this.patchStatus({
@@ -797,10 +866,9 @@ export class PanelController {
         })
         this.drawNow(frame)
         if (fitted) {
-          this.optimisticCamera = { ...frame.camera }
-          this.sendCamera(frame.camera, true)
+          this.cameraGen += 1
+          this.sendCamera(frame.camera, this.cameraGen)
         }
-        if (!viewportOnly) void this.send({ action: 'save' })
         return
       }
       case 'context':

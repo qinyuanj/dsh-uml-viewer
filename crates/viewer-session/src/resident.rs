@@ -219,6 +219,9 @@ pub struct Resident {
     pending: Option<Pending>,
     width: f64,
     height: f64,
+    viewport_received: bool,
+    settled_on_real_viewport: bool,
+    user_moved_camera: bool,
     language: Lang,
     quit: bool,
 }
@@ -231,6 +234,9 @@ impl Resident {
             pending: None,
             width: frame::cli::DEFAULT_WIDTH,
             height: frame::cli::DEFAULT_HEIGHT,
+            viewport_received: false,
+            settled_on_real_viewport: false,
+            user_moved_camera: false,
             language: Lang::default(),
             quit: false,
         }
@@ -249,7 +255,12 @@ impl Resident {
         let Some(session) = self.session.as_mut() else {
             return error(seq, "no session: send open first");
         };
-        session.canvas(Canvas::Fit, dims);
+        let was_pending = session.state().fit_pending;
+        session.canvas(Canvas::Settle, dims);
+        if was_pending && !session.state().waiting && session.state().document.is_some() {
+            self.settled_on_real_viewport = self.viewport_received;
+            self.user_moved_camera = false;
+        }
         let built = frame::frame::build(session.state(), self.width, self.height, self.language);
         let frame = built.to_json_with_hover(&session.state().scene);
         event("frame", seq, json!({"frame": frame}))
@@ -309,16 +320,40 @@ impl Resident {
                 if action.get("language").is_some_and(|l| !l.is_null()) {
                     self.language = Lang::from_tag(text(action, "language")?);
                 }
+                let has_viewport = action.get("viewport").is_some_and(|v| !v.is_null());
                 let (width, height) = self.viewport(action)?;
                 self.open(action)?;
                 self.width = width;
                 self.height = height;
+                self.viewport_received = has_viewport;
+                let state = self.session.as_ref().unwrap().state();
+                if !state.fit_pending && !state.waiting && state.document.is_some() {
+                    self.settled_on_real_viewport = true;
+                    self.user_moved_camera = true;
+                } else {
+                    self.settled_on_real_viewport = false;
+                    self.user_moved_camera = false;
+                }
             }
             "viewport" => {
+                let has_viewport = action.get("viewport").is_some_and(|v| !v.is_null());
                 let (width, height) = self.viewport(action)?;
                 self.session()?;
                 self.width = width;
                 self.height = height;
+                if has_viewport {
+                    self.viewport_received = true;
+                }
+                let settled = self.settled_on_real_viewport;
+                let user_moved = self.user_moved_camera;
+                let session = self.session()?;
+                let has_diagram = !session.state().waiting && session.state().document.is_some();
+                if has_viewport && has_diagram && !settled && !user_moved {
+                    session.mark_fit_pending();
+                }
+                if !session.state().fit_pending {
+                    return Ok(vec![OutLine::Json(event("ack", seq, json!({})))]);
+                }
             }
             "camera" => {
                 let camera = |key: &str| {
@@ -338,6 +373,7 @@ impl Resident {
                 );
                 self.session()?
                     .canvas(Canvas::Camera { cx, cy, zoom }, dims);
+                self.user_moved_camera = true;
                 return Ok(vec![OutLine::Json(event("ack", seq, json!({})))]);
             }
             "display" => {
@@ -359,6 +395,8 @@ impl Resident {
                     && same_loaded_diagram(&pending.state, session)
                 {
                     session.restore(&pending.snapshot);
+                    self.settled_on_real_viewport = true;
+                    self.user_moved_camera = true;
                 }
             }
             "reload" => {
@@ -432,6 +470,7 @@ impl Resident {
             "locate" => {
                 let id = edn_field(action, "id")?;
                 self.session()?.act(Action::Locate(id), &dims);
+                self.user_moved_camera = true;
             }
             "context" => {
                 let id = match action.get("proposalId") {
@@ -765,6 +804,113 @@ mod fingerprint_tests {
             json!({"action": "open", "waiting": true, "state": legacy}),
         );
         assert_eq!(json!(true), old["frame"]["waiting"]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn viewport_settles_initial_camera_once_on_real_viewport_then_returns_ack() {
+        static SERIAL: AtomicUsize = AtomicUsize::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "uml-viewport-ack-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let diagram = directory.join("diagram.edn");
+        // Wide multi-class chain that overflows a narrow sidebar at zoom 1.0.
+        let wide_ir = r#"{:hierarchical true :title "Wide" :classes [
+            {:id :c1 :name "EntryRootModuleWithLongName"}
+            {:id :c2 :name "SecondModuleWithLongName"}
+            {:id :c3 :name "ThirdModuleWithLongName"}
+            {:id :c4 :name "FourthModuleWithLongName"}
+            {:id :c5 :name "FifthModuleWithLongName"}
+            {:id :c6 :name "SixthModuleWithLongName"}
+        ] :edges [
+            {:from :c1 :to :c2} {:from :c2 :to :c3}
+            {:from :c3 :to :c4} {:from :c4 :to :c5} {:from :c5 :to :c6}
+        ]}"#;
+        std::fs::write(&diagram, wide_ir).unwrap();
+
+        // 1. Host opens waiting without viewport, then displays diagram, then client sends viewport.
+        let mut resident = Resident::new(directory.clone());
+        let opened = ask(&mut resident, json!({"action": "open", "waiting": true}));
+        assert_eq!(json!("frame"), opened["event"]);
+        let displayed = ask(
+            &mut resident,
+            json!({"action": "display", "path": "diagram.edn"}),
+        );
+        assert_eq!(json!("frame"), displayed["event"]);
+        assert_eq!(
+            json!(frame::cli::DEFAULT_WIDTH),
+            displayed["frame"]["viewport"]["width"]
+        );
+
+        // First real panel viewport re-settles initial camera against the real narrow sidebar!
+        let first_vp = ask(
+            &mut resident,
+            json!({"action": "viewport", "viewport": {"width": 540, "height": 780}}),
+        );
+        assert_eq!(json!("frame"), first_vp["event"]);
+        assert_eq!(json!(540.0), first_vp["frame"]["viewport"]["width"]);
+        assert_eq!(json!(780.0), first_vp["frame"]["viewport"]["height"]);
+        let zoom = first_vp["frame"]["camera"]["zoom"].as_f64().unwrap();
+        assert!(
+            zoom >= scene::events::MIN_READABLE_ZOOM,
+            "initial camera zoom {zoom} must meet readable floor"
+        );
+
+        // Subsequent viewport resizes return lightweight ack instead of rebuilding frame JSON.
+        let second_vp = ask(
+            &mut resident,
+            json!({"action": "viewport", "viewport": {"width": 480, "height": 720}}),
+        );
+        assert_eq!(json!("ack"), second_vp["event"]);
+
+        // 2. Restored session preserves saved camera and returns ack on first viewport.
+        ask(
+            &mut resident,
+            json!({"action": "camera", "x": 15, "y": 25, "zoom": 0.55}),
+        );
+        let saved = ask(&mut resident, json!({"action": "save"}))["state"].clone();
+        let mut reopened = Resident::new(directory.clone());
+        let restored = ask(
+            &mut reopened,
+            json!({"action": "open", "waiting": true, "state": saved}),
+        );
+        assert_eq!(json!("frame"), restored["event"]);
+        let vp_after_restore = ask(
+            &mut reopened,
+            json!({"action": "viewport", "viewport": {"width": 540, "height": 780}}),
+        );
+        assert_eq!(json!("ack"), vp_after_restore["event"]);
+        let saved_after = ask(&mut reopened, json!({"action": "save"}))["state"].clone();
+        assert_eq!(
+            json!({"x": 15.0, "y": 25.0, "zoom": 0.55}),
+            saved_after["camera"]
+        );
+
+        // 3. Explicit user camera move before first viewport is preserved and viewport returns ack.
+        let mut moved = Resident::new(directory.clone());
+        ask(&mut moved, json!({"action": "open", "waiting": true}));
+        ask(
+            &mut moved,
+            json!({"action": "display", "path": "diagram.edn"}),
+        );
+        ask(
+            &mut moved,
+            json!({"action": "camera", "x": 90, "y": 45, "zoom": 0.9}),
+        );
+        let vp_after_move = ask(
+            &mut moved,
+            json!({"action": "viewport", "viewport": {"width": 540, "height": 780}}),
+        );
+        assert_eq!(json!("ack"), vp_after_move["event"]);
+        let saved_moved = ask(&mut moved, json!({"action": "save"}))["state"].clone();
+        assert_eq!(
+            json!({"x": 90.0, "y": 45.0, "zoom": 0.9}),
+            saved_moved["camera"]
+        );
+
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
