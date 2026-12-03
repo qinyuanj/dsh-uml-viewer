@@ -54,6 +54,7 @@ const USAGE: &str = "usage: uml-viewer resident [--project <dir>]";
 #[derive(Debug)]
 pub enum OutLine {
     Json(Json),
+    Raw(Vec<u8>),
 }
 
 /// The `resident` role.
@@ -104,8 +105,11 @@ pub fn run(args: &[OsString]) -> ExitCode {
     let mut resident = Resident::new(project);
     let mut emit = |lines: Vec<OutLine>| -> bool {
         lines.iter().all(|line| {
-            let OutLine::Json(json) = line;
-            writeln!(out, "{json}").and_then(|()| out.flush()).is_ok()
+            let written = match line {
+                OutLine::Json(json) => writeln!(out, "{json}"),
+                OutLine::Raw(bytes) => out.write_all(bytes).and_then(|()| out.write_all(b"\n")),
+            };
+            written.and_then(|()| out.flush()).is_ok()
         })
     };
     if !emit(vec![OutLine::Json(ready())]) {
@@ -589,12 +593,14 @@ impl Resident {
                     Some(other) => return Err(format!("member must be a string, not {other}")),
                 };
                 let language = self.language;
-                let source = overlays::source_json(self.session()?, &id, member, language)?;
-                return Ok(vec![OutLine::Json(event(
-                    "source",
+                let payload = overlays::source_payload(self.session()?, &id, member, language)?;
+                let raw = overlays::serialize_source_event(
+                    VERSION,
                     seq,
-                    json!({"source": source}),
-                ))]);
+                    &payload,
+                    overlays::SOURCE_MAX_EVENT_BYTES,
+                )?;
+                return Ok(vec![OutLine::Raw(raw)]);
             }
             "quality-target" => {
                 let id = edn_field(action, "id")?;
@@ -738,8 +744,10 @@ mod fingerprint_tests {
         action["version"] = json!(1);
         let lines = resident.line(&action.to_string());
         assert_eq!(1, lines.len(), "{lines:?}");
-        let OutLine::Json(value) = &lines[0];
-        let value = value.clone();
+        let value = match &lines[0] {
+            OutLine::Json(v) => v.clone(),
+            OutLine::Raw(b) => serde_json::from_slice(b).unwrap(),
+        };
         assert_ne!(json!("error"), value["event"], "{value:?}");
         value
     }

@@ -326,14 +326,15 @@ test('card and source chrome follow host light and dark theme tokens', async () 
     }, dark)
     const surfaces = [
       [source, 'backgroundColor', '--dsw-alias-bg-layer-2'],
-      [source.locator('[data-marked=true]'), 'backgroundColor', '--dsw-alias-state-business-tertiary'],
-      [source.locator('.dsh-uml-source-gutter').first(), 'backgroundColor', '--dsw-alias-bg-layer-3'],
+      [source.locator('.dsh-uml-source-line[data-marked="false"] .dsh-uml-source-gutter').first(), 'backgroundColor', '--dsw-alias-bg-module-platform'],
       [source.locator('.dsh-uml-source-gutter').first(), 'color', '--dsw-alias-label-tertiary'],
       [source.locator('[data-token=keyword]').first(), 'color', '--dsw-alias-state-business-primary'],
-      [source.locator('[data-token=string]').first(), 'color', '--dsw-alias-state-warn-primary'],
       [source.locator('[data-token=comment]').first(), 'color', '--dsw-alias-label-tertiary'],
       [source, 'borderTopColor', '--dsw-alias-border-l2'],
     ]
+    if (dark) {
+      surfaces.push([source.locator('[data-token=string]').first(), 'color', '--dsw-alias-state-warn-primary'])
+    }
     const colors = []
     for (const [element, property, token] of surfaces) {
       await expect.poll(async () => {
@@ -342,9 +343,35 @@ test('card and source chrome follow host light and dark theme tokens', async () 
       }, { message: `${dark ? 'dark' : 'light'} ${property} resolves ${token}` }).toBe(true)
       colors.push((await tokenColor(element, property, token)).actual)
     }
+    const bgAudit = await source.evaluate(root => {
+      const normalLine = root.querySelector('.dsh-uml-source-line[data-marked="false"]')
+      const normalCode = normalLine?.querySelector('code')
+      const normalToken = normalLine?.querySelector('[data-token]')
+      const markedLine = root.querySelector('.dsh-uml-source-line[data-marked="true"]')
+      const markedGutter = markedLine?.querySelector('.dsh-uml-source-gutter')
+      const stringToken = root.querySelector('[data-token="string"]')
+      return {
+        normalLineBg: normalLine ? getComputedStyle(normalLine).backgroundColor : null,
+        normalCodeBg: normalCode ? getComputedStyle(normalCode).backgroundColor : null,
+        normalTokenBg: normalToken ? getComputedStyle(normalToken).backgroundColor : null,
+        markedBg: markedLine ? getComputedStyle(markedLine).backgroundColor : null,
+        markedShadow: markedLine ? getComputedStyle(markedLine).boxShadow : null,
+        markedGutterBg: markedGutter ? getComputedStyle(markedGutter).backgroundColor : null,
+        stringColor: stringToken ? getComputedStyle(stringToken).color : null,
+      }
+    })
+    expect(bgAudit.normalLineBg, `${dark ? 'dark' : 'light'} normal line is transparent`).toBe('rgba(0, 0, 0, 0)')
+    expect(bgAudit.normalCodeBg, `${dark ? 'dark' : 'light'} normal code is transparent`).toBe('rgba(0, 0, 0, 0)')
+    expect(bgAudit.normalTokenBg, `${dark ? 'dark' : 'light'} normal token is transparent`).toBe('rgba(0, 0, 0, 0)')
+    expect(bgAudit.markedBg, `${dark ? 'dark' : 'light'} marked line keeps subtle tint`).not.toBe('rgba(0, 0, 0, 0)')
+    expect(bgAudit.markedShadow, `${dark ? 'dark' : 'light'} marked line shows 3px accent indicator`).toContain('3px')
+    if (!dark) {
+      expect(bgAudit.markedGutterBg, 'light marked gutter is tinted rather than flat white').not.toBe('rgb(255, 255, 255)')
+      expect(bgAudit.stringColor, 'light string token uses high-contrast amber').toBe('rgb(180, 83, 9)')
+    }
     styles.push(colors)
   }
-  expect(styles[0], 'host theme changes overlay surfaces and text').not.toEqual(styles[1])
+  expect(styles[0].slice(0, 6), 'host theme changes overlay surfaces and text').not.toEqual(styles[1].slice(0, 6))
   expect(styles[0][0], 'source background switches with host theme').not.toBe(styles[1][0])
   expect(panel.problems).toEqual([])
 })

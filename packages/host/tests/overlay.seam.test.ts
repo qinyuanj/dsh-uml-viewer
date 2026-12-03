@@ -12,11 +12,7 @@ const card = {
 }
 const source = {
   file: 'D:/project/src/order.rs', title: 'src/order.rs:2', line: 2, lang: 'rust',
-  rows: [
-    { number: 1, text: '// order', display: '// order', marked: false, tokens: [{ text: '// order', kind: 'comment' }] },
-    { number: 2, text: '\tpub fn place()', display: '  pub fn place()', marked: true,
-      tokens: [{ text: '  ', kind: 'ink' }, { text: 'pub', kind: 'keyword' }, { text: ' fn place()', kind: 'ink' }] },
-  ],
+  text: '// order\n\tpub fn place()',
 }
 
 it('returns card and open-source on action acks, forwards overlay actions, and keeps overlays private to the caller', async () => {

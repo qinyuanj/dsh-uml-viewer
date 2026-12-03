@@ -1,10 +1,12 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import type { CardItem, FrameColor } from '@dsh-uml-viewer/contracts'
-import type { SourceModel } from '@dsh-uml-viewer/contracts'
+import type { CardItem, FrameColor, SourceModel } from '@dsh-uml-viewer/contracts'
 import { OverlayController, type OverlaySnapshot } from './overlays.js'
 import { clampDockWidth, DOCK_RESIZE_STEP } from './layout.js'
 import { resolveTheme, type Theme } from './theme.js'
 import { ENGLISH_TEXT, type PanelText } from './locale.js'
+import {
+  indexSourceLines, SOURCE_LINE_SOFT_LIMIT, sourceLineText, tokenizeSourceLine, type SourceToken,
+} from './source-tokens.js'
 
 function textOf(controller: OverlayController): PanelText {
   return (controller as Partial<OverlayController>).text ?? ENGLISH_TEXT
@@ -51,14 +53,20 @@ export const OVERLAY_STYLE = `
 .dsh-uml-card-bar { position: absolute; bottom: 0; height: 3px; background: var(--dsw-alias-border-l2); }
 .dsh-uml-card-bar span { display: block; height: 100%; }
 .dsh-uml-source-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; font: 13px/20px "UML Viewer Sarasa", monospace; }
-.dsh-uml-source-line { display: flex; min-width: max-content; height: 20px; white-space: pre; }
-.dsh-uml-source-line[data-marked=true] { background: var(--dsw-alias-state-business-tertiary); }
-.dsh-uml-source-gutter { position: sticky; left: 0; flex: 0 0 52px; text-align: right; box-sizing: border-box; padding-right: 12px; user-select: none; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-layer-3); font-variant-numeric: tabular-nums; }
-.dsh-uml-source-line code { font: inherit; padding-right: 16px; }
+.dsh-uml-source-line { display: flex; min-width: max-content; height: 20px; white-space: pre; background: transparent; border: 0; border-radius: 0; }
+.dsh-uml-source-line[data-marked=true] { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent); box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary); }
+.dsh-uml-source-gutter { position: sticky; left: 0; flex: 0 0 52px; text-align: right; box-sizing: border-box; padding-right: 12px; user-select: none; color: var(--dsw-alias-label-tertiary); background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-3)); font-variant-numeric: tabular-nums; }
+.dsh-uml-source-line[data-marked=true] .dsh-uml-source-gutter { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-3))); box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary); }
+.dsh-uml-source-line code { font: inherit; padding-right: 16px; background: transparent; border: 0; border-radius: 0; }
+.dsh-uml-source-line [data-token] { background: transparent; border: 0; border-radius: 0; }
 .dsh-uml-source-line ::selection { background: var(--dsw-alias-state-business-tertiary); }
 .dsh-uml-source-line [data-token=keyword] { color: var(--dsw-alias-state-business-primary); }
-.dsh-uml-source-line [data-token=string] { color: var(--dsw-alias-state-warn-primary); }
+.dsh-uml-source-line [data-token=string] { color: var(--dsw-alias-state-warn-hover, #b45309); }
+body[data-ds-dark-theme] .dsh-uml-source-line [data-token=string],
+[data-theme="dark"] .dsh-uml-source-line [data-token=string] { color: var(--dsw-alias-state-warn-primary); }
 .dsh-uml-source-line [data-token=comment] { color: var(--dsw-alias-label-tertiary); }
+.dsh-uml-overlay-root button.dsh-uml-source-expand { margin-left: 8px; padding: 0 6px; height: 18px; line-height: 16px; font-size: 11px; vertical-align: middle; color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-bg-layer-3); border: 1px solid var(--dsw-alias-border-l2); border-radius: 3px; }
+.dsh-uml-overlay-root button.dsh-uml-source-expand:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dsh-uml-overlay-failure { pointer-events: auto; position: absolute; bottom: 8px; left: 12px; padding: 4px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 4px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-state-error-primary); box-shadow: var(--dsw-shadow-lv2, 0 2px 8px rgb(0 0 0 / 16%)); }
 @media (max-width: 600px) { .dsh-uml-card,.dsh-uml-source { left: 0; max-width: 100%; } }
 `
@@ -250,37 +258,97 @@ export function sourceRowWindow(rowCount: number, scrollTop: number, viewHeight:
   return { start, end }
 }
 
-function sourceJumpOffset(rows: readonly { number: number }[], line: number | null, viewHeight: number): number {
-  if (line === null) return 0
-  const index = rows.findIndex(row => row.number === line)
-  return Math.max(0, (index < 0 ? 0 : index) * SOURCE_ROW_HEIGHT - viewHeight / 4)
+function sourceJumpOffset(rowCount: number, line: number | null, viewHeight: number): number {
+  if (line === null || rowCount <= 0) return 0
+  const index = Math.max(0, Math.min(rowCount - 1, line - 1))
+  return Math.max(0, index * SOURCE_ROW_HEIGHT - viewHeight / 4)
+}
+
+interface RenderedSourceLine {
+  tokens: SourceToken[]
+  truncatedChars: number
 }
 
 export function SourceView({ model, controller, back }: { model: SourceModel; controller: OverlayController; back: boolean }): unknown {
   const scrollRef = useRef<HTMLElement | null>(null)
   const text = textOf(controller)
   useKeepFocus(scrollRef)
-  const initialTop = sourceJumpOffset(model.rows, model.line, SOURCE_DEFAULT_VIEW)
-  const initialWindow = sourceRowWindow(model.rows.length, initialTop, SOURCE_DEFAULT_VIEW)
+  const cacheRef = useRef<{
+    model: SourceModel
+    lineStarts: Int32Array
+    tokens: Map<string, RenderedSourceLine>
+  } | null>(null)
+  if (!cacheRef.current || cacheRef.current.model !== model) {
+    cacheRef.current = {
+      model,
+      lineStarts: indexSourceLines(model.text),
+      tokens: new Map(),
+    }
+  }
+  const { lineStarts, tokens: tokenCache } = cacheRef.current
+  const rowCount = lineStarts.length
+  const [expandedLines, setExpandedLines] = useState<ReadonlySet<number>>(new Set())
+  const initialTop = sourceJumpOffset(rowCount, model.line, SOURCE_DEFAULT_VIEW)
+  const initialWindow = sourceRowWindow(rowCount, initialTop, SOURCE_DEFAULT_VIEW)
   const windowRef = useRef(initialWindow)
   const [rows, setRows] = useState<{ start: number; end: number }>(initialWindow)
   const updateWindow = (top: number, height: number): void => {
-    const next = sourceRowWindow(model.rows.length, top, height)
+    const next = sourceRowWindow(rowCount, top, height)
     if (windowRef.current.start === next.start && windowRef.current.end === next.end) return
     windowRef.current = next
     setRows(next)
   }
   useEffect(() => {
+    setExpandedLines(new Set())
     const element = scrollRef.current
     if (!element) return
-    const top = sourceJumpOffset(model.rows, model.line, element.clientHeight)
+    const top = sourceJumpOffset(rowCount, model.line, element.clientHeight)
     element.scrollTop = top
     updateWindow(element.scrollTop, element.clientHeight)
     const Resize = element.ownerDocument?.defaultView?.ResizeObserver
     const observer = Resize ? new Resize(() => updateWindow(element.scrollTop, element.clientHeight)) : null
     observer?.observe(element)
     return () => observer?.disconnect()
-  }, [model])
+  }, [model, rowCount])
+  const start = Math.min(rows.start, rowCount)
+  const end = Math.min(rows.end, rowCount)
+  const renderedRows: unknown[] = []
+  for (let index = start; index < end; index += 1) {
+    const lineNumber = index + 1
+    const expanded = expandedLines.has(lineNumber)
+    const cacheKey = expanded ? `${index}:full` : `${index}:soft`
+    let cached = tokenCache.get(cacheKey)
+    if (!cached) {
+      const display = sourceLineText(model.text, lineStarts, index)
+      if (!expanded && display.length > SOURCE_LINE_SOFT_LIMIT) {
+        cached = {
+          tokens: tokenizeSourceLine(display.slice(0, SOURCE_LINE_SOFT_LIMIT), model.lang),
+          truncatedChars: display.length - SOURCE_LINE_SOFT_LIMIT,
+        }
+      } else {
+        cached = { tokens: tokenizeSourceLine(display, model.lang), truncatedChars: 0 }
+      }
+      tokenCache.set(cacheKey, cached)
+    }
+    const marked = model.line === lineNumber
+    renderedRows.push(
+      h('div', { key: lineNumber, className: 'dsh-uml-source-line', 'data-source-line': lineNumber, 'data-marked': marked },
+        h('span', { className: 'dsh-uml-source-gutter', 'aria-hidden': true }, String(lineNumber)),
+        h('code', null,
+          ...cached.tokens.map((token, n) => h('span', { key: n, 'data-token': token.kind }, token.text)),
+          cached.truncatedChars > 0 ? h('button', {
+            key: 'expand',
+            type: 'button',
+            className: 'dsh-uml-source-expand',
+            onClick: () => {
+              const next = new Set(expandedLines)
+              next.add(lineNumber)
+              setExpandedLines(next)
+            },
+          }, text.t('source.expandLine', { count: String(cached.truncatedChars) })) : null,
+        )),
+    )
+  }
   return h('section', { className: 'dsh-uml-drawer dsh-uml-source', role: 'dialog',
     'aria-label': text.t('source.label', { title: model.title }) },
     h(DockResizer, { text }),
@@ -289,17 +357,14 @@ export function SourceView({ model, controller, back }: { model: SourceModel; co
         onClick: () => controller.backToCard() }, '‹') : null,
       h('strong', null, model.title),
       h('button', { type: 'button', 'aria-label': text.t('source.close'), onClick: () => { void controller.closeDrawer() } }, '×')),
-    h('div', { className: 'dsh-uml-source-scroll', ref: scrollRef, tabIndex: 0, 'data-source-rows': model.rows.length,
+    h('div', { className: 'dsh-uml-source-scroll', ref: scrollRef, tabIndex: 0, 'data-source-rows': rowCount,
       onScroll: (event: { currentTarget: HTMLElement }) => {
         const element = event.currentTarget
         updateWindow(element.scrollTop, element.clientHeight)
       } },
-    h('div', { key: 'before', 'aria-hidden': true, style: { height: rows.start * SOURCE_ROW_HEIGHT } }),
-    ...model.rows.slice(rows.start, rows.end).map(row =>
-      h('div', { key: row.number, className: 'dsh-uml-source-line', 'data-source-line': row.number, 'data-marked': row.marked },
-        h('span', { className: 'dsh-uml-source-gutter', 'aria-hidden': true }, String(row.number)),
-        h('code', null, ...row.tokens.map((token, n) => h('span', { key: n, 'data-token': token.kind }, token.text))))),
-    h('div', { key: 'after', 'aria-hidden': true, style: { height: (model.rows.length - rows.end) * SOURCE_ROW_HEIGHT } })))
+    h('div', { key: 'before', 'aria-hidden': true, style: { height: start * SOURCE_ROW_HEIGHT } }),
+    ...renderedRows,
+    h('div', { key: 'after', 'aria-hidden': true, style: { height: (rowCount - end) * SOURCE_ROW_HEIGHT } })))
 }
 
 export function Overlays({ controller }: { controller: OverlayController }): unknown {

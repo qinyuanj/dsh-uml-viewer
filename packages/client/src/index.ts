@@ -385,7 +385,7 @@ export async function mountPanel(host: HTMLElement, options: MountOptions): Prom
     }
     if (state.kind === 'live' && frame && overlays && frameVersion !== overlayFrameVersion) {
       overlayFrameVersion = frameVersion
-      if (overlays.current.drawer !== 'source' && !controller.lastFrameViewportOnly) {
+      if (!controller.lastFrameViewportOnly && overlays.current.drawer !== 'source') {
         void overlays.refresh()
       }
       options.views?.shown(options.sessionId)
