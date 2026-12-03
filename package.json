@@ -35,6 +35,7 @@
   ],
   "scripts": {
     "build": "node scripts/build-plugin.mjs",
+    "dev:watch": "node scripts/build-plugin.mjs --watch",
     "typecheck": "pnpm -r run typecheck",
     "test": "pnpm build && pnpm -r run test",
     "test:e2e": "pnpm --filter @dsh-uml-viewer/e2e test:e2e",
