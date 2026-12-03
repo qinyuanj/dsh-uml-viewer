@@ -175,11 +175,13 @@ fn search_locate_and_fit_centre_in_world_coordinates() {
     assert_eq!(r.cy(), a.cam_y + 300.0 / a.zoom);
     assert_eq!(a.scene, events::locate(&a, &kw("gone"), &dims()).scene);
 
-    let mut f = ViewState::default();
-    f.scene = parse(
-        r#"{:classes [{:id :a :rect {:x 0 :y 0 :w 2440 :h 1800}}] :packages [] :edges []}"#,
-    )
-    .unwrap();
+    let f = ViewState {
+        scene: parse(
+            r#"{:classes [{:id :a :rect {:x 0 :y 0 :w 2440 :h 1800}}] :packages [] :edges []}"#,
+        )
+        .unwrap(),
+        ..Default::default()
+    };
     let fitted = events::fit(&f, &dims());
     let expected_zoom = ((1220.0 - 2.0 * events::FIT_PADDING_PX) / 2440.0)
         .min((900.0 - 2.0 * events::FIT_PADDING_PX) / 1800.0);

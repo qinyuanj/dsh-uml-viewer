@@ -54,7 +54,6 @@ const USAGE: &str = "usage: uml-viewer resident [--project <dir>]";
 #[derive(Debug)]
 pub enum OutLine {
     Json(Json),
-    Raw(Vec<u8>),
 }
 
 /// The `resident` role.
@@ -105,11 +104,8 @@ pub fn run(args: &[OsString]) -> ExitCode {
     let mut resident = Resident::new(project);
     let mut emit = |lines: Vec<OutLine>| -> bool {
         lines.iter().all(|line| {
-            let written = match line {
-                OutLine::Json(json) => writeln!(out, "{json}"),
-                OutLine::Raw(bytes) => out.write_all(bytes).and_then(|()| out.write_all(b"\n")),
-            };
-            written.and_then(|()| out.flush()).is_ok()
+            let OutLine::Json(json) = line;
+            writeln!(out, "{json}").and_then(|()| out.flush()).is_ok()
         })
     };
     if !emit(vec![OutLine::Json(ready())]) {
@@ -545,7 +541,11 @@ impl Resident {
                 let view_height = optional_number(action, "viewHeight")?;
                 let language = self.language;
                 let card = overlays::card_json(self.session()?, width, view_height, language);
-                return Ok(vec![OutLine::Json(event("card", seq, json!({"card": card})))]);
+                return Ok(vec![OutLine::Json(event(
+                    "card",
+                    seq,
+                    json!({"card": card}),
+                ))]);
             }
             "open-card" => {
                 let session = self.session()?;
@@ -589,14 +589,12 @@ impl Resident {
                     Some(other) => return Err(format!("member must be a string, not {other}")),
                 };
                 let language = self.language;
-                let payload = overlays::source_payload(self.session()?, &id, member, language)?;
-                let raw = overlays::serialize_source_event(
-                    VERSION,
+                let source = overlays::source_json(self.session()?, &id, member, language)?;
+                return Ok(vec![OutLine::Json(event(
+                    "source",
                     seq,
-                    &payload,
-                    overlays::SOURCE_MAX_EVENT_BYTES,
-                )?;
-                return Ok(vec![OutLine::Raw(raw)]);
+                    json!({"source": source}),
+                ))]);
             }
             "quality-target" => {
                 let id = edn_field(action, "id")?;
@@ -740,10 +738,8 @@ mod fingerprint_tests {
         action["version"] = json!(1);
         let lines = resident.line(&action.to_string());
         assert_eq!(1, lines.len(), "{lines:?}");
-        let value = match &lines[0] {
-            OutLine::Json(v) => v.clone(),
-            OutLine::Raw(b) => serde_json::from_slice(b).unwrap(),
-        };
+        let OutLine::Json(value) = &lines[0];
+        let value = value.clone();
         assert_ne!(json!("error"), value["event"], "{value:?}");
         value
     }
@@ -836,7 +832,10 @@ mod fingerprint_tests {
             json!({"action": "display", "path": "diagram.edn"}),
         );
         assert_eq!(json!("frame"), displayed["event"]);
-        assert_eq!(json!(frame::cli::DEFAULT_WIDTH), displayed["frame"]["viewport"]["width"]);
+        assert_eq!(
+            json!(frame::cli::DEFAULT_WIDTH),
+            displayed["frame"]["viewport"]["width"]
+        );
 
         // First real panel viewport re-settles initial camera against the real narrow sidebar!
         let first_vp = ask(
@@ -877,12 +876,18 @@ mod fingerprint_tests {
         );
         assert_eq!(json!("ack"), vp_after_restore["event"]);
         let saved_after = ask(&mut reopened, json!({"action": "save"}))["state"].clone();
-        assert_eq!(json!({"x": 15.0, "y": 25.0, "zoom": 0.55}), saved_after["camera"]);
+        assert_eq!(
+            json!({"x": 15.0, "y": 25.0, "zoom": 0.55}),
+            saved_after["camera"]
+        );
 
         // 3. Explicit user camera move before first viewport is preserved and viewport returns ack.
         let mut moved = Resident::new(directory.clone());
         ask(&mut moved, json!({"action": "open", "waiting": true}));
-        ask(&mut moved, json!({"action": "display", "path": "diagram.edn"}));
+        ask(
+            &mut moved,
+            json!({"action": "display", "path": "diagram.edn"}),
+        );
         ask(
             &mut moved,
             json!({"action": "camera", "x": 90, "y": 45, "zoom": 0.9}),
@@ -893,7 +898,10 @@ mod fingerprint_tests {
         );
         assert_eq!(json!("ack"), vp_after_move["event"]);
         let saved_moved = ask(&mut moved, json!({"action": "save"}))["state"].clone();
-        assert_eq!(json!({"x": 90.0, "y": 45.0, "zoom": 0.9}), saved_moved["camera"]);
+        assert_eq!(
+            json!({"x": 90.0, "y": 45.0, "zoom": 0.9}),
+            saved_moved["camera"]
+        );
 
         std::fs::remove_dir_all(directory).unwrap();
     }

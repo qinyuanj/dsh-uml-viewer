@@ -221,7 +221,9 @@ describe('canvas stability', () => {
                 title: 'src/core.ts:1',
                 line: 1,
                 lang: 'typescript',
-                text: 'export class Core {}',
+                rows: [
+                  { number: 1, text: 'export class Core {}', display: 'export class Core {}', marked: true, tokens: [{ text: 'export class Core {}', kind: 'ink' }] },
+                ],
               },
             }
           }

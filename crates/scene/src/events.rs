@@ -505,7 +505,11 @@ fn selected_rect(scene: &Value, selected: &Value) -> Option<Rect> {
                         .and_then(Rect::from_value)
                 })
             });
-            port_rect.or_else(|| parent.and_then(|c| get(c, "rect")).and_then(Rect::from_value))
+            port_rect.or_else(|| {
+                parent
+                    .and_then(|c| get(c, "rect"))
+                    .and_then(Rect::from_value)
+            })
         }
         Some("child") => get(selected, "parent").and_then(class_rect),
         Some(_) => get(selected, "id").and_then(|id| class_rect(id).or_else(|| package_rect(id))),
@@ -562,9 +566,7 @@ fn root_entry_rect(scene: &Value) -> Option<Rect> {
         }
         return classes
             .iter()
-            .min_by(|(id_a, ra), (id_b, rb)| {
-                leftmost_topmost(ra, rb).then_with(|| id_a.cmp(id_b))
-            })
+            .min_by(|(id_a, ra), (id_b, rb)| leftmost_topmost(ra, rb).then_with(|| id_a.cmp(id_b)))
             .map(|(_, r)| *r);
     }
     seq(get(scene, "packages"))
@@ -574,7 +576,11 @@ fn root_entry_rect(scene: &Value) -> Option<Rect> {
 }
 
 fn initial_anchor(s: &ViewState, bounds: Rect) -> [f64; 2] {
-    if let Some(r) = s.selected.as_ref().and_then(|sel| selected_rect(&s.scene, sel)) {
+    if let Some(r) = s
+        .selected
+        .as_ref()
+        .and_then(|sel| selected_rect(&s.scene, sel))
+    {
         return [r.cx(), r.cy()];
     }
     if let Some(r) = root_entry_rect(&s.scene) {
@@ -614,7 +620,7 @@ pub fn initial_camera(s: &ViewState, dims: &Dims) -> ViewState {
     let w = b.w.max(1.0);
     let h = b.h.max(1.0);
     let fit_zoom = clamp_zoom((avail_w / w).min(avail_h / h).min(1.0));
-    let zoom = clamp_zoom(fit_zoom.max(MIN_READABLE_ZOOM).min(1.0));
+    let zoom = clamp_zoom(fit_zoom.clamp(MIN_READABLE_ZOOM, 1.0));
     n.zoom = zoom;
 
     let vis_w = vw / zoom;
