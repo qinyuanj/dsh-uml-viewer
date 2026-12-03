@@ -34,7 +34,7 @@ export interface RecordingContext {
 }
 
 const PATH_OPS = ['beginPath', 'moveTo', 'lineTo', 'arcTo', 'arc', 'ellipse', 'closePath', 'setTransform',
-  'setLineDash', 'fillRect', 'fill', 'stroke', 'fillText', 'rect', 'save', 'restore']
+  'setLineDash', 'fillRect', 'clearRect', 'drawImage', 'fill', 'stroke', 'fillText', 'rect', 'save', 'restore']
 
 export function recordingContext(measure?: (text: string, sizePx: number) => number): RecordingContext {
   const ops: DrawOp[] = []

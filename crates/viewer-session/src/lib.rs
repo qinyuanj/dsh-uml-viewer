@@ -79,7 +79,10 @@ pub enum Start {
 /// Canvas input the resident applies, in view units.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Canvas {
-    /// The fit checkpoint: fit once when a fit is pending.
+    /// Settle a pending initial camera (`events::settle` -> `initial_camera`,
+    /// with the readable zoom floor and anchor priority).
+    Settle,
+    /// Explicit fit-all: show the whole scene with 16 CSS px padding (no readable zoom floor).
     Fit,
     /// An unclamped camera: world centre and zoom; no fit.
     Camera { cx: f64, cy: f64, zoom: f64 },
@@ -282,18 +285,28 @@ impl Session {
 
     /// Dispatch canvas input to the scene core.
     pub fn canvas(&mut self, input: Canvas, dims: Dims) {
-        let s = &self.state;
-        self.state = match input {
-            Canvas::Fit if !s.fit_pending => return,
-            Canvas::Fit => events::settle(s, &dims),
-            Canvas::Camera { cx, cy, zoom } => {
-                let mut next = s.clone();
-                next.zoom = zoom;
-                centre_on(&mut next, [cx, cy], &dims);
-                next.fit_pending = false;
-                next
+        match input {
+            Canvas::Settle => {
+                if !self.state.fit_pending {
+                    return;
+                }
+                self.state = events::settle(&self.state, &dims);
             }
-        };
+            Canvas::Fit => {
+                self.state = events::fit(&self.state, &dims);
+            }
+            Canvas::Camera { cx, cy, zoom } => {
+                self.state.zoom = zoom;
+                centre_on(&mut self.state, [cx, cy], &dims);
+                self.state.fit_pending = false;
+            }
+        }
+    }
+
+    /// Request initial camera settling on the next frame checkpoint (e.g. when
+    /// the first real panel viewport arrives after an initial default-sized load).
+    pub(crate) fn mark_fit_pending(&mut self) {
+        self.state.fit_pending = true;
     }
 
     /// Apply one action with the canvas geometry it was made in.
@@ -462,4 +475,65 @@ pub fn default_diagram(root: &Path) -> PathBuf {
         return found;
     }
     candidates[0].clone()
+}
+
+#[cfg(test)]
+mod canvas_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn camera_updates_in_place_without_changing_unrelated_state() {
+        static SERIAL: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "uml-canvas-inplace-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let diagram = dir.join("diagram.edn");
+        std::fs::write(
+            &diagram,
+            r#"{:hierarchical true :title "Wide" :classes [{:id :a} {:id :b} {:id :c}] :edges [{:from :a :to :b} {:from :b :to :c}]}"#,
+        )
+        .unwrap();
+
+        let mut session = Session::open(dir.clone(), diagram, Start::Fresh).unwrap();
+        let dims = Dims {
+            window_w: 800.0,
+            window_h: 600.0,
+            view_w: None,
+        };
+        let hit = edn::parse("{:kind :class :id :b}").unwrap();
+        session.act(Action::OpenCard(Some(hit.clone())), &dims);
+        session.scroll_card(1.0, 400.0);
+        let before_selected = session.state().selected.clone();
+        let before_detail = session.state().detail_id.clone();
+        let before_scroll = session.state().detail_scroll;
+        let before_revision = session.state().revision;
+        let before_focus = session.state().focus.clone();
+        let before_scene = session.state().scene.clone();
+
+        session.canvas(
+            Canvas::Camera {
+                cx: 350.0,
+                cy: 225.0,
+                zoom: 1.25,
+            },
+            dims.clone(),
+        );
+        let s = session.state();
+        assert!(!s.fit_pending);
+        assert_eq!(1.25, s.zoom);
+        assert!((s.cam_x - (350.0 - 800.0 / 2.5)).abs() < 1e-9);
+        assert!((s.cam_y - (225.0 - 600.0 / 2.5)).abs() < 1e-9);
+        assert_eq!(before_selected, s.selected);
+        assert_eq!(before_detail, s.detail_id);
+        assert_eq!(before_scroll, s.detail_scroll);
+        assert_eq!(before_revision, s.revision);
+        assert_eq!(before_focus, s.focus);
+        assert_eq!(before_scene, s.scene);
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

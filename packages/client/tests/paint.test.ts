@@ -7,7 +7,7 @@ describe('canvas painter, primitives and edges', () => {
   it('paints all kept golden frames cleanly across light and dark themes with DPR scaling', () => {
     for (const name of KEPT_FRAMES) {
       const frame = golden(name)
-      const canvas = fakeCanvas({ tokens: LIGHT_TOKENS, dpr: 2 })
+      const canvas = fakeCanvas({ tokens: LIGHT_TOKENS, dpr: 2, width: frame.viewport.width, height: frame.viewport.height })
       paintFrame(frame, canvas)
       expect(canvas.width).toBe(Math.round(frame.viewport.width * 2))
       expect(canvas.height).toBe(Math.round(frame.viewport.height * 2))
@@ -16,7 +16,7 @@ describe('canvas painter, primitives and edges', () => {
       expect(ops.some(op => op.op === 'fillRect' && op.fillStyle === LIGHT_TOKENS['--dsw-alias-bg-base'])).toBe(true)
       expect(ops.some(op => op.op === 'fillText' && op.font?.includes(FONT_STACK))).toBe(true)
 
-      const dark = fakeCanvas({ tokens: DARK_TOKENS, dark: true })
+      const dark = fakeCanvas({ tokens: DARK_TOKENS, dark: true, width: frame.viewport.width, height: frame.viewport.height })
       paintFrame(frame, dark)
       expect(dark.recording.ops.some(op => op.op === 'fillRect' && op.fillStyle === DARK_TOKENS['--dsw-alias-bg-base'])).toBe(true)
     }

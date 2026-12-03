@@ -108,12 +108,20 @@ export class Measure {
   }
 
   public measure(size: number, text: string): number {
-    const key = `${size}\u0000${text}`
+    const bucket = Math.round(size * 2) / 2
+    const key = `${bucket}\u0000${text}`
     const cached = this.cache.get(key)
-    if (cached !== undefined) return cached
-    this.canvas.font = `${size}px "UML Viewer Sarasa", monospace`
+    if (cached !== undefined) {
+      this.cache.delete(key)
+      this.cache.set(key, cached)
+      return cached
+    }
+    this.canvas.font = `${bucket}px "UML Viewer Sarasa", monospace`
     const width = this.canvas.measureText(text).width
-    if (this.cache.size >= MEASURE_CACHE_LIMIT) this.cache.clear()
+    if (this.cache.size >= MEASURE_CACHE_LIMIT) {
+      const oldest = this.cache.keys().next().value
+      if (oldest !== undefined) this.cache.delete(oldest)
+    }
     this.cache.set(key, width)
     return width
   }

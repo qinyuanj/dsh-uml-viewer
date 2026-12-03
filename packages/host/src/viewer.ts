@@ -57,6 +57,10 @@ export class ViewerService {
     try {
       yield { kind: 'ready', actions: [...connection.actions] }
       if (connection.latestContext) yield { kind: 'context', context: connection.latestContext }
+      if (connection.latestStateEvent) {
+        const stateEvent = panelEvent(connection.latestStateEvent)
+        if (stateEvent) yield stateEvent
+      }
       if (connection.latestFrame) yield { kind: 'frame', seq: null, frame: connection.latestFrame }
       let reading: Promise<IteratorResult<ResidentEvent>> | null = null
       for (;;) {

@@ -78,8 +78,9 @@ export async function launchViewerLane(browser, options = {}) {
     installed.uninstall()
   }
 
-  async function newPage() {
-    const scale = options.deviceScaleFactor ? { deviceScaleFactor: options.deviceScaleFactor } : {}
+  async function newPage(pageOptions = {}) {
+    const dpr = pageOptions.deviceScaleFactor ?? options.deviceScaleFactor
+    const scale = dpr ? { deviceScaleFactor: dpr } : {}
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, ...scale })
     const page = await context.newPage()
     pages.push(page)
@@ -128,8 +129,8 @@ export async function launchViewerLane(browser, options = {}) {
     return { page, ...opened, sessionId, before: await opened.summary.innerText(), problems, sent: records.get(page)?.sent ?? [] }
   }
 
-  async function openPanel(project, options = {}) {
-    const { page, problems } = await newPage()
+  async function openPanel(project, openOptions = {}) {
+    const { page, problems } = await newPage(openOptions)
     records.get(page).project = project
     try {
       await page.goto(host.url, { waitUntil: 'domcontentloaded', timeout: 60_000 })
@@ -151,7 +152,7 @@ export async function launchViewerLane(browser, options = {}) {
       await expect(sessionNode).toBeVisible({ timeout: 30_000 })
       records.get(page).stage = 'wait-generated-response'
       await expect(page.getByText('Generated the sample project IR.', { exact: true }).last()).toBeVisible()
-      if (project === 'ledger' || options.state) {
+      if (project === 'ledger' || openOptions.state) {
         const sessionId = await sessionNode.getAttribute('data-conversation-session')
         if (!sessionId) throw new Error('the DSH conversation exposes no session id')
         const stateDirectory = path.join(home, 'plugin-state', 'sessions')
@@ -173,12 +174,12 @@ export async function launchViewerLane(browser, options = {}) {
           camera: { x: 0, y: 0, zoom: 1 },
           selected: null,
           detail: null,
-          ...options.state,
+          ...openOptions.state,
         }))
       }
       records.get(page).stage = 'open-sidebar'
       const opened = await openSidebar(page)
-      if (options.display === false) {
+      if (openOptions.display === false) {
         await expect(opened.summary).toHaveAttribute('data-status', 'waiting-display', { timeout: 30_000 })
         records.get(page).stage = 'panel-waiting'
         return await result(page, problems, opened)
@@ -189,7 +190,7 @@ export async function launchViewerLane(browser, options = {}) {
       await composer.press('Enter')
       await expect(page.getByText('The isolated mock model displayed the generated IR.', { exact: false }).last())
         .toBeVisible({ timeout: 45_000 })
-      await expect(opened.summary).toContainText(`${project[0].toUpperCase()}${project.slice(1)}`, { timeout: 45_000 })
+      await expect(opened.summary).toContainText(openOptions.summaryText ?? `${project[0].toUpperCase()}${project.slice(1)}`, { timeout: 45_000 })
       if (project === 'ledger') await expect(opened.summary).toHaveAttribute('data-view', 'proposal')
       records.get(page).stage = 'panel-opened'
       return await result(page, problems, opened)

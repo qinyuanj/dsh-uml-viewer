@@ -1,11 +1,12 @@
 //! Pure application transitions: navigation, camera fit, selection, breadcrumbs and locate.
 
 use crate::document::{self, ViewState};
-use crate::geom;
+use crate::geom::{self, Rect};
 use crate::hierarchy as H;
 use crate::hit;
 use edn::Value;
 use edn::record::{drop_keys, flag, get, local_name, name, num, seq};
+use std::collections::{HashMap, HashSet};
 
 /// Canvas geometry for camera math: window size and optional usable view width.
 #[derive(Debug, Clone, Default)]
@@ -35,6 +36,18 @@ impl Dims {
 
 const ZOOM_MIN: f64 = 0.1;
 const ZOOM_MAX: f64 = 10.0;
+/// Screen-space padding around fitted diagram content, in CSS px.
+pub const FIT_PADDING_PX: f64 = 16.0;
+/// Minimum readable class-name height in CSS px (`12.0`).
+pub const MIN_READABLE_NAME_PX: f64 = 12.0;
+/// World-space class-name font size (`frame::theme::fonts::CANVAS = 16.0`).
+pub const CANVAS_FONT_PX: f64 = 16.0;
+/// Minimum world-space class-name text slot emitted by `frame::commands::text_slots`
+/// (classes with a level badge compress their header slot from 16.0 to 15.0).
+pub const MIN_NAME_SLOT_PX: f64 = 15.0;
+/// Minimum zoom for initial readable view (`12.0 / 15.0 = 0.8`), guaranteeing every
+/// class name renders at `>= 12` CSS px.
+pub const MIN_READABLE_ZOOM: f64 = MIN_READABLE_NAME_PX / MIN_NAME_SLOT_PX;
 
 fn clamp_zoom(z: f64) -> f64 {
     z.clamp(ZOOM_MIN, ZOOM_MAX)
@@ -360,25 +373,281 @@ fn group_path(nses: Option<&Value>, target: &Value) -> Option<Vec<Value>> {
     None
 }
 
-/// Fit the whole scene into the canvas, centred; small diagrams stay at 100%.
-pub fn fit(s: &ViewState, dims: &Dims) -> ViewState {
-    let mut n = s.clone();
-    n.fit_pending = false;
-    let size = get(&s.scene, "size");
+fn include_rect(bounds: &mut Option<[f64; 4]>, r: Rect) {
+    match bounds {
+        Some([x0, y0, x1, y1]) => {
+            *x0 = x0.min(r.x);
+            *y0 = y0.min(r.y);
+            *x1 = x1.max(r.right());
+            *y1 = y1.max(r.bottom());
+        }
+        None => *bounds = Some([r.x, r.y, r.right(), r.bottom()]),
+    }
+}
+
+fn include_point(bounds: &mut Option<[f64; 4]>, [x, y]: [f64; 2]) {
+    match bounds {
+        Some([x0, y0, x1, y1]) => {
+            *x0 = x0.min(x);
+            *y0 = y0.min(y);
+            *x1 = x1.max(x);
+            *y1 = y1.max(y);
+        }
+        None => *bounds = Some([x, y, x, y]),
+    }
+}
+
+/// Tight world-space bounding box of drawn scene elements, falling back to
+/// `:size` when the scene has no elements (e.g. empty or waiting).
+pub fn scene_content_bounds(scene: &Value) -> Rect {
+    let mut bounds: Option<[f64; 4]> = None;
+    for c in seq(get(scene, "classes")) {
+        if let Some(r) = get(c, "rect").and_then(Rect::from_value) {
+            include_rect(&mut bounds, r);
+        }
+        for key in ["in-ports", "out-ports"] {
+            for p in seq(get(c, key)) {
+                if let Some(r) = get(p, "rect").and_then(Rect::from_value) {
+                    include_rect(&mut bounds, r);
+                }
+            }
+        }
+    }
+    for p in seq(get(scene, "packages")) {
+        if let Some(r) = get(p, "rect").and_then(Rect::from_value) {
+            include_rect(&mut bounds, r);
+        }
+    }
+    let hide_edges = get(scene, "diagram").is_some_and(|d| flag(d, "hide-edges"));
+    if hide_edges {
+        for ind in seq(get(scene, "dep-indicators")) {
+            for pt in seq(get(ind, "triangle")) {
+                if let Some(p) = geom::vec2(pt) {
+                    include_point(&mut bounds, p);
+                }
+            }
+        }
+    } else {
+        for e in seq(get(scene, "edges")) {
+            if let Some(bb) = get(e, "draw-bounds").and_then(Rect::from_value) {
+                include_rect(&mut bounds, bb);
+            } else {
+                let strokes = seq(get(e, "strokes"));
+                if !strokes.is_empty() {
+                    for stroke in strokes {
+                        for pt in seq(Some(stroke)) {
+                            if let Some(p) = geom::vec2(pt) {
+                                include_point(&mut bounds, p);
+                            }
+                        }
+                    }
+                } else {
+                    for pt in seq(get(e, "points")) {
+                        if let Some(p) = geom::vec2(pt) {
+                            include_point(&mut bounds, p);
+                        }
+                    }
+                }
+            }
+            for key in ["tip", "behind"] {
+                if let Some(p) = get(e, key).and_then(geom::vec2) {
+                    include_point(&mut bounds, p);
+                }
+            }
+        }
+    }
+    if let Some([x0, y0, x1, y1]) = bounds {
+        return Rect::new(x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0));
+    }
+    let size = get(scene, "size");
     let field = |k: &str, d: f64| size.and_then(|s| get(s, k)).and_then(num).unwrap_or(d);
     let (x0, y0) = (field("min-x", 0.0), field("min-y", 0.0));
     let w = (field("w", 800.0) - x0).max(1.0);
     let h = (field("h", 600.0) - y0).max(1.0);
-    let (vw, vh) = (dims.vw(), dims.vh().max(1.0));
-    n.zoom = clamp_zoom((vw / w).min(vh / h).min(1.0));
-    n.cam_x = x0 + w / 2.0 - vw / (2.0 * n.zoom);
-    n.cam_y = y0 + h / 2.0 - vh / (2.0 * n.zoom);
+    Rect::new(x0, y0, w, h)
+}
+
+fn package_by_id<'a>(scene: &'a Value, id: &Value) -> Option<&'a Value> {
+    seq(get(scene, "packages"))
+        .iter()
+        .find(|p| get(p, "id") == Some(id))
+}
+
+fn selected_rect(scene: &Value, selected: &Value) -> Option<Rect> {
+    let class_rect = |id: &Value| {
+        hit::class_by_id(scene, id)
+            .and_then(|c| get(c, "rect"))
+            .and_then(Rect::from_value)
+    };
+    let package_rect = |id: &Value| {
+        package_by_id(scene, id)
+            .and_then(|p| get(p, "rect"))
+            .and_then(Rect::from_value)
+    };
+    match get(selected, "kind").map(name).as_deref() {
+        Some("class" | "dep") => get(selected, "id").and_then(class_rect),
+        Some("package") => get(selected, "id").and_then(package_rect),
+        Some("port") => {
+            let parent = get(selected, "parent").and_then(|pid| hit::class_by_id(scene, pid));
+            let port_rect = parent.and_then(|c| {
+                let id = get(selected, "id")?;
+                let dir = get(selected, "dir").map(name);
+                let keys: &[&str] = match dir.as_deref() {
+                    Some("in") => &["in-ports"],
+                    Some("out") => &["out-ports"],
+                    _ => &["in-ports", "out-ports"],
+                };
+                keys.iter().find_map(|k| {
+                    seq(get(c, k))
+                        .iter()
+                        .find(|p| get(p, "id") == Some(id))
+                        .and_then(|p| get(p, "rect"))
+                        .and_then(Rect::from_value)
+                })
+            });
+            port_rect.or_else(|| parent.and_then(|c| get(c, "rect")).and_then(Rect::from_value))
+        }
+        Some("child") => get(selected, "parent").and_then(class_rect),
+        Some(_) => get(selected, "id").and_then(|id| class_rect(id).or_else(|| package_rect(id))),
+        None => class_rect(selected).or_else(|| package_rect(selected)),
+    }
+}
+
+fn leftmost_topmost(a: &Rect, b: &Rect) -> std::cmp::Ordering {
+    a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y))
+}
+
+fn root_entry_rect(scene: &Value) -> Option<Rect> {
+    let all_classes = seq(get(scene, "classes"));
+    let has_real = all_classes.iter().any(|c| !flag(c, "dummy?"));
+    let classes: Vec<(String, Rect)> = all_classes
+        .iter()
+        .filter(|c| !has_real || !flag(c, "dummy?"))
+        .filter_map(|c| {
+            let id = edn::encode(get(c, "id")?).ok()?;
+            let rect = get(c, "rect").and_then(Rect::from_value)?;
+            Some((id, rect))
+        })
+        .collect();
+    if !classes.is_empty() {
+        let class_ids: HashSet<&str> = classes.iter().map(|(id, _)| id.as_str()).collect();
+        let mut seen_edges: HashSet<(String, String)> = HashSet::new();
+        let mut in_degree: HashMap<String, usize> = HashMap::new();
+        let mut out_degree: HashMap<String, usize> = HashMap::new();
+        for e in seq(get(scene, "edges")) {
+            if let (Some(from_v), Some(to_v)) = (get(e, "from"), get(e, "to"))
+                && let (Ok(from), Ok(to)) = (edn::encode(from_v), edn::encode(to_v))
+                && from != to
+                && class_ids.contains(from.as_str())
+                && class_ids.contains(to.as_str())
+                && seen_edges.insert((from.clone(), to.clone()))
+            {
+                *out_degree.entry(from).or_default() += 1;
+                *in_degree.entry(to).or_default() += 1;
+            }
+        }
+        let zero_in = classes
+            .iter()
+            .filter(|(id, _)| in_degree.get(id).copied().unwrap_or(0) == 0)
+            .min_by(|(id_a, ra), (id_b, rb)| {
+                let out_a = out_degree.get(id_a).copied().unwrap_or(0);
+                let out_b = out_degree.get(id_b).copied().unwrap_or(0);
+                out_b
+                    .cmp(&out_a)
+                    .then_with(|| leftmost_topmost(ra, rb))
+                    .then_with(|| id_a.cmp(id_b))
+            });
+        if let Some((_, rect)) = zero_in {
+            return Some(*rect);
+        }
+        return classes
+            .iter()
+            .min_by(|(id_a, ra), (id_b, rb)| {
+                leftmost_topmost(ra, rb).then_with(|| id_a.cmp(id_b))
+            })
+            .map(|(_, r)| *r);
+    }
+    seq(get(scene, "packages"))
+        .iter()
+        .filter_map(|p| get(p, "rect").and_then(Rect::from_value))
+        .min_by(leftmost_topmost)
+}
+
+fn initial_anchor(s: &ViewState, bounds: Rect) -> [f64; 2] {
+    if let Some(r) = s.selected.as_ref().and_then(|sel| selected_rect(&s.scene, sel)) {
+        return [r.cx(), r.cy()];
+    }
+    if let Some(r) = root_entry_rect(&s.scene) {
+        return [r.cx(), r.cy()];
+    }
+    [bounds.cx(), bounds.cy()]
+}
+
+/// Fit the whole scene into the canvas with 16 CSS px padding, centred; small
+/// diagrams stay at 100%. No readable-zoom floor is applied.
+pub fn fit(s: &ViewState, dims: &Dims) -> ViewState {
+    let mut n = s.clone();
+    n.fit_pending = false;
+    let b = scene_content_bounds(&s.scene);
+    let (vw, vh) = (dims.vw().max(1.0), dims.vh().max(1.0));
+    let avail_w = (vw - 2.0 * FIT_PADDING_PX).max(1.0);
+    let avail_h = (vh - 2.0 * FIT_PADDING_PX).max(1.0);
+    let w = b.w.max(1.0);
+    let h = b.h.max(1.0);
+    n.zoom = clamp_zoom((avail_w / w).min(avail_h / h).min(1.0));
+    n.cam_x = b.x + w / 2.0 - vw / (2.0 * n.zoom);
+    n.cam_y = b.y + h / 2.0 - vh / (2.0 * n.zoom);
+    n
+}
+
+/// Compute the initial camera for a freshly opened or drilled-in view: enforces
+/// `MIN_READABLE_ZOOM` (0.75 => 12 CSS px class name), anchors on selected ->
+/// root entry node -> leftmost-topmost when overflowing, and clamps to scene
+/// bounds with 16 CSS px padding.
+pub fn initial_camera(s: &ViewState, dims: &Dims) -> ViewState {
+    let mut n = s.clone();
+    n.fit_pending = false;
+    let b = scene_content_bounds(&s.scene);
+    let (vw, vh) = (dims.vw().max(1.0), dims.vh().max(1.0));
+    let avail_w = (vw - 2.0 * FIT_PADDING_PX).max(1.0);
+    let avail_h = (vh - 2.0 * FIT_PADDING_PX).max(1.0);
+    let w = b.w.max(1.0);
+    let h = b.h.max(1.0);
+    let fit_zoom = clamp_zoom((avail_w / w).min(avail_h / h).min(1.0));
+    let zoom = clamp_zoom(fit_zoom.max(MIN_READABLE_ZOOM).min(1.0));
+    n.zoom = zoom;
+
+    let vis_w = vw / zoom;
+    let vis_h = vh / zoom;
+    if zoom <= fit_zoom + 1e-12 {
+        n.cam_x = b.x + w / 2.0 - vis_w / 2.0;
+        n.cam_y = b.y + h / 2.0 - vis_h / 2.0;
+        return n;
+    }
+
+    let [ax, ay] = initial_anchor(s, b);
+    let pad_world = FIT_PADDING_PX / zoom;
+    let min_x = b.x - pad_world;
+    let hi_x = b.x + w + pad_world - vis_w;
+    let min_y = b.y - pad_world;
+    let hi_y = b.y + h + pad_world - vis_h;
+
+    n.cam_x = if hi_x > min_x {
+        (ax - vis_w / 2.0).clamp(min_x, hi_x)
+    } else {
+        b.x + w / 2.0 - vis_w / 2.0
+    };
+    n.cam_y = if hi_y > min_y {
+        (ay - vis_h / 2.0).clamp(min_y, hi_y)
+    } else {
+        b.y + h / 2.0 - vis_h / 2.0
+    };
     n
 }
 
 pub fn settle(s: &ViewState, dims: &Dims) -> ViewState {
     if s.fit_pending {
-        fit(s, dims)
+        initial_camera(s, dims)
     } else {
         s.clone()
     }
