@@ -175,14 +175,161 @@ fn search_locate_and_fit_centre_in_world_coordinates() {
     assert_eq!(r.cy(), a.cam_y + 300.0 / a.zoom);
     assert_eq!(a.scene, events::locate(&a, &kw("gone"), &dims()).scene);
 
-    let mut f = tree();
-    f.scene.assoc(
-        kw("size"),
-        parse("{:w 2440 :h 1800 :min-x 0 :min-y 0}").unwrap(),
-    );
+    let f = ViewState {
+        scene: parse(
+            r#"{:classes [{:id :a :rect {:x 0 :y 0 :w 2440 :h 1800}}] :packages [] :edges []}"#,
+        )
+        .unwrap(),
+        ..Default::default()
+    };
     let fitted = events::fit(&f, &dims());
-    assert!((fitted.zoom - 0.5).abs() < 1e-12);
+    let expected_zoom = ((1220.0 - 2.0 * events::FIT_PADDING_PX) / 2440.0)
+        .min((900.0 - 2.0 * events::FIT_PADDING_PX) / 1800.0);
+    assert!((fitted.zoom - expected_zoom).abs() < 1e-12);
+    assert!(fitted.zoom < events::MIN_READABLE_ZOOM);
     let top = fitted.cam_y;
     let bottom = fitted.cam_y + 900.0 / fitted.zoom;
     assert!((top + bottom - 1800.0).abs() <= 1e-6);
+}
+
+#[test]
+fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
+    let wide_scene = parse(
+        r#"{:classes [
+              {:id :iso   :rect {:x 100  :y 100 :w 200 :h 120}}
+              {:id :entry :rect {:x 600  :y 120 :w 200 :h 120}}
+              {:id :mid   :rect {:x 1400 :y 140 :w 200 :h 120}}
+              {:id :leaf  :rect {:x 2400 :y 160 :w 200 :h 120}}
+            ]
+            :packages []
+            :edges [
+              {:from :entry :to :mid}
+              {:from :entry :to :leaf}
+              {:from :mid   :to :leaf}
+            ]}"#,
+    )
+    .unwrap();
+    let narrow = Dims {
+        window_w: 640.0,
+        window_h: 800.0,
+        view_w: None,
+    };
+    let mut s = ViewState {
+        scene: wide_scene,
+        fit_pending: true,
+        ..ViewState::default()
+    };
+
+    // Explicit fit shows the whole wide diagram without the 0.75 floor.
+    let fitted = events::fit(&s, &narrow);
+    assert!(fitted.zoom < events::MIN_READABLE_ZOOM);
+    assert!(!fitted.fit_pending);
+
+    // Initial camera enforces zoom >= 0.75 (class name >= 12 CSS px) and anchors on root :entry
+    // (zero in-degree with highest out-degree = 2, beating isolated :iso with out-degree = 0).
+    let init = events::initial_camera(&s, &narrow);
+    assert!((init.zoom - events::MIN_READABLE_ZOOM).abs() < 1e-12);
+    assert!(init.zoom * events::CANVAS_FONT_PX >= events::MIN_READABLE_NAME_PX);
+    assert!(!init.fit_pending);
+    let vis_w = narrow.window_w / init.zoom;
+    let pad_w = events::FIT_PADDING_PX / init.zoom;
+    let entry_cx = 700.0;
+    assert!(
+        ((init.cam_x + vis_w / 2.0) - entry_cx).abs() < 1e-6,
+        "expected root :entry cx={entry_cx}, got {}",
+        init.cam_x + vis_w / 2.0
+    );
+
+    // Selected class takes priority over root entry node.
+    s.selected = Some(parse("{:kind :class :id :mid}").unwrap());
+    let sel_init = events::initial_camera(&s, &narrow);
+    assert!((sel_init.zoom - events::MIN_READABLE_ZOOM).abs() < 1e-12);
+    assert!(((sel_init.cam_x + vis_w / 2.0) - 1500.0).abs() < 1e-6);
+
+    // Selecting far-right class clamps camera to scene right bound + 16 CSS px padding.
+    s.selected = Some(parse("{:kind :class :id :leaf}").unwrap());
+    let right_init = events::initial_camera(&s, &narrow);
+    let right_edge_screen = (2600.0 - right_init.cam_x) * right_init.zoom;
+    assert!(
+        (right_edge_screen - (narrow.window_w - events::FIT_PADDING_PX)).abs() < 1e-6,
+        "right edge screen={right_edge_screen}"
+    );
+    assert!(right_init.cam_x >= 100.0 - pad_w);
+
+    // Pure cycle (no zero in-degree node) falls back to leftmost-topmost class, clamped to left pad.
+    let cycle = ViewState {
+        scene: parse(
+            r#"{:classes [
+                  {:id :b :rect {:x 1400 :y 100 :w 200 :h 120}}
+                  {:id :a :rect {:x 100  :y 100 :w 200 :h 120}}
+                  {:id :c :rect {:x 2400 :y 100 :w 200 :h 120}}
+                ]
+                :packages []
+                :edges [{:from :a :to :b} {:from :b :to :c} {:from :c :to :a}]}"#,
+        )
+        .unwrap(),
+        fit_pending: true,
+        ..ViewState::default()
+    };
+    let cycle_init = events::initial_camera(&cycle, &narrow);
+    let left_edge_screen = (100.0 - cycle_init.cam_x) * cycle_init.zoom;
+    assert!(
+        (left_edge_screen - events::FIT_PADDING_PX).abs() < 1e-6,
+        "left edge screen={left_edge_screen}"
+    );
+
+    // settle() applies initial_camera when fit_pending is true, and preserves camera when false.
+    let settled = events::settle(&cycle, &narrow);
+    assert_eq!(settled.zoom, cycle_init.zoom);
+    assert_eq!(settled.cam_x, cycle_init.cam_x);
+    let mut restored = settled.clone();
+    restored.cam_x = 42.0;
+    restored.cam_y = 84.0;
+    restored.zoom = 0.5;
+    let kept = events::settle(&restored, &narrow);
+    assert_eq!((42.0, 84.0, 0.5), (kept.cam_x, kept.cam_y, kept.zoom));
+
+    // Cycle plus a far-right isolated node (out_degree == 0) must not anchor on the isolated node;
+    // it falls back to leftmost-topmost (:hub) instead.
+    let cycle_with_iso = ViewState {
+        scene: parse(
+            r#"{:classes [
+                  {:id :hub :rect {:x 100  :y 100 :w 200 :h 120}}
+                  {:id :dep :rect {:x 500  :y 100 :w 200 :h 120}}
+                  {:id :iso :rect {:x 1600 :y 100 :w 200 :h 120}}
+                ]
+                :packages []
+                :edges [{:from :hub :to :dep} {:from :dep :to :hub}]}"#,
+        )
+        .unwrap(),
+        fit_pending: true,
+        ..ViewState::default()
+    };
+    let cycle_iso_init = events::initial_camera(&cycle_with_iso, &narrow);
+    let hub_left_screen = (100.0 - cycle_iso_init.cam_x) * cycle_iso_init.zoom;
+    assert!(
+        (hub_left_screen - events::FIT_PADDING_PX).abs() < 1e-6,
+        "expected leftmost :hub at left padding, got screen x={hub_left_screen}"
+    );
+
+    // Oversized anchor class (taller than viewport at zoom) keeps its top header on-screen at +16 CSS px.
+    let tall = ViewState {
+        scene: parse(
+            r#"{:classes [
+                  {:id :tall :rect {:x 100 :y 100 :w 200 :h 1400}}
+                  {:id :side :rect {:x 500 :y 100 :w 200 :h 120}}
+                ]
+                :packages []
+                :edges [{:from :tall :to :side}]}"#,
+        )
+        .unwrap(),
+        fit_pending: true,
+        ..ViewState::default()
+    };
+    let tall_init = events::initial_camera(&tall, &narrow);
+    let tall_top_screen = (100.0 - tall_init.cam_y) * tall_init.zoom;
+    assert!(
+        (tall_top_screen - events::FIT_PADDING_PX).abs() < 1e-6,
+        "expected oversized anchor top at +16 CSS px, got screen y={tall_top_screen}"
+    );
 }

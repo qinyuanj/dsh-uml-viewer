@@ -7,6 +7,23 @@ export const FONT_STACK = '"UML Viewer Sarasa", "Sarasa Mono SC", monospace'
 const OVAL_TEXT_BUDGET_RATIO = 0.86
 const OVAL_MIN_FONT_RATIO = 0.8
 
+interface CachedBitmap {
+  canvas: HTMLCanvasElement
+  camera: SceneFrame['camera']
+  viewport: { width: number; height: number }
+  dpr: number
+  frameRef: SceneFrame
+  world: SceneFrame['world']
+  edges: SceneFrame['edges']
+  lod: SceneFrame['lod']
+}
+
+const bitmapCache = new WeakMap<HTMLCanvasElement, CachedBitmap>()
+
+export function invalidateBitmapCache(canvas: HTMLCanvasElement): void {
+  bitmapCache.delete(canvas)
+}
+
 interface Painter {
   ctx: CanvasRenderingContext2D
   view: ViewTransform
@@ -147,20 +164,6 @@ function decimateEdgePoints(frame: SceneFrame, zoom: number, points: readonly (r
   return out
 }
 
-function segments(ctx: CanvasRenderingContext2D, view: ViewTransform, points: readonly (readonly [number, number])[]): void {
-  for (let i = 1; i < points.length; i += 1) {
-    const [ax, ay] = worldToScreen(view, points[i - 1]![0], points[i - 1]![1])
-    const [bx, by] = worldToScreen(view, points[i]![0], points[i]![1])
-    if (ax === bx && ay === by) continue
-    ctx.beginPath()
-    ctx.lineJoin = 'miter'
-    ctx.lineCap = 'butt'
-    ctx.moveTo(ax, ay)
-    ctx.lineTo(bx, by)
-    ctx.stroke()
-  }
-}
-
 function headVertices(tx: number, ty: number, bx: number, by: number, len: number): {
   a: [number, number]
   c: [number, number]
@@ -241,27 +244,98 @@ function label(
   text(p, value, x, y, size, color, { ...opts, baseline: 'top' })
 }
 
+function canvasMetrics(
+  frame: SceneFrame,
+  canvas: HTMLCanvasElement,
+  viewport?: { width: number; height: number },
+): { rw: number; rh: number; dpr: number; pixelWidth: number; pixelHeight: number; scaleX: number; scaleY: number } {
+  const doc = canvas.ownerDocument
+  const dpr = doc?.defaultView?.devicePixelRatio ?? 1
+  const liveRect = viewport && viewport.width > 0 && viewport.height > 0
+    ? viewport
+    : typeof canvas.getBoundingClientRect === 'function'
+      ? canvas.getBoundingClientRect()
+      : null
+  const rw = liveRect && liveRect.width > 0 ? liveRect.width : Math.max(1, frame.viewport.width)
+  const rh = liveRect && liveRect.height > 0 ? liveRect.height : Math.max(1, frame.viewport.height)
+  const pixelWidth = Math.max(1, Math.round(rw * dpr))
+  const pixelHeight = Math.max(1, Math.round(rh * dpr))
+  return { rw, rh, dpr, pixelWidth, pixelHeight, scaleX: pixelWidth / rw, scaleY: pixelHeight / rh }
+}
+
+export interface SceneKey {
+  readonly world: SceneFrame['world']
+  readonly edges: SceneFrame['edges']
+}
+
+export function paintAffinePreview(
+  frame: SceneFrame,
+  canvas: HTMLCanvasElement,
+  resolvedTheme?: Theme,
+  viewport?: { width: number; height: number },
+  sceneKey?: SceneKey,
+): boolean {
+  const cached = bitmapCache.get(canvas)
+  const worldKey = sceneKey?.world ?? frame.world
+  const edgesKey = sceneKey?.edges ?? frame.edges
+  if (!cached || cached.world !== worldKey || cached.edges !== edgesKey) return false
+  const lod = tierOf(frame)
+  if (cached.lod !== lod) return false
+  const ctx = canvas.getContext('2d')
+  if (!ctx || typeof ctx.drawImage !== 'function') return false
+  const { rw, rh, dpr, pixelWidth, pixelHeight, scaleX, scaleY } = canvasMetrics(frame, canvas, viewport)
+  if (cached.dpr !== dpr || cached.viewport.width !== rw || cached.viewport.height !== rh) return false
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) return false
+
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0)
+  const theme = resolvedTheme ?? resolveTheme(canvas)
+  ctx.globalAlpha = 1
+  ctx.setLineDash([])
+  ctx.fillStyle = theme.frame('canvas')
+  ctx.fillRect(0, 0, rw, rh)
+
+  const scale = frame.camera.zoom / cached.camera.zoom
+  const tx = (cached.camera.x - frame.camera.x) * frame.camera.zoom
+  const ty = (cached.camera.y - frame.camera.y) * frame.camera.zoom
+  ctx.setTransform(scaleX * scale, 0, 0, scaleY * scale, scaleX * tx, scaleY * ty)
+  ctx.drawImage(cached.canvas, 0, 0, cached.viewport.width, cached.viewport.height)
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0)
+  if (frame.chrome.length > 0) {
+    const view = viewTransform(frame, rw, rh)
+    const measure = measureFor(ctx)
+    const p: Painter = {
+      ctx, view, width: rw, height: rh, theme,
+      measure, measureText: (size, value) => measure.measure(size, value),
+      frame, lod, dim: dimAlpha(frame), ovalOwners: ovalOwnersOf(frame.world), deferred: null,
+    }
+    for (const item of frame.chrome) paintChrome(p, item)
+  }
+  return true
+}
+
 export function paintFrame(
   frame: SceneFrame,
   canvas: HTMLCanvasElement,
   resolvedTheme?: Theme,
+  viewport?: { width: number; height: number },
+  sceneKey?: SceneKey,
 ): void {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const doc = canvas.ownerDocument
-  const dpr = doc?.defaultView?.devicePixelRatio ?? 1
-  const pixelWidth = Math.max(1, Math.round(frame.viewport.width * dpr))
-  const pixelHeight = Math.max(1, Math.round(frame.viewport.height * dpr))
+  const { rw, rh, dpr, pixelWidth, pixelHeight, scaleX, scaleY } = canvasMetrics(frame, canvas, viewport)
+  const worldKey = sceneKey?.world ?? frame.world
+  const edgesKey = sceneKey?.edges ?? frame.edges
   if (canvas.width !== pixelWidth) canvas.width = pixelWidth
   if (canvas.height !== pixelHeight) canvas.height = pixelHeight
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0)
 
   const theme = resolvedTheme ?? resolveTheme(canvas)
-  const view = viewTransform(frame, frame.viewport.width, frame.viewport.height)
+  const view = viewTransform(frame, rw, rh)
   const lod = tierOf(frame)
   const measure = measureFor(ctx)
   const p: Painter = {
-    ctx, view, width: frame.viewport.width, height: frame.viewport.height, theme,
+    ctx, view, width: rw, height: rh, theme,
     measure, measureText: (size, value) => measure.measure(size, value),
     frame, lod, dim: dimAlpha(frame), ovalOwners: ovalOwnersOf(frame.world), deferred: lod === 'full' ? null : [],
   }
@@ -275,6 +349,40 @@ export function paintFrame(
   for (const draw of p.deferred ?? []) draw()
   const edgeBounds = edgeBoundsFor(frame.edges)
   for (let i = 0; i < frame.edges.length; i += 1) paintEdge(p, frame.edges[i]!, edgeBounds[i] ?? null)
+
+  if (doc && typeof doc.createElement === 'function') {
+    let cached = bitmapCache.get(canvas)
+    if (!cached) {
+      const offscreen = doc.createElement('canvas')
+      cached = {
+        canvas: offscreen,
+        camera: { ...frame.camera },
+        viewport: { width: rw, height: rh },
+        dpr,
+        frameRef: frame,
+        world: worldKey,
+        edges: edgesKey,
+        lod,
+      }
+      bitmapCache.set(canvas, cached)
+    }
+    if (cached.canvas.width !== canvas.width) cached.canvas.width = canvas.width
+    if (cached.canvas.height !== canvas.height) cached.canvas.height = canvas.height
+    const octx = cached.canvas.getContext('2d')
+    if (octx && typeof octx.drawImage === 'function') {
+      octx.setTransform(1, 0, 0, 1, 0, 0)
+      octx.clearRect(0, 0, cached.canvas.width, cached.canvas.height)
+      octx.drawImage(canvas, 0, 0)
+      cached.camera = { ...frame.camera }
+      cached.viewport = { width: rw, height: rh }
+      cached.dpr = dpr
+      cached.frameRef = frame
+      cached.world = worldKey
+      cached.edges = edgesKey
+      cached.lod = lod
+    }
+  }
+
   for (const item of frame.chrome) paintChrome(p, item)
 }
 
@@ -481,11 +589,10 @@ function paintEdge(p: Painter, edge: SceneFrame['edges'][number], bounds: WorldB
     ctx.strokeStyle = colorOf(theme, edge.stroke)
     ctx.lineWidth = edge.width
     const points = decimateEdgePoints(frame, view.zoom, edge.points)
-    if (lod === 'frames' || view.zoom < 0.6) segments(ctx, view, points)
-    else {
-      polyline(ctx, view, points)
-      ctx.stroke()
-    }
+    ctx.lineJoin = 'miter'
+    ctx.lineCap = 'butt'
+    polyline(ctx, view, points)
+    ctx.stroke()
     ctx.globalAlpha = 1
     return
   }

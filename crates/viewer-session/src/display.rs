@@ -103,8 +103,7 @@ impl MailBoundary for DisplayBoundary {
             }
         };
         let mtime = scene::snapshots::stamp(Path::new(path));
-        let base = metrics::root(Path::new(path));
-        let (snapshots, stamp) = metrics::snapshot(&base);
+        let (snapshots, stamp) = metrics::snapshot(&self.root);
         let mut state = document::new_state(
             doc,
             mtime.map(Value::String),
@@ -164,5 +163,37 @@ mod tests {
         );
         assert!(!plain.as_str().unwrap().contains('/'));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn display_load_ignores_parent_metrics_outside_project_root() {
+        let base = std::env::temp_dir().join(format!("uml-parent-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let parent_metrics = base.join(".metrics");
+        let child_root = base.join("nested").join("project");
+        std::fs::create_dir_all(&parent_metrics).unwrap();
+        std::fs::create_dir_all(&child_root).unwrap();
+        std::fs::write(
+            parent_metrics.join("crap.edn"),
+            "{:version 1 :functions [{:ns \"app.alpha\" :name \"f\" :crap 10.0 :cc 2 :cov 0.5}]}",
+        )
+        .unwrap();
+        std::fs::write(
+            child_root.join("diagram.edn"),
+            "{:title \"Child\" :classes [{:id :alpha :ns \"app.alpha\" :name \"Alpha\"}] :edges []}",
+        )
+        .unwrap();
+
+        let root = canonical(&child_root);
+        let boundary = DisplayBoundary::new(&root);
+        let loaded = boundary
+            .load(&boundary.resolve("diagram.edn", None))
+            .unwrap();
+        assert!(
+            loaded.snapshots.is_empty(),
+            "parent .metrics must not leak into child project root"
+        );
+        assert_eq!(Some(Value::String("[]".into())), loaded.metrics_stamp);
+        let _ = std::fs::remove_dir_all(base);
     }
 }
