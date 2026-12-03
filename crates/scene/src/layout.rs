@@ -324,7 +324,7 @@ fn place(
     }
     let levels = levels && (!horizontal || wide.is_some());
     let level_of = |id: &str| get(&cs[idx[id]], "level").and_then(num).unwrap_or(0.0);
-    let sub = if levels {
+    let (raw_sub, sub) = if levels {
         let inner: HashMap<String, Vec<String>> = ids
             .iter()
             .map(|id| {
@@ -336,13 +336,14 @@ fn place(
                 (id.clone(), same)
             })
             .collect();
-        let mut sub = sublayers(&ids, &inner);
+        let raw_sub = sublayers(&ids, &inner);
+        let mut sub = raw_sub.clone();
         for row in sub.values_mut() {
             *row = (*row).min(SUB_ROWS - 1);
         }
-        sub
+        (raw_sub, sub)
     } else {
-        HashMap::new()
+        (HashMap::new(), HashMap::new())
     };
     let rows = sub.values().max().map_or(1, |d| d + 1) as f64;
     let class_rank = |id: &str| {
@@ -439,10 +440,32 @@ fn place(
             (rank_key(r), b)
         })
         .collect();
-    // Leveled views stack vertically top-to-bottom at natural width; wide folding only applies to unleveled horizontal layouts.
+    // Leveled views stack vertically top-to-bottom at natural width and only wrap overflowing bands internally; wide folding only applies to unleveled horizontal layouts.
     let fold_wide = if levels || !horizontal { None } else { wide };
     let mut shelf_of: HashMap<String, usize> = HashMap::new();
-    if let Some(aspect) = fold_wide {
+    if levels && let Some(aspect) = wide.filter(|&a| a.is_finite() && a > 0.0) {
+        sweep(&keys, &groups, &mut pos, &nbr);
+        let avail_w = crate::document::WIDE_HEIGHT * aspect;
+        let ordered_rows: Vec<(f64, Vec<String>)> = keys
+            .iter()
+            .map(|r| {
+                let key = rank_key(*r);
+                (band[&key], ordered(&groups[&key], &pos, &nbr))
+            })
+            .collect();
+        let wrapped = wrap_level_bands(ordered_rows, &raw_sub, &size, avail_w);
+        let n = wrapped.len();
+        (keys, groups, band) = (Vec::new(), HashMap::new(), HashMap::new());
+        for (j, (b, ids)) in wrapped.into_iter().enumerate() {
+            let r = (n - 1 - j) as f64;
+            for id in &ids {
+                rank_at.insert(id.clone(), r);
+            }
+            keys.push(r);
+            groups.insert(rank_key(r), ids);
+            band.insert(rank_key(r), b);
+        }
+    } else if let Some(aspect) = fold_wide {
         sweep(&keys, &groups, &mut pos, &nbr);
         let ranks: Vec<Column> = keys
             .iter()
@@ -730,6 +753,66 @@ type Sized = (String, f64, f64);
 type Column = (f64, Vec<Sized>);
 
 const BOX_GAP: f64 = 40.0;
+
+/// Natural horizontal width of a row of boxes separated by `BOX_GAP`.
+fn row_width(ids: &[String], size: &impl Fn(&str) -> (f64, f64)) -> f64 {
+    ids.iter().map(|id| size(id).0).sum::<f64>() + BOX_GAP * ids.len().saturating_sub(1) as f64
+}
+
+/// Greedily wrap one ordered slice into chunks that fit within `avail_w`.
+fn chunk_by_width(
+    ids: Vec<String>,
+    size: &impl Fn(&str) -> (f64, f64),
+    avail_w: f64,
+) -> Vec<Vec<String>> {
+    if ids.len() <= 1 || row_width(&ids, size) <= avail_w {
+        return vec![ids];
+    }
+    let mut rows = Vec::new();
+    let (mut start, mut cur_w) = (0, 0.0);
+    for (i, id) in ids.iter().enumerate() {
+        let cw = size(id).0;
+        if i > start && cur_w + BOX_GAP + cw > avail_w {
+            rows.push(ids[start..i].to_vec());
+            start = i;
+            cur_w = 0.0;
+        }
+        cur_w += if i > start { BOX_GAP } else { 0.0 } + cw;
+    }
+    if start < ids.len() {
+        rows.push(ids[start..].to_vec());
+    }
+    rows
+}
+
+/// Wrap overflowing level-band rows in place, preferring intra-level `raw_sub` boundaries.
+fn wrap_level_bands(
+    rows: Vec<(f64, Vec<String>)>,
+    raw_sub: &std::collections::HashMap<String, usize>,
+    size: &impl Fn(&str) -> (f64, f64),
+    avail_w: f64,
+) -> Vec<(f64, Vec<String>)> {
+    let mut out = Vec::new();
+    for (b, ids) in rows {
+        if b == f64::NEG_INFINITY || ids.len() <= 1 || row_width(&ids, size) <= avail_w {
+            out.push((b, ids));
+            continue;
+        }
+        // Prefer intra-level dependency sublayer boundaries before wrapping within one sublayer.
+        let mut by_sub: std::collections::BTreeMap<usize, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for id in ids {
+            let s = raw_sub.get(&id).copied().unwrap_or(0);
+            by_sub.entry(s).or_default().push(id);
+        }
+        for (_, sub_ids) in by_sub.into_iter().rev() {
+            for chunk in chunk_by_width(sub_ids, size, avail_w) {
+                out.push((b, chunk));
+            }
+        }
+    }
+    out
+}
 
 fn fold(
     ranks: &[Column],
@@ -1158,11 +1241,7 @@ pub fn layout(diagram: &Value) -> Value {
             Some("lr" | "rl")
         )
     };
-    let wide = if leveled {
-        None
-    } else {
-        get(&diagram, "wide").and_then(num)
-    };
+    let wide = get(&diagram, "wide").and_then(num);
     let uniform_ovals =
         get(&diagram, "wide").and_then(num).is_some() || flag(&diagram, "uniform-ovals");
     let mut ovals: Vec<(Value, f64, f64)> = seq(get(&diagram, "foreign"))
@@ -1203,18 +1282,24 @@ pub fn layout(diagram: &Value) -> Value {
     for c in placed.iter().flat_map(|(inner, _, _)| inner) {
         stride = stride.max(1.0 + num(get(c, "rank").unwrap()).unwrap());
     }
+    let pkg_count = seq(get(&diagram, "packages")).len();
     for ((i, p), (inner, through, sunk)) in seq(get(&diagram, "packages"))
         .iter()
         .enumerate()
         .zip(placed)
     {
+        let pkg_base = if leveled {
+            (pkg_count - 1 - i) as f64
+        } else {
+            i as f64
+        };
         for (id, r, rank) in sunk {
             let (c, _, _) = ovals
                 .iter_mut()
                 .find(|(c, _, _)| edn::encode(get(c, "id").unwrap()).unwrap() == id)
                 .unwrap();
             put(c, "rect", r.translate(52.0, y + 44.0).to_value());
-            put(c, "rank", numval(i as f64 * stride + rank));
+            put(c, "rank", numval(pkg_base * stride + rank));
         }
         let mut across: Vec<f64> = Vec::new();
         for (ei, points) in through {
@@ -1238,7 +1323,7 @@ pub fn layout(diagram: &Value) -> Value {
             put(c, "rect", moved.to_value());
             put(c, "package", get(p, "id").cloned().unwrap_or(Value::Nil));
             let rank = num(get(c, "rank").unwrap()).unwrap();
-            put(c, "rank", numval(i as f64 * stride + rank));
+            put(c, "rank", numval(pkg_base * stride + rank));
             ports(c);
             if !flag(c, "dummy?") {
                 real.push(c.clone());

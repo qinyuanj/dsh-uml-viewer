@@ -339,6 +339,106 @@ fn score(ps: &[[f64; 2]]) -> f64 {
     best
 }
 
+/// Orthogonal perimeter detours for stacked edges when settled routes clip intermediate boxes.
+fn detour_paths(
+    nodes: &[Node],
+    a: usize,
+    b: usize,
+    (s, e): ([f64; 2], [f64; 2]),
+    i: usize,
+    lr: bool,
+) -> Vec<Path> {
+    let along = |r: Rect| {
+        if lr {
+            (r.x, r.right(), r.cx())
+        } else {
+            (r.y, r.bottom(), r.cy())
+        }
+    };
+    let cross = |r: Rect| {
+        if lr {
+            (r.y, r.bottom())
+        } else {
+            (r.x, r.right())
+        }
+    };
+    let pt = |u: f64, v: f64| if lr { [u, v] } else { [v, u] };
+    let (ar, br) = (nodes[a].r, nodes[b].r);
+    let (a0, a1, ac) = along(ar);
+    let (b0, b1, bc) = along(br);
+    if b0 - a1 <= 8.0 && a0 - b1 <= 8.0 {
+        return Vec::new();
+    }
+    let (mut min_v, mut max_v) = (cross(ar).0.min(cross(br).0), cross(ar).1.max(cross(br).1));
+    let (u_lo, u_hi) = (a0.min(b0) - 1.0, a1.max(b1) + 1.0);
+    for (ci, c) in nodes.iter().enumerate() {
+        let (c0, c1, _) = along(c.r);
+        if ci != a && ci != b && !c.dummy && c1 > u_lo && c0 < u_hi {
+            let (cv0, cv1) = cross(c.r);
+            min_v = min_v.min(cv0);
+            max_v = max_v.max(cv1);
+        }
+    }
+    let fwd = ac <= bc;
+    let next_a = nodes
+        .iter()
+        .filter(|n| !n.dummy)
+        .filter_map(|n| {
+            let (n0, n1, _) = along(n.r);
+            if fwd {
+                (n0 > a1 + 1.0).then_some(n0)
+            } else {
+                (n1 < a0 - 1.0).then_some(n1)
+            }
+        })
+        .fold(
+            if fwd { b0 } else { b1 },
+            if fwd { f64::min } else { f64::max },
+        );
+    let prev_b = nodes
+        .iter()
+        .filter(|n| !n.dummy)
+        .filter_map(|n| {
+            let (n0, n1, _) = along(n.r);
+            if fwd {
+                (n1 < b0 - 1.0).then_some(n1)
+            } else {
+                (n0 > b1 + 1.0).then_some(n0)
+            }
+        })
+        .fold(
+            if fwd { a1 } else { a0 },
+            if fwd { f64::max } else { f64::min },
+        );
+    let (gap_a, gap_b) = if fwd {
+        (next_a - a1, b0 - prev_b)
+    } else {
+        (a0 - next_a, prev_b - b1)
+    };
+    let off = |gap: f64| (gap * 0.4).min(12.0 + i as f64 * 5.0).max(8.0);
+    let au = if fwd {
+        a1 + off(gap_a)
+    } else {
+        a0 - off(gap_a)
+    };
+    let bu = if fwd {
+        b0 - off(gap_b)
+    } else {
+        b1 + off(gap_b)
+    };
+    let (su, eu) = (if lr { s[1] } else { s[0] }, if lr { e[1] } else { e[0] });
+    let pad = 20.0 + i as f64 * 10.0;
+    [
+        cross(ar).0.min(cross(br).0) - pad,
+        min_v - pad,
+        cross(ar).1.max(cross(br).1) + pad,
+        max_v + pad,
+    ]
+    .into_iter()
+    .map(|tv| collapse(&[s, pt(au, su), pt(au, tv), pt(bu, tv), pt(bu, eu), e]))
+    .collect()
+}
+
 fn choose(paths: Vec<Path>, a: usize, b: usize, nodes: &[Node]) -> Path {
     let first_any = paths.first().cloned().unwrap_or_default();
     let mut clear: Vec<Path> = Vec::new();
@@ -559,6 +659,7 @@ pub fn route(scene: &mut Value) {
             .and_modify(|bb| *bb = union_rect(*bb, c.r))
             .or_insert(c.r);
     }
+    let avoid_detour = edn::record::get(&diagram, "wide").is_some();
     let mut atts: HashMap<String, Vec<(usize, bool, [f64; 2])>> = HashMap::new();
     #[allow(clippy::needless_range_loop)]
     for ei in 0..edges.len() {
@@ -590,6 +691,16 @@ pub fn route(scene: &mut Value) {
             let rows_apart = settle(through_lanes(&nodes[a], &nodes[b], (ft, tt), &[], ends, lr));
             if !hits(&rows_apart, a, b, &nodes) {
                 ps = rows_apart;
+            } else if avoid_detour {
+                let (ff, tf) = flow(nodes[a].r, nodes[b].r, lr);
+                let ends_se = (port(nodes[a].r, ff, ft), port(nodes[b].r, tf, tt));
+                if let Some(clear) = detour_paths(&nodes, a, b, ends_se, i, lr)
+                    .into_iter()
+                    .map(&settle)
+                    .find(|c| !hits(c, a, b, &nodes))
+                {
+                    ps = clear;
+                }
             }
         }
         edges[ei].ps = ps;
@@ -641,9 +752,16 @@ pub fn route(scene: &mut Value) {
         let (s, t) = (e.ps[0], *e.ps.last().unwrap());
         let (ra, rb) = (nodes[e.a].r, nodes[e.b].r);
         let (ft, tt, i, n) = (e.ft, e.tt, e.i, e.n);
+        let (ff, tf) = flow(ra, rb, lr);
+        let fallback_detour = if avoid_detour && face(ra, s) == ff && face(rb, t) == tf {
+            detour_paths(&nodes, e.a, e.b, (s, t), i, lr)
+        } else {
+            Vec::new()
+        };
         let clear = candidates(&nodes[e.a], &nodes[e.b], ft, tt, i, n, &rank_boxes, lr)
             .into_iter()
             .filter(|c| c.len() >= 2)
+            .chain(fallback_detour)
             .map(|c| {
                 let mut c = settle(c, ra, rb);
                 if face(ra, c[0]) == face(ra, s) {

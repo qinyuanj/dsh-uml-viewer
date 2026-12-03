@@ -57,6 +57,32 @@ fn connected_level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)
         .collect()
 }
 
+/// Membership signature of each connected level band sorted descending by level.
+fn band_membership(scene: &Value) -> Vec<(i64, BTreeSet<String>)> {
+    connected_level_bands(scene)
+        .into_iter()
+        .map(|(lv, _, _, ids)| (lv, ids))
+        .collect()
+}
+
+fn assert_directed_vertical_edges(scene: &Value, context: &str) {
+    for e in seq(get(scene, "edges")) {
+        let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
+        let (first_y, last_y) = (ps.first().unwrap()[1], ps.last().unwrap()[1]);
+        if flag(e, "violating") {
+            assert!(
+                first_y > last_y,
+                "{context}: violating routed edge must travel upward"
+            );
+        } else {
+            assert!(
+                first_y < last_y,
+                "{context}: normal routed edge must travel downward"
+            );
+        }
+    }
+}
+
 fn assert_descending_disjoint_bands(scene: &Value, context: &str) {
     let bands = connected_level_bands(scene);
     for pair in bands.windows(2) {
@@ -98,12 +124,6 @@ fn architecture_layer_layout_invariants_hold_across_self_hosted_views() {
         assert_descending_disjoint_bands(wn, &format!("{focus:?} wide aspect 0.4"));
         assert_descending_disjoint_bands(wb, &format!("{focus:?} wide aspect 4.0"));
 
-        let band_membership = |s: &Value| -> Vec<(i64, BTreeSet<String>)> {
-            connected_level_bands(s)
-                .into_iter()
-                .map(|(lv, _, _, ids)| (lv, ids))
-                .collect()
-        };
         assert_eq!(
             band_membership(d),
             band_membership(w),
@@ -116,28 +136,7 @@ fn architecture_layer_layout_invariants_hold_across_self_hosted_views() {
         );
 
         // No wide relationship crosses an unrelated class box or oval.
-        let classes: Vec<(&Value, Rect)> = seq(get(w, "classes"))
-            .iter()
-            .filter(|c| !flag(c, "dummy?"))
-            .filter_map(|c| Some((get(c, "id")?, rect(c)?)))
-            .collect();
-        for e in seq(get(w, "edges")) {
-            let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
-            let ends = [get(e, "from"), get(e, "to")];
-            for (id, r) in &classes {
-                if ends.contains(&Some(*id)) {
-                    continue;
-                }
-                let crosses = ps.windows(2).any(|seg| {
-                    let (p, q) = (seg[0], seg[1]);
-                    p[0].min(q[0]) < r.right()
-                        && p[0].max(q[0]) > r.x
-                        && p[1].min(q[1]) < r.bottom()
-                        && p[1].max(q[1]) > r.y
-                });
-                assert!(!crosses, "{focus:?}: {ends:?} crosses {id:?}");
-            }
-        }
+        assert_no_edge_crosses_unrelated_boxes(w, &format!("{focus:?}"));
 
         // Levels, violations, and rank order match the default layout.
         let levels = |s: &Value| -> HashMap<String, Option<f64>> {
@@ -254,9 +253,16 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
         ("wide-narrow", "{:wide true :aspect 0.3}"),
         ("wide-broad", "{:wide true :aspect 4.0}"),
     ];
+    let mut baseline_bands: Option<Vec<(i64, BTreeSet<String>)>> = None;
     for (label, extra_edn) in extras {
         let scene = scene::document::compile_view(&doc, &[], &[], &parse(extra_edn).unwrap());
         assert_descending_disjoint_bands(&scene, label);
+        let membership = band_membership(&scene);
+        if let Some(first) = &baseline_bands {
+            assert_eq!(first, &membership, "{label}: identical band membership");
+        } else {
+            baseline_bands = Some(membership);
+        }
 
         let app = rect_of(&scene, ":app");
         let api = rect_of(&scene, ":api");
@@ -266,24 +272,69 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
         let core = rect_of(&scene, ":core");
         let util = rect_of(&scene, ":util");
 
-        // Same-level peer components without intra-level order share one horizontal band.
-        assert_same_horizontal_band(api, repo, &format!("{label}: level 1 api vs repo"));
-        assert_same_horizontal_band(repo, gateway, &format!("{label}: level 1 repo vs gateway"));
-        assert_same_horizontal_band(core, util, &format!("{label}: level 0 core vs util"));
+        if label == "wide-narrow" {
+            // `:aspect 0.3` shrinks available canvas width below `[api, repo, gateway]` (440px) and
+            // `[core, util]` (280px), so #185 wraps those wide bands within their own levels without
+            // moving any component across levels or inverting level order.
+            assert_no_edge_crosses_unrelated_boxes(&scene, label);
+            let l1_rows = horizontal_rows(&[api, worker, repo, gateway]);
+            let l0_rows = horizontal_rows(&[core, util]);
+            assert!(
+                l1_rows.len() > 2 && l0_rows.len() > 1,
+                "{label}: narrow aspect wraps overflowing peer bands inside levels (l1={}, l0={})",
+                l1_rows.len(),
+                l0_rows.len()
+            );
+            assert!(
+                worker.bottom() < repo.y,
+                "{label}: intra-level worker->repo order stays downward"
+            );
+            let l1_top = l1_rows[0].iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+            let l1_bottom = l1_rows
+                .last()
+                .unwrap()
+                .iter()
+                .map(|r| r.bottom())
+                .fold(0.0, f64::max);
+            let l0_top = l0_rows[0].iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+            let top_level_gap = l1_top - app.bottom();
+            let bottom_level_gap = l0_top - l1_bottom;
+            for pair in l1_rows.windows(2).chain(l0_rows.windows(2)) {
+                let inner_gap = pair[1].iter().map(|r| r.y).fold(f64::INFINITY, f64::min)
+                    - pair[0].iter().map(|r| r.bottom()).fold(0.0, f64::max);
+                assert!(
+                    inner_gap > 0.0,
+                    "{label}: wrapped intra-band rows stay vertically separated ({inner_gap:.1})"
+                );
+                assert!(
+                    top_level_gap > inner_gap && bottom_level_gap > inner_gap,
+                    "{label}: inter-level gaps ({top_level_gap:.1}, {bottom_level_gap:.1}) > wrap gap ({inner_gap:.1})"
+                );
+            }
+        } else {
+            // Same-level peer components without intra-level order share one horizontal band when width suffices.
+            assert_same_horizontal_band(api, repo, &format!("{label}: level 1 api vs repo"));
+            assert_same_horizontal_band(
+                repo,
+                gateway,
+                &format!("{label}: level 1 repo vs gateway"),
+            );
+            assert_same_horizontal_band(core, util, &format!("{label}: level 0 core vs util"));
 
-        // Intra-level dependency places worker above repo cleanly, with level gap > subrow gap.
-        let subrow_gap = repo.y - worker.bottom();
-        let top_level_gap = worker.y - app.bottom();
-        let bottom_level_gap =
-            core.y.min(util.y) - api.bottom().max(repo.bottom()).max(gateway.bottom());
-        assert!(
-            subrow_gap > 0.0,
-            "{label}: intra-level worker->repo subrow gap should be positive ({subrow_gap:.1})"
-        );
-        assert!(
-            top_level_gap > subrow_gap && bottom_level_gap > subrow_gap,
-            "{label}: inter-level gaps ({top_level_gap:.1}, {bottom_level_gap:.1}) must exceed subrow gap ({subrow_gap:.1})"
-        );
+            // Intra-level dependency places worker above repo cleanly, with level gap > subrow gap.
+            let subrow_gap = repo.y - worker.bottom();
+            let top_level_gap = worker.y - app.bottom();
+            let bottom_level_gap =
+                core.y.min(util.y) - api.bottom().max(repo.bottom()).max(gateway.bottom());
+            assert!(
+                subrow_gap > 0.0,
+                "{label}: intra-level worker->repo subrow gap should be positive ({subrow_gap:.1})"
+            );
+            assert!(
+                top_level_gap > subrow_gap && bottom_level_gap > subrow_gap,
+                "{label}: inter-level gaps ({top_level_gap:.1}, {bottom_level_gap:.1}) must exceed subrow gap ({subrow_gap:.1})"
+            );
+        }
 
         // Normal dependencies flow top-to-bottom; violating dependency flows bottom-to-top.
         assert!(
@@ -294,21 +345,7 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
             core.cy() > app.cy(),
             "{label}: violating dep core->app points up"
         );
-        for e in seq(get(&scene, "edges")) {
-            let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
-            let (first_y, last_y) = (ps.first().unwrap()[1], ps.last().unwrap()[1]);
-            if flag(e, "violating") {
-                assert!(
-                    first_y > last_y,
-                    "{label}: violating routed edge must travel upward"
-                );
-            } else {
-                assert!(
-                    first_y < last_y,
-                    "{label}: normal routed edge must travel downward"
-                );
-            }
-        }
+        assert_directed_vertical_edges(&scene, label);
     }
 
     // Non-hierarchical diagrams supplied with :direction :lr also honor levels TB.
@@ -388,10 +425,7 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
             "{label}: L1 above L0"
         );
 
-        let membership: Vec<(i64, BTreeSet<String>)> = connected_level_bands(&scene)
-            .into_iter()
-            .map(|(lv, _, _, ids)| (lv, ids))
-            .collect();
+        let membership = band_membership(&scene);
         assert_eq!(membership.len(), 3, "{label}: three distinct level bands");
         if let Some(first) = &baseline_bands {
             assert_eq!(
@@ -403,26 +437,13 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
         }
 
         // Normal dependencies point downward; violating dependency points upward.
-        let edges = seq(get(&scene, "edges"));
         assert!(
-            edges.iter().any(|e| flag(e, "violating")),
+            seq(get(&scene, "edges"))
+                .iter()
+                .any(|e| flag(e, "violating")),
             "{label}: proposal marks inward->outward dependency as violating"
         );
-        for e in edges {
-            let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
-            let (first_y, last_y) = (ps.first().unwrap()[1], ps.last().unwrap()[1]);
-            if flag(e, "violating") {
-                assert!(
-                    first_y > last_y,
-                    "{label}: violating proposal dep travels upward"
-                );
-            } else {
-                assert!(
-                    first_y < last_y,
-                    "{label}: normal proposal dep travels downward"
-                );
-            }
-        }
+        assert_directed_vertical_edges(&scene, label);
     }
 
     // Open-layer views (both top-level layer and nested proposal group) also stay vertical TB.
@@ -549,5 +570,469 @@ fn unleveled_wide_view_still_rotates_lr_and_folds() {
     assert!(
         folded_rects[0].right() < folded_rects[1].x,
         "within the first shelf, dependencies still flow left-to-right"
+    );
+}
+
+fn horizontal_rows(rects: &[Rect]) -> Vec<Vec<Rect>> {
+    let mut rows: Vec<Vec<Rect>> = Vec::new();
+    let mut sorted = rects.to_vec();
+    sorted.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+    for r in sorted {
+        match rows.last_mut() {
+            Some(row) if row.iter().any(|p| p.y < r.bottom() && r.y < p.bottom()) => {
+                row.push(r);
+            }
+            _ => rows.push(vec![r]),
+        }
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a.x.total_cmp(&b.x));
+    }
+    rows
+}
+
+fn assert_no_edge_crosses_unrelated_boxes(scene: &Value, context: &str) {
+    let classes: Vec<(&Value, Rect)> = seq(get(scene, "classes"))
+        .iter()
+        .filter(|c| !flag(c, "dummy?"))
+        .filter_map(|c| Some((get(c, "id")?, rect(c)?)))
+        .collect();
+    for e in seq(get(scene, "edges")) {
+        let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
+        let ends = [get(e, "from"), get(e, "to")];
+        for (id, r) in &classes {
+            if ends.contains(&Some(*id)) {
+                continue;
+            }
+            let crosses = ps.windows(2).any(|seg| {
+                let (p, q) = (seg[0], seg[1]);
+                p[0].min(q[0]) < r.right()
+                    && p[0].max(q[0]) > r.x
+                    && p[1].min(q[1]) < r.bottom()
+                    && p[1].max(q[1]) > r.y
+            });
+            assert!(
+                !crosses,
+                "{context}: {ends:?} (points={ps:?}) crosses {id:?} ({r:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn ultra_wide_flat_band_wraps_only_when_exceeding_canvas_width() {
+    let mut classes = String::from(
+        r#"{:id :entry :name "entry" :level 2}
+           {:id :base :name "base" :level 0}"#,
+    );
+    let mut edges = String::from(r#"{:from :base :to :entry :kind :dependency :violating true}"#);
+    for i in 0..12 {
+        classes.push_str(&format!(" {{:id :peer{i} :name \"peer{i:02}\" :level 1}}"));
+        edges.push_str(&format!(
+            " {{:from :entry :to :peer{i} :kind :dependency}} \
+              {{:from :peer{i} :to :base :kind :dependency}}"
+        ));
+    }
+    let doc = scene::ir::read_document(&format!(
+        r#"{{:hierarchical true
+             :title "UltraWideFlat"
+             :levels [[base] [{}] [entry]]
+             :classes [{classes}]
+             :edges [{edges}]}}"#,
+        (0..12)
+            .map(|i| format!("peer{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    ))
+    .unwrap();
+
+    let default_scene = scene::document::compile_view(&doc, &[], &[], &parse("{}").unwrap());
+    let broad_scene =
+        scene::document::compile_view(&doc, &[], &[], &parse("{:wide true :aspect 4.0}").unwrap());
+    let wide_scene = scene::document::compile_view(&doc, &[], &[], &parse("{:wide true}").unwrap());
+    let narrow_scene =
+        scene::document::compile_view(&doc, &[], &[], &parse("{:wide true :aspect 0.8}").unwrap());
+
+    let peer_ids: Vec<String> = (0..12).map(|i| format!(":peer{i}")).collect();
+    let expected_bands = band_membership(&default_scene);
+    assert_eq!(3, expected_bands.len());
+
+    // Default and wide-enough canvas keep the level-1 band as a single row at natural width.
+    for (label, scene) in [("default", &default_scene), ("broad", &broad_scene)] {
+        assert_descending_disjoint_bands(scene, label);
+        assert_eq!(expected_bands, band_membership(scene), "{label}: bands");
+        let peer_rects: Vec<Rect> = peer_ids.iter().map(|id| rect_of(scene, id)).collect();
+        let rows = horizontal_rows(&peer_rects);
+        assert_eq!(1, rows.len(), "{label}: fits on one horizontal row");
+        assert_eq!(12, rows[0].len(), "{label}: all peers on one row");
+        for pair in rows[0].windows(2) {
+            assert!(
+                pair[0].right() <= pair[1].x,
+                "{label}: boxes in row do not overlap"
+            );
+        }
+    }
+
+    // Default wide canvas (~1220px wide) wraps the 12-box band (~1880px wide) strictly within level 1.
+    let mut prev_rows = 1usize;
+    for (label, scene) in [("wide", &wide_scene), ("narrow", &narrow_scene)] {
+        assert_descending_disjoint_bands(scene, label);
+        assert_eq!(
+            expected_bands,
+            band_membership(scene),
+            "{label}: wrapping never alters band membership or level order"
+        );
+        assert_no_edge_crosses_unrelated_boxes(scene, label);
+
+        let entry = rect_of(scene, ":entry");
+        let base = rect_of(scene, ":base");
+        let peer_rects: Vec<Rect> = peer_ids.iter().map(|id| rect_of(scene, id)).collect();
+        let rows = horizontal_rows(&peer_rects);
+        assert!(
+            rows.len() >= 2 && rows.len() >= prev_rows,
+            "{label}: overflowing band wraps within level 1 (rows={}, prev={prev_rows})",
+            rows.len()
+        );
+        prev_rows = rows.len();
+
+        for row in &rows {
+            for pair in row.windows(2) {
+                assert!(
+                    pair[0].right() <= pair[1].x,
+                    "{label}: boxes inside a wrapped row do not overlap"
+                );
+            }
+        }
+        for pair in rows.windows(2) {
+            let upper_bottom = pair[0].iter().map(|r| r.bottom()).fold(0.0, f64::max);
+            let lower_top = pair[1].iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
+            let inner_gap = lower_top - upper_bottom;
+            assert!(
+                inner_gap > 0.0,
+                "{label}: wrapped rows inside band stay vertically separated ({inner_gap:.1})"
+            );
+            let top_gap =
+                rows[0].iter().map(|r| r.y).fold(f64::INFINITY, f64::min) - entry.bottom();
+            let bot_gap = base.y
+                - rows
+                    .last()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.bottom())
+                    .fold(0.0, f64::max);
+            assert!(
+                top_gap > inner_gap && bot_gap > inner_gap,
+                "{label}: inter-level gaps ({top_gap:.1}, {bot_gap:.1}) exceed intra-band wrap gap ({inner_gap:.1})"
+            );
+        }
+
+        assert_directed_vertical_edges(scene, label);
+    }
+}
+
+#[test]
+fn ultra_wide_band_prefers_intra_level_sublayer_boundaries_when_wrapping() {
+    // Level 1 contains a 4-tier intra-level dependency chain (raw_sub = 3, 2, 1, 0):
+    // a0..a3 -> b0..b3 -> c0..c1 -> d0..d1, flanked by level 2 (:top) and level 0 (:u0, :u1 -> :v0..:v9).
+    let mut classes = String::from(r#"{:id :top :name "top" :level 2}"#);
+    let mut edges = String::new();
+    let mut level1_members = Vec::new();
+    for i in 0..4 {
+        classes.push_str(&format!(
+            " {{:id :a{i} :name \"subA{i}\" :level 1}} {{:id :b{i} :name \"subB{i}\" :level 1}}"
+        ));
+        level1_members.push(format!("a{i}"));
+        level1_members.push(format!("b{i}"));
+        edges.push_str(&format!(
+            " {{:from :top :to :a{i} :kind :dependency}} \
+              {{:from :a{i} :to :b{i} :kind :dependency}}"
+        ));
+    }
+    for i in 0..2 {
+        classes.push_str(&format!(
+            " {{:id :c{i} :name \"subC{i}\" :level 1}} {{:id :d{i} :name \"subD{i}\" :level 1}}"
+        ));
+        level1_members.push(format!("c{i}"));
+        level1_members.push(format!("d{i}"));
+        edges.push_str(&format!(
+            " {{:from :b{i} :to :c{i} :kind :dependency}} \
+              {{:from :b{} :to :c{i} :kind :dependency}} \
+              {{:from :c{i} :to :d{i} :kind :dependency}}",
+            i + 2
+        ));
+    }
+    // Level 0 combines a narrow upper sublayer (u0..u1) with an overflowing lower sublayer (v0..v9).
+    let mut level0_members = Vec::new();
+    for i in 0..2 {
+        classes.push_str(&format!(" {{:id :u{i} :name \"up{i}\" :level 0}}"));
+        level0_members.push(format!("u{i}"));
+        edges.push_str(&format!(
+            " {{:from :d{i} :to :u{i} :kind :dependency}} \
+              {{:from :u{i} :to :v0 :kind :dependency}}"
+        ));
+    }
+    for i in 0..10 {
+        classes.push_str(&format!(" {{:id :v{i} :name \"leaf{i:02}\" :level 0}}"));
+        level0_members.push(format!("v{i}"));
+        edges.push_str(&format!(
+            " {{:from :u{} :to :v{i} :kind :dependency}}",
+            i % 2
+        ));
+    }
+
+    let doc = scene::ir::read_document(&format!(
+        r#"{{:hierarchical true
+             :title "SublayerWrap"
+             :levels [[{}] [{}] [top]]
+             :classes [{classes}]
+             :edges [{edges}]}}"#,
+        level0_members.join(" "),
+        level1_members.join(" "),
+    ))
+    .unwrap();
+
+    let default_scene = scene::document::compile_view(&doc, &[], &[], &parse("{}").unwrap());
+    let broad_scene =
+        scene::document::compile_view(&doc, &[], &[], &parse("{:wide true :aspect 4.0}").unwrap());
+    let wide_scene = scene::document::compile_view(&doc, &[], &[], &parse("{:wide true}").unwrap());
+
+    let expected_bands = band_membership(&default_scene);
+    assert_eq!(3, expected_bands.len());
+
+    // Broad aspect leaves level 0's 10-node sublayer on 1 row and merged level-1 top tiers unsplit.
+    assert_descending_disjoint_bands(&broad_scene, "broad");
+    assert_eq!(
+        expected_bands,
+        band_membership(&broad_scene),
+        "broad: bands"
+    );
+    let broad_v_rects: Vec<Rect> = (0..10)
+        .map(|i| rect_of(&broad_scene, &format!(":v{i}")))
+        .collect();
+    assert_eq!(
+        1,
+        horizontal_rows(&broad_v_rects).len(),
+        "broad: v0..v9 fit 1 row"
+    );
+
+    // Default wide canvas (~1220px):
+    // 1. Over-wide top clamped tier (a0..a3 + b0..b3 = 1240px) breaks cleanly at sublayers() boundary: all a's strictly above all b's!
+    // 2. Over-wide v0..v9 wraps inside level 0 strictly below u0..u1.
+    assert_descending_disjoint_bands(&wide_scene, "wide");
+    assert_eq!(expected_bands, band_membership(&wide_scene), "wide: bands");
+    assert_no_edge_crosses_unrelated_boxes(&wide_scene, "wide");
+
+    let a_rects: Vec<Rect> = (0..4)
+        .map(|i| rect_of(&wide_scene, &format!(":a{i}")))
+        .collect();
+    let b_rects: Vec<Rect> = (0..4)
+        .map(|i| rect_of(&wide_scene, &format!(":b{i}")))
+        .collect();
+    let c_rects: Vec<Rect> = (0..2)
+        .map(|i| rect_of(&wide_scene, &format!(":c{i}")))
+        .collect();
+    let d_rects: Vec<Rect> = (0..2)
+        .map(|i| rect_of(&wide_scene, &format!(":d{i}")))
+        .collect();
+    assert_eq!(
+        1,
+        horizontal_rows(&a_rects).len(),
+        "all a0..a3 share one row"
+    );
+    assert_eq!(
+        1,
+        horizontal_rows(&b_rects).len(),
+        "all b0..b3 share one row"
+    );
+    assert!(
+        a_rects.iter().map(|r| r.bottom()).fold(0.0, f64::max)
+            < b_rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min),
+        "sublayers() split puts entire caller tier a0..a3 strictly above b0..b3"
+    );
+    assert!(
+        b_rects.iter().map(|r| r.bottom()).fold(0.0, f64::max)
+            < c_rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min),
+        "b0..b3 strictly above c0..c1"
+    );
+    assert!(
+        c_rects.iter().map(|r| r.bottom()).fold(0.0, f64::max)
+            < d_rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min),
+        "c0..c1 strictly above d0..d1"
+    );
+
+    let u_rects: Vec<Rect> = (0..2)
+        .map(|i| rect_of(&wide_scene, &format!(":u{i}")))
+        .collect();
+    let v_rects: Vec<Rect> = (0..10)
+        .map(|i| rect_of(&wide_scene, &format!(":v{i}")))
+        .collect();
+    assert_eq!(1, horizontal_rows(&u_rects).len(), "u0..u1 stay on 1 row");
+    let v_rows = horizontal_rows(&v_rects);
+    assert!(v_rows.len() >= 2, "v0..v9 wrap inside level 0");
+    assert!(
+        u_rects.iter().map(|r| r.bottom()).fold(0.0, f64::max)
+            < v_rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min),
+        "u0..u1 sit above all wrapped v0..v9 rows"
+    );
+
+    // Inter-level gap remains strictly larger than intra-band sublayer/wrap gaps.
+    let subrow_gap = b_rects[0].y - a_rects[0].bottom();
+    let top_gap = a_rects[0].y - rect_of(&wide_scene, ":top").bottom();
+    let mid_bot_gap = u_rects[0].y - d_rects[0].bottom();
+    assert!(
+        top_gap > subrow_gap && mid_bot_gap > subrow_gap,
+        "inter-level gaps ({top_gap:.1}, {mid_bot_gap:.1}) > subrow gap ({subrow_gap:.1})"
+    );
+    assert!(
+        seq(get(&wide_scene, "edges"))
+            .iter()
+            .all(|e| !flag(e, "violating")),
+        "fixture has only downward dependencies"
+    );
+    assert_directed_vertical_edges(&wide_scene, "wide");
+}
+
+#[test]
+fn proposal_view_and_open_layer_wrap_ultra_wide_bands_within_their_layer() {
+    let mut classes = String::from(
+        r#"{:id :edge.http :name "HttpAdapter"}
+           {:id :domain.model :name "DomainModel"}
+           {:id :app.sub0 :name "SubFlowZero"}
+           {:id :app.sub1 :name "SubFlowOne"}"#,
+    );
+    let mut edges = String::from(
+        r#"{:from :app.sub0 :to :domain.model :kind :dependency}
+           {:from :app.sub1 :to :domain.model :kind :dependency}
+           {:from :domain.model :to :edge.http :kind :dependency}"#,
+    );
+    let mut usecase_nses = Vec::new();
+    for i in 0..12 {
+        classes.push_str(&format!(
+            " {{:id :app.u{i} :name \"UseCaseHandler{i:02}\"}}"
+        ));
+        usecase_nses.push(format!(":app.u{i}"));
+        edges.push_str(&format!(
+            " {{:from :edge.http :to :app.u{i} :kind :dependency}} \
+              {{:from :app.u{i} :to :app.sub{} :kind :dependency}}",
+            i % 2
+        ));
+    }
+    usecase_nses.push(":app.sub0".into());
+    usecase_nses.push(":app.sub1".into());
+    let doc = scene::ir::read_document(&format!(
+        r#"{{:hierarchical true
+             :title "WideProposal"
+             :classes [{classes}]
+             :edges [{edges}]
+             :proposals [{{:id :clean
+                           :name "Clean"
+                           :layers [{{:id :core :label "Core" :nses [:domain.model]}}
+                                    {{:id :usecases :label "UseCases" :nses [{}]}}
+                                    {{:id :adapters :label "Adapters" :nses [:edge.http]}}]}}]}}"#,
+        usecase_nses.join(" ")
+    ))
+    .unwrap();
+
+    let default_scene =
+        scene::document::compile_view(&doc, &[], &[], &parse("{:proposal true}").unwrap());
+    let broad_scene = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :wide true :aspect 4.0}").unwrap(),
+    );
+    let wide_scene = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :wide true}").unwrap(),
+    );
+    let narrow_scene = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :wide true :aspect 0.8}").unwrap(),
+    );
+
+    let expected_bands = band_membership(&default_scene);
+    assert_eq!(3, expected_bands.len());
+
+    let uc_ids: Vec<String> = (0..12).map(|i| format!(":app.u{i}")).collect();
+    for (label, scene) in [("default", &default_scene), ("broad", &broad_scene)] {
+        assert_descending_disjoint_bands(scene, label);
+        assert_eq!(expected_bands, band_membership(scene), "{label}: bands");
+        let uc_rects: Vec<Rect> = uc_ids.iter().map(|id| rect_of(scene, id)).collect();
+        assert_eq!(
+            1,
+            horizontal_rows(&uc_rects).len(),
+            "{label}: 12 usecases fit 1 row when width suffices"
+        );
+    }
+
+    let mut prev_rows = 1usize;
+    for (label, scene) in [("wide", &wide_scene), ("narrow", &narrow_scene)] {
+        assert_descending_disjoint_bands(scene, label);
+        assert_eq!(
+            expected_bands,
+            band_membership(scene),
+            "{label}: proposal wrapping preserves layer membership & order"
+        );
+        assert_no_edge_crosses_unrelated_boxes(scene, label);
+
+        let uc_rects: Vec<Rect> = uc_ids.iter().map(|id| rect_of(scene, id)).collect();
+        let rows = horizontal_rows(&uc_rects);
+        assert!(
+            rows.len() >= 2 && rows.len() >= prev_rows,
+            "{label}: overflowing proposal layer wraps within UseCases (rows={}, prev={prev_rows})",
+            rows.len()
+        );
+        prev_rows = rows.len();
+
+        let sub_top = rect_of(scene, ":app.sub0")
+            .y
+            .min(rect_of(scene, ":app.sub1").y);
+        let uc_bottom = uc_rects.iter().map(|r| r.bottom()).fold(0.0, f64::max);
+        assert!(
+            uc_bottom < sub_top,
+            "{label}: wrapped UseCases caller rows stay above intra-layer sub0/sub1"
+        );
+        let http = rect_of(scene, ":edge.http");
+        let model = rect_of(scene, ":domain.model");
+        assert!(
+            http.bottom() < uc_rects.iter().map(|r| r.y).fold(f64::INFINITY, f64::min),
+            "{label}: Adapters strictly above wrapped UseCases"
+        );
+        assert!(
+            rect_of(scene, ":app.sub0")
+                .bottom()
+                .max(rect_of(scene, ":app.sub1").bottom())
+                < model.y,
+            "{label}: UseCases strictly above Core"
+        );
+
+        assert_directed_vertical_edges(scene, label);
+    }
+
+    let open_wide = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :open-layer :proposal.usecases :wide true}").unwrap(),
+    );
+    assert_eq!(
+        get(get(&open_wide, "diagram").unwrap(), "direction").and_then(local_name),
+        Some("tb")
+    );
+    let open_uc: Vec<Rect> = uc_ids.iter().map(|id| rect_of(&open_wide, id)).collect();
+    assert!(
+        horizontal_rows(&open_uc).len() >= 2,
+        "open-layer UseCases also wraps overflowing band internally"
+    );
+    assert!(
+        open_uc.iter().map(|r| r.bottom()).fold(0.0, f64::max)
+            < rect_of(&open_wide, ":app.sub0")
+                .y
+                .min(rect_of(&open_wide, ":app.sub1").y),
+        "open-layer wrapped rows preserve intra-layer sublayer order"
     );
 }

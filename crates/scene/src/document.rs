@@ -54,14 +54,14 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
         let mut view = if let (Some(pid), Some(layer)) = (&pid, &layer)
             && focus.is_empty()
         {
-            H::layer_view(&doc, Some(pid), layer)
+            with_wide_layout(H::layer_view(&doc, Some(pid), layer), extra, false)
         } else if let Some(pid) = &pid
             && focus.is_empty()
             && !ps.is_empty()
         {
-            H::proposal_view(&doc, Some(pid))
+            with_wide_layout(H::proposal_view(&doc, Some(pid)), extra, false)
         } else {
-            with_wide_layout(H::view_at(&doc, focus), extra)
+            with_wide_layout(H::view_at(&doc, focus), extra, true)
         };
         if edn::record::flag(extra, "wide") {
             edn::record::put(&mut view, "uniform-ovals", Value::Bool(true));
@@ -75,18 +75,27 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
     compose::compile_document(&doc)
 }
 
+/// Default canvas height in world px at zoom 1.0 (1500×920 window less chrome).
+pub(crate) const WIDE_HEIGHT: f64 = 884.0;
+
 /// Width over height of the canvas the wide layout fits by default: the
 /// viewer's 1500×920 window less its inspector and chrome (1220×884).
-pub const WIDE_ASPECT: f64 = 1220.0 / 884.0;
+pub const WIDE_ASPECT: f64 = 1220.0 / WIDE_HEIGHT;
 
-fn with_wide_layout(mut view: Value, extra: &Value) -> Value {
-    // Only unleveled views rotate LR and aspect-fold under wide mode (#183).
-    if edn::record::flag(extra, "wide") && !crate::layout::has_levels(&view) {
+fn with_wide_layout(mut view: Value, extra: &Value, allow_lr: bool) -> Value {
+    // Only unleveled source-tree views rotate LR under wide mode (#183);
+    // leveled source and proposal views stay TB and receive :wide for intra-band wrapping (#185).
+    if edn::record::flag(extra, "wide") {
         let aspect = get(extra, "aspect")
             .and_then(edn::record::num)
             .unwrap_or(WIDE_ASPECT);
-        edn::record::put(&mut view, "direction", Value::keyword("lr"));
-        edn::record::put(&mut view, "wide", numval(aspect));
+        let leveled = crate::layout::has_levels(&view);
+        if allow_lr && !leveled {
+            edn::record::put(&mut view, "direction", Value::keyword("lr"));
+        }
+        if leveled || allow_lr {
+            edn::record::put(&mut view, "wide", numval(aspect));
+        }
     }
     view
 }
