@@ -17,10 +17,10 @@ Local `python -I scripts/check.py --affected` imports the exact same solver.
 
 | Tier | Where | Runs |
 | --- | --- | --- |
-| 0 | `changes` | the unified dependency-graph classifier alone, so a pure documentation change takes no Windows runner |
-| 1 | `windows-fast`, `typescript` | `cargo fmt`, `cargo clippy --workspace --all-targets --all-features`, `scripts/check.py --fast`, and the TypeScript type check, unit tests, build and manifest validation |
-| 2 | `windows-hermetic`, `windows-mutate`, `panel-e2e`, and `package-release` `assemble` | consolidated native Windows hermetic suite, self-hosting quality refresh (`crap`, differential `mutate`, gated `ir`), and browser/package acceptance |
-| 3 | `toolchain-crapper`, `toolchain-mutator`, `upgrade_e2e`, and full-matrix fallback | external 7-language contract tests (`--features toolchain-contract --test toolchain_contract`, throttled by `.config/nextest.toml` `test-groups`) and live next-patch upgrade acceptance; triggered on direct touch in Presubmit and always on non-docs `main` push, `schedule`, `workflow_dispatch`, `v*` tag push, or fail-closed fallback |
+| 0 | `changes` | the unified dependency-graph classifier alone on `ubuntu-latest`, so a pure documentation change takes no Windows runner |
+| 1 | `windows-fast`, `typescript`, PR `windows-hermetic` (`--no-release`) | fast presubmit checks: `cargo fmt`, `cargo clippy --workspace --all-targets --all-features`, `scripts/check.py --fast`, TypeScript type check / unit tests / build / manifest, and hermetic Rust `nextest` + doctests without a release build |
+| 2 | `windows-hermetic` (full), `windows-mutate`, `panel-e2e` (3 shards), and `package-release` `assemble` | post-submit (`main` push, nightly `schedule`, `v*` tag, `workflow_dispatch`, or PR with the `full-ci` label): full release build + hermetic suite, self-hosting quality refresh (`crap`, differential `mutate`, gated `ir`), sharded browser/package acceptance, and offline package assembly |
+| 3 | `toolchain-crapper`, `toolchain-mutator`, `upgrade_e2e`, and full-matrix fallback | post-submit (`main` push, nightly `schedule`, `v*` tag, `workflow_dispatch`, PR with `full-ci` label, or CI control-plane/fail-closed fallback): external 7-language contract tests (`--features toolchain-contract --test toolchain_contract`, throttled by `.config/nextest.toml` `test-groups`) and live next-patch upgrade acceptance |
 
 ## Lanes
 
@@ -53,11 +53,11 @@ invokes), while `.metrics/**` and `examples/uml-viewer.policy.edn` do route
 
 ## Coupled documents
 
-| Document | Why | Lanes |
+| Document | Why | Lanes (PR / `main` push) |
 | --- | --- | --- |
-| `docs/companion-rules.md` | `packages/host/src/prompt.ts` imports it as text into `lib/host.js`, and `.gitattributes` keeps its bytes LF | `fast`, `typescript`, `panel_e2e`, `mutate_refresh`, `release` |
-| `docs/plugin-development.md` | `scripts/package.mjs` and `scripts/release.mjs` put it in the main archive | `fast`, `typescript`, `panel_e2e`, `upgrade_e2e`, `release` |
-| `README.md` | npm packs it unconditionally, and `scripts/package-version.test.mjs` copies it | `fast`, `typescript`, `panel_e2e`, `upgrade_e2e`, `release` |
+| `docs/companion-rules.md` | `packages/host/src/prompt.ts` imports it as text into `lib/host.js`, and `.gitattributes` keeps its bytes LF | PR: `fast`, `typescript` · `main`: full post-submit |
+| `docs/plugin-development.md` | `scripts/package.mjs` and `scripts/release.mjs` put it in the main archive | PR: `fast`, `typescript` · `main`: full post-submit |
+| `README.md` | npm packs it unconditionally, and `scripts/package-version.test.mjs` copies it | PR: `fast`, `typescript` · `main`: full post-submit |
 
 ## Adding a path
 
