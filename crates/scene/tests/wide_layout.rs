@@ -3,7 +3,7 @@ use crate::common;
 use edn::record::{flag, get, local_name, num, seq};
 use edn::{Value, parse};
 use scene::{Rect, vec2};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn rect(v: &Value) -> Option<Rect> {
     get(v, "rect").and_then(Rect::from_value)
@@ -13,18 +13,9 @@ fn key(v: &Value) -> String {
     edn::encode(v).unwrap()
 }
 
-/// Group connected, non-dummy, non-foreign leveled classes by integer level,
+/// Group non-dummy, non-foreign leveled classes by integer level,
 /// returning `(level, y_min, y_max, member_ids)` sorted descending by level.
-fn connected_level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)> {
-    let mut connected: HashSet<String> = HashSet::new();
-    for e in seq(get(scene, "edges")) {
-        if let Some(f) = get(e, "from") {
-            connected.insert(key(f));
-        }
-        if let Some(t) = get(e, "to") {
-            connected.insert(key(t));
-        }
-    }
+fn level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)> {
     let mut by_level: BTreeMap<i64, (f64, f64, BTreeSet<String>)> = BTreeMap::new();
     for c in seq(get(scene, "classes")) {
         if flag(c, "dummy?") || flag(c, "foreign") {
@@ -34,9 +25,6 @@ fn connected_level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)
             continue;
         };
         let id_key = key(id);
-        if !connected.contains(&id_key) {
-            continue;
-        }
         let Some(lv) = get(c, "level").and_then(num) else {
             continue;
         };
@@ -57,9 +45,9 @@ fn connected_level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)
         .collect()
 }
 
-/// Membership signature of each connected level band sorted descending by level.
+/// Membership signature of each level band sorted descending by level.
 fn band_membership(scene: &Value) -> Vec<(i64, BTreeSet<String>)> {
-    connected_level_bands(scene)
+    level_bands(scene)
         .into_iter()
         .map(|(lv, _, _, ids)| (lv, ids))
         .collect()
@@ -84,7 +72,7 @@ fn assert_directed_vertical_edges(scene: &Value, context: &str) {
 }
 
 fn assert_descending_disjoint_bands(scene: &Value, context: &str) {
-    let bands = connected_level_bands(scene);
+    let bands = level_bands(scene);
     for pair in bands.windows(2) {
         let (hi_lv, _, hi_bottom, _) = &pair[0];
         let (lo_lv, lo_top, _, _) = &pair[1];
@@ -124,6 +112,27 @@ fn architecture_layer_layout_invariants_hold_across_self_hosted_views() {
         assert_descending_disjoint_bands(wn, &format!("{focus:?} wide aspect 0.4"));
         assert_descending_disjoint_bands(wb, &format!("{focus:?} wide aspect 4.0"));
 
+        for (tag, scene) in [
+            ("default", d),
+            ("wide", w),
+            ("wide aspect 0.4", wn),
+            ("wide aspect 4.0", wb),
+        ] {
+            if let Some((_, _, lowest_bottom, _)) = level_bands(scene).last() {
+                for c in seq(get(scene, "classes")) {
+                    if flag(c, "foreign")
+                        && let Some(r) = rect(c)
+                    {
+                        assert!(
+                            *lowest_bottom < r.y,
+                            "{focus:?} {tag}: foreign oval {:?} (y={:.1}) should sit below innermost layer bottom ({lowest_bottom:.1})",
+                            get(c, "id"),
+                            r.y
+                        );
+                    }
+                }
+            }
+        }
         assert_eq!(
             band_membership(d),
             band_membership(w),
@@ -411,9 +420,23 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
         let worker = rect_of(&scene, ":app.worker");
         let model = rect_of(&scene, ":domain.model");
 
-        // Same-layer components share a horizontal band.
-        assert_same_horizontal_band(http, cli, &format!("{label}: adapters band"));
-        assert_same_horizontal_band(flows, worker, &format!("{label}: usecases band"));
+        if label == "wide-narrow" {
+            // `:aspect 0.3` (265.2px) is narrower than 2-box layers (280px), so #185 wraps inside each
+            // layer while keeping Adapters (L2) > UseCases (L1) > Core (L0) cleanly disjoint.
+            assert_no_edge_crosses_unrelated_boxes(&scene, label);
+            assert!(
+                horizontal_rows(&[http, cli]).len() > 1,
+                "{label}: narrow aspect wraps Adapters band internally"
+            );
+            assert!(
+                horizontal_rows(&[flows, worker]).len() > 1,
+                "{label}: narrow aspect wraps UseCases band internally"
+            );
+        } else {
+            // Same-layer components share a horizontal band when width suffices.
+            assert_same_horizontal_band(http, cli, &format!("{label}: adapters band"));
+            assert_same_horizontal_band(flows, worker, &format!("{label}: usecases band"));
+        }
 
         // Outermost (Adapters, level 2) -> middle (UseCases, level 1) -> innermost (Core, level 0).
         assert!(
@@ -487,17 +510,9 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
         &[],
         &parse("{:proposal true :wide true :declutter :classes}").unwrap(),
     );
-    let pkg_rect = |pkg_id: &str| {
-        let want = parse(pkg_id).unwrap();
-        seq(get(&collapsed, "packages"))
-            .iter()
-            .find(|p| get(p, "id") == Some(&want))
-            .and_then(rect)
-            .unwrap_or_else(|| panic!("missing package rect for {pkg_id}"))
-    };
-    let p_adapters = pkg_rect(":proposal.adapters");
-    let p_usecases = pkg_rect(":proposal.usecases");
-    let p_core = pkg_rect(":proposal.core");
+    let p_adapters = package_rect_of(&collapsed, ":proposal.adapters");
+    let p_usecases = package_rect_of(&collapsed, ":proposal.usecases");
+    let p_core = package_rect_of(&collapsed, ":proposal.core");
     assert!(
         p_adapters.bottom() < p_usecases.y && p_usecases.bottom() < p_core.y,
         "decluttered proposal packages stack outermost->innermost: {p_adapters:?}, {p_usecases:?}, {p_core:?}"
@@ -571,6 +586,438 @@ fn unleveled_wide_view_still_rotates_lr_and_folds() {
         folded_rects[0].right() < folded_rects[1].x,
         "within the first shelf, dependencies still flow left-to-right"
     );
+}
+
+#[test]
+fn isolated_leveled_components_stay_at_end_of_their_layer_band() {
+    let source_doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "WithIsolated"
+            :levels [[base] [mid] [top]]
+            :classes [{:id :orphan_ui :name "OrphanUi" :level 2}
+                      {:id :app :name "App" :level 2}
+                      {:id :orphan_mid_first :name "OrphanMidFirst" :level 1}
+                      {:id :worker :name "Worker" :level 1}
+                      {:id :repo :name "Repo" :level 1}
+                      {:id :orphan_mid_last :name "OrphanMidLast" :level 1}
+                      {:id :lonely_base :name "LonelyBase" :level 0}]
+            :edges [{:from :app :to :worker :kind :dependency}
+                    {:from :worker :to :repo :kind :dependency}]}"#,
+    )
+    .unwrap();
+
+    for (label, extra_edn) in [
+        ("default", "{}"),
+        ("wide", "{:wide true}"),
+        ("wide-narrow", "{:wide true :aspect 0.3}"),
+        ("wide-broad", "{:wide true :aspect 4.0}"),
+    ] {
+        let scene =
+            scene::document::compile_view(&source_doc, &[], &[], &parse(extra_edn).unwrap());
+        assert_descending_disjoint_bands(&scene, label);
+
+        let orphan_ui = rect_of(&scene, ":orphan_ui");
+        let app = rect_of(&scene, ":app");
+        let orphan_mid_first = rect_of(&scene, ":orphan_mid_first");
+        let worker = rect_of(&scene, ":worker");
+        let repo = rect_of(&scene, ":repo");
+        let orphan_mid_last = rect_of(&scene, ":orphan_mid_last");
+        let lonely_base = rect_of(&scene, ":lonely_base");
+
+        assert!(
+            worker.bottom() < repo.y,
+            "{label}: intra-level worker above repo"
+        );
+        if label == "wide-narrow" {
+            // `:aspect 0.3` (265.2px) wraps multi-box bands internally, preserving trailing order of isolated components.
+            assert!(
+                app.bottom() < orphan_ui.y,
+                "{label}: wrapped level 2 keeps isolated :orphan_ui after connected :app"
+            );
+            assert!(
+                app.bottom().max(orphan_ui.bottom()) < worker.y,
+                "{label}: wrapped level 2 stays strictly above level 1"
+            );
+            assert!(
+                repo.bottom() < orphan_mid_first.y && orphan_mid_first.bottom() < orphan_mid_last.y,
+                "{label}: wrapped level 1 trailing subrows keep connected :repo before isolated nodes"
+            );
+        } else {
+            // Isolated top-level node stays in level 2 band, placed after connected peer `:app`.
+            assert_same_horizontal_band(
+                app,
+                orphan_ui,
+                &format!("{label}: level 2 app vs orphan_ui"),
+            );
+            assert!(
+                app.right() < orphan_ui.x,
+                "{label}: isolated :orphan_ui should sit after connected :app (app={app:?}, orphan_ui={orphan_ui:?})"
+            );
+
+            // Isolated mid-level nodes sit in the trailing subrow of level 1 after connected `:repo`.
+            assert_same_horizontal_band(
+                repo,
+                orphan_mid_first,
+                &format!("{label}: level 1 repo vs orphan_mid_first"),
+            );
+            assert_same_horizontal_band(
+                orphan_mid_first,
+                orphan_mid_last,
+                &format!("{label}: level 1 orphan_mid_first vs orphan_mid_last"),
+            );
+            assert!(
+                repo.right() < orphan_mid_first.x && orphan_mid_first.right() < orphan_mid_last.x,
+                "{label}: isolated mid-level nodes trail connected :repo in order"
+            );
+        }
+
+        // Level populated solely by an isolated component still stays in its level 0 band.
+        let level1_bottom = worker
+            .bottom()
+            .max(repo.bottom())
+            .max(orphan_mid_first.bottom())
+            .max(orphan_mid_last.bottom());
+        assert!(
+            level1_bottom < lonely_base.y,
+            "{label}: level 0 lonely_base sits strictly below level 1 ({level1_bottom:.1} < {:.1})",
+            lonely_base.y
+        );
+    }
+
+    // Multi-package proposal views also treat cross-package edges as connected and place isolated
+    // members at the trailing end of their own layer band.
+    let proposal_doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "ProposalIsolated"
+            :classes [{:id :domain.core :name "Core"}
+                      {:id :edge.iso :name "IsoEdge"}
+                      {:id :edge.api :name "Api"}
+                      {:id :edge.store :name "Store"}]
+            :edges [{:from :edge.api :to :domain.core :kind :dependency}
+                    {:from :edge.store :to :domain.core :kind :dependency}]
+            :proposals [{:id :clean
+                         :name "Clean"
+                         :layers [{:id :domain :label "Domain" :nses [:domain.core]}
+                                  {:id :edge :label "Edge"
+                                   :nses [:edge.iso :edge.api :edge.store]}]}]}"#,
+    )
+    .unwrap();
+
+    for (label, extra_edn) in [
+        ("proposal-default", "{:proposal true}"),
+        ("proposal-wide", "{:proposal true :wide true}"),
+    ] {
+        let scene =
+            scene::document::compile_view(&proposal_doc, &[], &[], &parse(extra_edn).unwrap());
+        let api = rect_of(&scene, ":edge.api");
+        let store = rect_of(&scene, ":edge.store");
+        let iso = rect_of(&scene, ":edge.iso");
+        let core = rect_of(&scene, ":domain.core");
+
+        assert_same_horizontal_band(api, store, &format!("{label}: api vs store"));
+        assert_same_horizontal_band(store, iso, &format!("{label}: store vs iso"));
+        assert!(
+            api.right() < iso.x && store.right() < iso.x,
+            "{label}: isolated :edge.iso sits at trailing end of edge band (api={api:?}, store={store:?}, iso={iso:?})"
+        );
+        assert!(
+            api.bottom().max(store.bottom()).max(iso.bottom()) < core.y,
+            "{label}: edge band above domain"
+        );
+    }
+}
+
+fn foreign_ovals(scene: &Value) -> Vec<(String, Rect)> {
+    seq(get(scene, "classes"))
+        .iter()
+        .filter(|c| flag(c, "foreign"))
+        .filter_map(|c| Some((key(get(c, "id")?), rect(c)?)))
+        .collect()
+}
+
+fn package_rect_of(scene: &Value, id: &str) -> Rect {
+    let want = parse(id).unwrap();
+    seq(get(scene, "packages"))
+        .iter()
+        .find(|p| get(p, "id") == Some(&want))
+        .and_then(rect)
+        .unwrap_or_else(|| panic!("missing package rect for {id}"))
+}
+
+#[test]
+fn foreign_ovals_sit_in_own_bottom_band_without_widening_project_layers() {
+    let baseline_doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "ForeignBaseline"
+            :levels [[core] [api store] [app]]
+            :classes [{:id :app :name "App" :level 2}
+                      {:id :api :name "Api" :level 1}
+                      {:id :store :name "Store" :level 1}
+                      {:id :core :name "Core" :level 0}
+                      {:id :ext_a :name "AlphaExternalGatewayPkg" :foreign true}]
+            :edges [{:from :app :to :api :kind :dependency}
+                    {:from :app :to :store :kind :dependency}
+                    {:from :api :to :core :kind :dependency}
+                    {:from :store :to :ext_a :kind :dependency}
+                    {:from :core :to :ext_a :kind :dependency}]}"#,
+    )
+    .unwrap();
+
+    let wide_foreign_doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "ForeignManyWide"
+            :levels [[core] [api store] [app]]
+            :classes [{:id :app :name "App" :level 2}
+                      {:id :api :name "Api" :level 1}
+                      {:id :store :name "Store" :level 1}
+                      {:id :core :name "Core" :level 0}
+                      {:id :ext_a :name "AlphaExternalGatewayPkg" :foreign true}
+                      {:id :ext_b :name "BravoExternalRuntimePkg" :foreign true}
+                      {:id :ext_c :name "CharlieExternalStoragePkg" :foreign true}
+                      {:id :ext_d :name "DeltaExternalMetricsPkg" :foreign true}
+                      {:id :ext_e :name "EchoExternalTelemetryPkg" :foreign true}]
+            :edges [{:from :app :to :api :kind :dependency}
+                    {:from :app :to :store :kind :dependency}
+                    {:from :api :to :core :kind :dependency}
+                    {:from :store :to :ext_a :kind :dependency}
+                    {:from :core :to :ext_b :kind :dependency}
+                    {:from :core :to :ext_c :kind :dependency}
+                    {:from :core :to :ext_d :kind :dependency}
+                    {:from :core :to :ext_e :kind :dependency}]}"#,
+    )
+    .unwrap();
+
+    for (label, extra_edn) in [
+        ("default", "{}"),
+        ("wide", "{:wide true}"),
+        ("wide-narrow", "{:wide true :aspect 0.25}"),
+        ("wide-broad", "{:wide true :aspect 5.0}"),
+    ] {
+        let extra = parse(extra_edn).unwrap();
+        let base_scene = scene::document::compile_view(&baseline_doc, &[], &[], &extra);
+        let many_scene = scene::document::compile_view(&wide_foreign_doc, &[], &[], &extra);
+
+        let base_pkg = package_rect_of(&base_scene, ":view");
+        let many_pkg = package_rect_of(&many_scene, ":view");
+
+        // Foreign ellipses do not inflate project layer band width allocation or package width.
+        assert!(
+            (many_pkg.w - base_pkg.w).abs() < 1e-6,
+            "{label}: wide foreign band must not widen project package (base={}, many={})",
+            base_pkg.w,
+            many_pkg.w
+        );
+        let many_project_span = [":app", ":api", ":store", ":core"]
+            .iter()
+            .map(|id| rect_of(&many_scene, id))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(x0, x1), r| {
+                (x0.min(r.x), x1.max(r.right()))
+            });
+        assert!(
+            many_project_span.1 - many_project_span.0 < base_pkg.w,
+            "{label}: project classes stay within project layer width ({:.1}..{:.1}, pkg.w={:.1})",
+            many_project_span.0,
+            many_project_span.1,
+            many_pkg.w
+        );
+
+        // Foreign ellipses sit strictly below the innermost layer and share ONE horizontal band.
+        let (_, _, lowest_project_bottom, _) = level_bands(&many_scene).pop().unwrap();
+        let ovals = foreign_ovals(&many_scene);
+        assert_eq!(ovals.len(), 5, "{label}: all 5 foreign ovals rendered");
+        for (id, r) in &ovals {
+            assert!(
+                lowest_project_bottom < r.y && many_pkg.bottom() < r.y,
+                "{label}: foreign oval {id} (y={:.1}) must sit below core ({lowest_project_bottom:.1}) and package ({:.1})",
+                r.y,
+                many_pkg.bottom()
+            );
+        }
+        let mut by_x = ovals;
+        by_x.sort_by(|a, b| a.1.x.partial_cmp(&b.1.x).unwrap());
+        let foreign_band_w = by_x.last().unwrap().1.right() - by_x.first().unwrap().1.x;
+        assert!(
+            foreign_band_w > many_pkg.w,
+            "{label}: test fixture exercises a foreign band ({foreign_band_w:.1}) wider than project layers ({:.1})",
+            many_pkg.w
+        );
+        for pair in by_x.windows(2) {
+            assert_same_horizontal_band(
+                pair[0].1,
+                pair[1].1,
+                &format!("{label}: {} vs {}", pair[0].0, pair[1].0),
+            );
+        }
+    }
+
+    // Also verify non-hierarchical leveled diagrams with isolated foreign ovals place them in the
+    // same horizontal band at the trailing end without inflating project package width.
+    let raw_foreign_doc = scene::ir::read_document(
+        r#"{:packages [{:id :view :label "View"
+                        :classes [{:id :app :name "App" :level 1}
+                                  {:id :core :name "Core" :level 0}]}]
+            :foreign [{:id :ext_iso :name "IsolatedExternalPackage" :foreign true}
+                      {:id :ext_used :name "ConnectedExternalPackage" :foreign true}]
+            :edges [{:from :app :to :core :kind :dependency}
+                    {:from :core :to :ext_used :kind :dependency}]}"#,
+    )
+    .unwrap();
+    let raw_scene = scene::document::compile_view(&raw_foreign_doc, &[], &[], &Value::Map(vec![]));
+    let ext_iso = rect_of(&raw_scene, ":d0-ext_iso");
+    let ext_used = rect_of(&raw_scene, ":d0-ext_used");
+    let pkg = package_rect_of(&raw_scene, ":d0-view");
+    assert!(pkg.bottom() < ext_iso.y && pkg.bottom() < ext_used.y);
+    assert_same_horizontal_band(ext_used, ext_iso, "raw leveled connected vs isolated oval");
+    assert!(
+        ext_used.right() < ext_iso.x,
+        "connected foreign oval precedes isolated foreign oval"
+    );
+}
+
+#[test]
+fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
+    let doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "ProposalForeign"
+            :classes [{:id :util.helper :name "Helper"}
+                      {:id :domain.core :name "Core"}
+                      {:id :edge.iso :name "IsolatedAdapter"}
+                      {:id :edge.api :name "Api"}
+                      {:id :edge.store :name "Store"}
+                      {:id :ext_a :name "AlphaExternalGatewayPkg" :foreign true}
+                      {:id :ext_b :name "BravoExternalStoragePkg" :foreign true}
+                      {:id :ext_c :name "CharlieExternalQueuePkg" :foreign true}
+                      {:id :ext_d :name "DeltaExternalMetricsPkg" :foreign true}]
+            :edges [{:from :edge.api :to :domain.core :kind :dependency}
+                    {:from :edge.api :to :ext_c :kind :dependency}
+                    {:from :edge.store :to :domain.core :kind :dependency}
+                    {:from :domain.core :to :util.helper :kind :dependency :violating true}
+                    {:from :domain.core :to :ext_a :kind :dependency}
+                    {:from :domain.core :to :ext_b :kind :dependency}
+                    {:from :edge.store :to :ext_c :kind :dependency}
+                    {:from :domain.core :to :ext_d :kind :dependency}]
+            :proposals [{:id :clean
+                         :name "Clean"
+                         :layers [{:id :domain :label "Domain" :nses [:domain.core]}
+                                  {:id :edge :label "Edge"
+                                   :nses [:edge.iso :edge.api :edge.store]}]}]}"#,
+    )
+    .unwrap();
+
+    for (label, extra_edn) in [
+        ("proposal-default", "{:proposal true}"),
+        ("proposal-wide", "{:proposal true :wide true}"),
+        (
+            "proposal-wide-narrow",
+            "{:proposal true :wide true :aspect 0.25}",
+        ),
+        (
+            "proposal-wide-broad",
+            "{:proposal true :wide true :aspect 5.0}",
+        ),
+    ] {
+        let scene = scene::document::compile_view(&doc, &[], &[], &parse(extra_edn).unwrap());
+        let p_edge = package_rect_of(&scene, ":proposal.edge");
+        let p_domain = package_rect_of(&scene, ":proposal.domain");
+        let api = rect_of(&scene, ":edge.api");
+        let store = rect_of(&scene, ":edge.store");
+        let iso = rect_of(&scene, ":edge.iso");
+        let core = rect_of(&scene, ":domain.core");
+
+        assert!(p_edge.bottom() < p_domain.y, "{label}: edge above domain");
+
+        if label == "proposal-wide-narrow" {
+            // `:aspect 0.25` (221.0px) wraps `:proposal.edge` internally while keeping isolated `:edge.iso`
+            // trailing connected `:edge.api` / `:edge.store` strictly above `:proposal.domain`.
+            assert!(
+                horizontal_rows(&[api, store, iso]).len() > 1,
+                "{label}: narrow aspect wraps overflowing edge layer internally"
+            );
+            assert!(
+                api.bottom() < iso.y && store.bottom() < iso.y,
+                "{label}: isolated :edge.iso trails connected adapters across wrapped rows"
+            );
+        } else {
+            // Isolated component sits in its own layer band at the trailing end.
+            assert_same_horizontal_band(api, store, &format!("{label}: api vs store"));
+            assert_same_horizontal_band(store, iso, &format!("{label}: store vs iso"));
+            assert!(
+                api.right() < iso.x && store.right() < iso.x,
+                "{label}: isolated :edge.iso trails :edge.api and :edge.store"
+            );
+        }
+
+        // Foreign ovals form ONE horizontal band strictly below the innermost layer package.
+        let mut ovals = foreign_ovals(&scene);
+        assert_eq!(ovals.len(), 4, "{label}: all 4 foreign ovals present");
+        ovals.sort_by(|a, b| a.1.x.partial_cmp(&b.1.x).unwrap());
+        let foreign_band_w = ovals.last().unwrap().1.right() - ovals.first().unwrap().1.x;
+        let max_pkg_w = p_edge.w.max(p_domain.w);
+        assert!(
+            foreign_band_w > max_pkg_w,
+            "{label}: foreign band ({foreign_band_w:.1}) is wider than any layer package ({max_pkg_w:.1}), yet does not stretch layers"
+        );
+        for (id, r) in &ovals {
+            assert!(
+                p_domain.bottom() < r.y && core.bottom() < r.y,
+                "{label}: foreign oval {id} (y={:.1}) must sit below innermost layer domain ({:.1})",
+                r.y,
+                p_domain.bottom()
+            );
+        }
+        for pair in ovals.windows(2) {
+            assert_same_horizontal_band(
+                pair[0].1,
+                pair[1].1,
+                &format!("{label}: {} vs {}", pair[0].0, pair[1].0),
+            );
+        }
+
+        // Dependencies from layers to foreign packages travel downward.
+        for e in seq(get(&scene, "edges")) {
+            let to_id = key(get(e, "to").unwrap());
+            if ovals.iter().any(|(id, _)| id == &to_id) {
+                let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
+                assert!(
+                    ps.first().unwrap()[1] < ps.last().unwrap()[1],
+                    "{label}: edge to foreign {to_id} points downward"
+                );
+            }
+        }
+    }
+
+    // Decluttered proposal view (`:declutter :classes`) also places foreign ovals below the innermost layer.
+    let collapsed = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :wide true :declutter :classes}").unwrap(),
+    );
+    let collapsed_domain = package_rect_of(&collapsed, ":proposal.domain");
+    let collapsed_ovals = foreign_ovals(&collapsed);
+    assert_eq!(collapsed_ovals.len(), 4);
+    for (id, r) in &collapsed_ovals {
+        assert!(
+            collapsed_domain.bottom() < r.y,
+            "decluttered proposal: foreign oval {id} sits below collapsed domain package"
+        );
+    }
+
+    // Open-layer view stays consistent (isolated trailing, foreign oval below layer).
+    let open_edge = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :open-layer :proposal.edge :wide true}").unwrap(),
+    );
+    let o_api = rect_of(&open_edge, ":edge.api");
+    let o_store = rect_of(&open_edge, ":edge.store");
+    let o_iso = rect_of(&open_edge, ":edge.iso");
+    let o_ext = rect_of(&open_edge, ":ext_c");
+    assert_same_horizontal_band(o_api, o_store, "open-layer api vs store");
+    assert_same_horizontal_band(o_store, o_iso, "open-layer store vs iso");
+    assert!(o_api.right() < o_iso.x && o_store.right() < o_iso.x);
+    assert!(o_api.bottom().max(o_store.bottom()).max(o_iso.bottom()) < o_ext.y);
 }
 
 fn horizontal_rows(rects: &[Rect]) -> Vec<Vec<Rect>> {

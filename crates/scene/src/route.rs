@@ -380,51 +380,30 @@ fn detour_paths(
         }
     }
     let fwd = ac <= bc;
-    let next_a = nodes
-        .iter()
-        .filter(|n| !n.dummy)
-        .filter_map(|n| {
-            let (n0, n1, _) = along(n.r);
-            if fwd {
-                (n0 > a1 + 1.0).then_some(n0)
-            } else {
-                (n1 < a0 - 1.0).then_some(n1)
-            }
-        })
-        .fold(
-            if fwd { b0 } else { b1 },
-            if fwd { f64::min } else { f64::max },
-        );
-    let prev_b = nodes
-        .iter()
-        .filter(|n| !n.dummy)
-        .filter_map(|n| {
-            let (n0, n1, _) = along(n.r);
-            if fwd {
-                (n1 < b0 - 1.0).then_some(n1)
-            } else {
-                (n0 > b1 + 1.0).then_some(n0)
-            }
-        })
-        .fold(
-            if fwd { a1 } else { a0 },
-            if fwd { f64::max } else { f64::min },
-        );
-    let (gap_a, gap_b) = if fwd {
-        (next_a - a1, b0 - prev_b)
-    } else {
-        (a0 - next_a, prev_b - b1)
+    let gap_edge = |edge: f64, limit: f64, plus: bool| -> f64 {
+        nodes
+            .iter()
+            .filter(|n| !n.dummy)
+            .filter_map(|n| {
+                let (n0, n1, _) = along(n.r);
+                if plus {
+                    (n0 > edge + 1.0).then_some(n0)
+                } else {
+                    (n1 < edge - 1.0).then_some(n1)
+                }
+            })
+            .fold(limit, if plus { f64::min } else { f64::max })
     };
-    let off = |gap: f64| (gap * 0.4).min(12.0 + i as f64 * 5.0).max(8.0);
-    let au = if fwd {
-        a1 + off(gap_a)
-    } else {
-        a0 - off(gap_a)
+    let step = |edge: f64, limit: f64, plus: bool| -> f64 {
+        let bound = gap_edge(edge, limit, plus);
+        let gap = if plus { bound - edge } else { edge - bound };
+        let d = (gap * 0.4).min(12.0 + i as f64 * 5.0).max(8.0);
+        if plus { edge + d } else { edge - d }
     };
-    let bu = if fwd {
-        b0 - off(gap_b)
+    let (au, bu) = if fwd {
+        (step(a1, b0, true), step(b0, a1, false))
     } else {
-        b1 + off(gap_b)
+        (step(a0, b1, false), step(b1, a0, true))
     };
     let (su, eu) = (if lr { s[1] } else { s[0] }, if lr { e[1] } else { e[0] });
     let pad = 20.0 + i as f64 * 10.0;
@@ -659,6 +638,7 @@ pub fn route(scene: &mut Value) {
             .and_modify(|bb| *bb = union_rect(*bb, c.r))
             .or_insert(c.r);
     }
+    // Enable orthogonal perimeter fallback only under :wide so non-wide route goldens keep their pre-#144 diagonals.
     let avoid_detour = edn::record::get(&diagram, "wide").is_some();
     let mut atts: HashMap<String, Vec<(usize, bool, [f64; 2])>> = HashMap::new();
     #[allow(clippy::needless_range_loop)]
