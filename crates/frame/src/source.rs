@@ -692,7 +692,9 @@ mod bounded_token_tests {
         // Large 20,000-line file with target near EOF.
         let mut large = String::with_capacity(1_200_000);
         for i in 0..19_999 {
-            large.push_str(&format!("pub fn filler_fn_{i}(x: usize) -> usize {{ x + 1 }}\n"));
+            large.push_str(&format!(
+                "pub fn filler_fn_{i}(x: usize) -> usize {{ x + 1 }}\n"
+            ));
         }
         large.push_str("pub fn near_eof_target() {}\n");
         assert_eq!(

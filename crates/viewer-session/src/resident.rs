@@ -506,7 +506,11 @@ impl Resident {
                 let view_height = optional_number(action, "viewHeight")?;
                 let language = self.language;
                 let card = overlays::card_json(self.session()?, width, view_height, language);
-                return Ok(vec![OutLine::Json(event("card", seq, json!({"card": card})))]);
+                return Ok(vec![OutLine::Json(event(
+                    "card",
+                    seq,
+                    json!({"card": card}),
+                ))]);
             }
             "open-card" => {
                 let session = self.session()?;

@@ -87,7 +87,9 @@ fn card_open_scroll_close_source_and_language_localization() {
     assert_eq!(json!(3), member["line"]);
     assert_eq!(json!("rust"), member["lang"]);
     assert_eq!(
-        json!("pub struct Order { pub id: u64 }\nimpl Order {\n\tpub fn place(&mut self) -> u64 { self.id }\n}\n"),
+        json!(
+            "pub struct Order { pub id: u64 }\nimpl Order {\n\tpub fn place(&mut self) -> u64 { self.id }\n}\n"
+        ),
         member["text"]
     );
     assert!(member.get("rows").is_none());
