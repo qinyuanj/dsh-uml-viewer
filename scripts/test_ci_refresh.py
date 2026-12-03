@@ -284,6 +284,18 @@ class WorkflowContract(unittest.TestCase):
         # a step that hits its own cap fails the job, so this bound is conservative.
         self.assertLessEqual(crap + mutate + ir + 8, budget - 2)
 
+    def test_windows_mutate_falls_back_to_head_sha_when_event_has_no_base(self):
+        workflow = (Path(__file__).resolve().parents[1] /
+                    '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        job = workflow.split('  windows-mutate:', 1)[1].split('\n  windows-quality:', 1)[0]
+        match = re.search(r'^\s*UML_REFRESH_BASE_SHA:\s*(.+)$', job, re.MULTILINE)
+        self.assertIsNotNone(match)
+        expr = match.group(1)
+        self.assertIn('github.event.pull_request.base.sha', expr)
+        self.assertIn('github.event.before', expr)
+        self.assertIn('0' * 40, expr)
+        self.assertIn('github.sha', expr)
+
 
 if __name__ == '__main__':
     unittest.main()
