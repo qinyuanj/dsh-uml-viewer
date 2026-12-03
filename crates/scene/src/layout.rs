@@ -439,8 +439,10 @@ fn place(
             (rank_key(r), b)
         })
         .collect();
+    // Leveled views stack vertically top-to-bottom at natural width; wide folding only applies to unleveled horizontal layouts.
+    let fold_wide = if levels || !horizontal { None } else { wide };
     let mut shelf_of: HashMap<String, usize> = HashMap::new();
-    if let Some(aspect) = wide {
+    if let Some(aspect) = fold_wide {
         sweep(&keys, &groups, &mut pos, &nbr);
         let ranks: Vec<Column> = keys
             .iter()
@@ -633,7 +635,11 @@ fn place(
                 } else {
                     (across, along)
                 };
-                let slot = if wide.is_some() { *gw } else { cw };
+                let slot = if horizontal && fold_wide.is_some() {
+                    *gw
+                } else {
+                    cw
+                };
                 put(
                     &mut c,
                     "rect",
@@ -1119,6 +1125,14 @@ fn oval(c0: &Value, uniform: bool) -> (Value, f64, f64) {
     (c, w, h)
 }
 
+/// True when any package class in a diagram/view carries an architectural `:level`.
+pub(crate) fn has_levels(diagram: &Value) -> bool {
+    seq(get(diagram, "packages"))
+        .iter()
+        .flat_map(|p| seq(get(p, "classes")))
+        .any(|c| get(c, "level").is_some())
+}
+
 pub fn layout(diagram: &Value) -> Value {
     let mut pkgs: Vec<Value> = Vec::new();
     let mut classes: Vec<Value> = Vec::new();
@@ -1128,15 +1142,34 @@ pub fn layout(diagram: &Value) -> Value {
     for p in seq(get(diagram, "packages")) {
         stride = stride.max(1.0 + seq(get(p, "classes")).len() as f64);
     }
-    let direction = get(diagram, "direction").map(name);
-    let horizontal = matches!(direction.as_deref(), Some("lr" | "rl"));
-    let wide = get(diagram, "wide").and_then(num);
-    let uniform_ovals = wide.is_some() || flag(diagram, "uniform-ovals");
-    let mut ovals: Vec<(Value, f64, f64)> = seq(get(diagram, "foreign"))
+    let mut diagram = diagram.clone();
+    let leveled = has_levels(&diagram);
+    let horizontal = if leveled
+        && matches!(
+            get(&diagram, "direction").map(name).as_deref(),
+            Some("lr" | "rl")
+        ) {
+        // Enforce top-to-bottom flow so both placement and edge routing stay vertical when levels exist.
+        put(&mut diagram, "direction", Value::keyword("tb"));
+        false
+    } else {
+        matches!(
+            get(&diagram, "direction").map(name).as_deref(),
+            Some("lr" | "rl")
+        )
+    };
+    let wide = if leveled {
+        None
+    } else {
+        get(&diagram, "wide").and_then(num)
+    };
+    let uniform_ovals =
+        get(&diagram, "wide").and_then(num).is_some() || flag(&diagram, "uniform-ovals");
+    let mut ovals: Vec<(Value, f64, f64)> = seq(get(&diagram, "foreign"))
         .iter()
         .map(|c| oval(c, uniform_ovals))
         .collect();
-    let sunk = match seq(get(diagram, "packages")) {
+    let sunk = match seq(get(&diagram, "packages")) {
         [p] => {
             (!horizontal || wide.is_some())
                 && seq(get(p, "classes"))
@@ -1153,13 +1186,13 @@ pub fn layout(diagram: &Value) -> Value {
     } else {
         Vec::new()
     };
-    let placed: Vec<(Vec<Value>, Vec<Lane>, Vec<Sunk>)> = seq(get(diagram, "packages"))
+    let placed: Vec<(Vec<Value>, Vec<Lane>, Vec<Sunk>)> = seq(get(&diagram, "packages"))
         .iter()
         .map(|p| {
             place(
                 seq(get(p, "classes")),
-                seq(get(diagram, "edges")),
-                &get(diagram, "direction")
+                seq(get(&diagram, "edges")),
+                &get(&diagram, "direction")
                     .map(name)
                     .unwrap_or_else(|| "tb".into()),
                 &sinks,
@@ -1170,8 +1203,10 @@ pub fn layout(diagram: &Value) -> Value {
     for c in placed.iter().flat_map(|(inner, _, _)| inner) {
         stride = stride.max(1.0 + num(get(c, "rank").unwrap()).unwrap());
     }
-    for ((i, p), (inner, through, sunk)) in
-        seq(get(diagram, "packages")).iter().enumerate().zip(placed)
+    for ((i, p), (inner, through, sunk)) in seq(get(&diagram, "packages"))
+        .iter()
+        .enumerate()
+        .zip(placed)
     {
         for (id, r, rank) in sunk {
             let (c, _, _) = ovals

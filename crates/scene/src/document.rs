@@ -80,7 +80,8 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
 pub const WIDE_ASPECT: f64 = 1220.0 / 884.0;
 
 fn with_wide_layout(mut view: Value, extra: &Value) -> Value {
-    if edn::record::flag(extra, "wide") {
+    // Only unleveled views rotate LR and aspect-fold under wide mode (#183).
+    if edn::record::flag(extra, "wide") && !crate::layout::has_levels(&view) {
         let aspect = get(extra, "aspect")
             .and_then(edn::record::num)
             .unwrap_or(WIDE_ASPECT);

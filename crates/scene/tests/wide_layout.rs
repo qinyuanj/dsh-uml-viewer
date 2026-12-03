@@ -1,10 +1,9 @@
 use crate::common;
 
-use edn::Value;
 use edn::record::{flag, get, local_name, num, seq};
-use scene::document::ViewState;
-use scene::{Dims, Rect, vec2};
-use std::collections::{BTreeSet, HashMap};
+use edn::{Value, parse};
+use scene::{Rect, vec2};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 fn rect(v: &Value) -> Option<Rect> {
     get(v, "rect").and_then(Rect::from_value)
@@ -14,33 +13,107 @@ fn key(v: &Value) -> String {
     edn::encode(v).unwrap()
 }
 
+/// Group connected, non-dummy, non-foreign leveled classes by integer level,
+/// returning `(level, y_min, y_max, member_ids)` sorted descending by level.
+fn connected_level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)> {
+    let mut connected: HashSet<String> = HashSet::new();
+    for e in seq(get(scene, "edges")) {
+        if let Some(f) = get(e, "from") {
+            connected.insert(key(f));
+        }
+        if let Some(t) = get(e, "to") {
+            connected.insert(key(t));
+        }
+    }
+    let mut by_level: BTreeMap<i64, (f64, f64, BTreeSet<String>)> = BTreeMap::new();
+    for c in seq(get(scene, "classes")) {
+        if flag(c, "dummy?") || flag(c, "foreign") {
+            continue;
+        }
+        let Some(id) = get(c, "id") else {
+            continue;
+        };
+        let id_key = key(id);
+        if !connected.contains(&id_key) {
+            continue;
+        }
+        let Some(lv) = get(c, "level").and_then(num) else {
+            continue;
+        };
+        let Some(r) = rect(c) else {
+            continue;
+        };
+        let entry = by_level
+            .entry(lv as i64)
+            .or_insert_with(|| (f64::INFINITY, f64::NEG_INFINITY, BTreeSet::new()));
+        entry.0 = entry.0.min(r.y);
+        entry.1 = entry.1.max(r.bottom());
+        entry.2.insert(id_key);
+    }
+    by_level
+        .into_iter()
+        .rev()
+        .map(|(lv, (y0, y1, ids))| (lv, y0, y1, ids))
+        .collect()
+}
+
+fn assert_descending_disjoint_bands(scene: &Value, context: &str) {
+    let bands = connected_level_bands(scene);
+    for pair in bands.windows(2) {
+        let (hi_lv, _, hi_bottom, _) = &pair[0];
+        let (lo_lv, lo_top, _, _) = &pair[1];
+        assert!(
+            *hi_bottom < *lo_top,
+            "{context}: level {hi_lv} bottom ({hi_bottom:.1}) should sit strictly above level {lo_lv} top ({lo_top:.1})"
+        );
+    }
+}
+
 #[test]
-fn wide_layout_invariants_hold_across_self_hosted_views() {
-    let dims = Dims {
-        window_w: 1500.0,
-        window_h: 920.0,
-        view_w: Some(1220.0),
-    };
-    let fit_zoom = |scene: &Value| {
-        scene::events::fit(
-            &ViewState {
-                scene: scene.clone(),
-                ..ViewState::default()
-            },
-            &dims,
-        )
-        .zoom
-    };
+fn architecture_layer_layout_invariants_hold_across_self_hosted_views() {
     let default = common::self_hosted_views();
     let wide = common::self_hosted_views_with(&common::wide());
     let again = common::self_hosted_views_with(&common::wide());
+    let mut extra_narrow = common::wide();
+    extra_narrow.assoc(Value::keyword("aspect"), Value::Float(0.4));
+    let wide_narrow = common::self_hosted_views_with(&extra_narrow);
+    let mut extra_broad = common::wide();
+    extra_broad.assoc(Value::keyword("aspect"), Value::Float(4.0));
+    let wide_broad = common::self_hosted_views_with(&extra_broad);
 
-    for (((focus, d), (_, w)), (_, w2)) in default.iter().zip(&wide).zip(&again) {
+    for (((((focus, d), (_, w)), (_, w2)), (_, wn)), (_, wb)) in default
+        .iter()
+        .zip(&wide)
+        .zip(&again)
+        .zip(&wide_narrow)
+        .zip(&wide_broad)
+    {
         assert_eq!(w, w2, "{focus:?} deterministic");
-        if ![":edn", ":main"].contains(focus) {
-            let (zd, zw) = (fit_zoom(d), fit_zoom(w));
-            assert!(zw >= 0.4 && zw >= zd, "{focus:?}: wide {zw:.3} vs {zd:.3}");
-        }
+
+        // Replaced the pre-#183 `zw >= 0.4 && zw >= zd` fit-zoom check: views
+        // with architectural levels now stay vertical top-to-bottom rather than
+        // rotating LR or folding bands to maximize canvas fit zoom (#183).
+        assert_descending_disjoint_bands(d, &format!("{focus:?} default"));
+        assert_descending_disjoint_bands(w, &format!("{focus:?} wide"));
+        assert_descending_disjoint_bands(wn, &format!("{focus:?} wide aspect 0.4"));
+        assert_descending_disjoint_bands(wb, &format!("{focus:?} wide aspect 4.0"));
+
+        let band_membership = |s: &Value| -> Vec<(i64, BTreeSet<String>)> {
+            connected_level_bands(s)
+                .into_iter()
+                .map(|(lv, _, _, ids)| (lv, ids))
+                .collect()
+        };
+        assert_eq!(
+            band_membership(d),
+            band_membership(w),
+            "{focus:?} default vs wide band membership & order"
+        );
+        assert_eq!(
+            band_membership(wn),
+            band_membership(wb),
+            "{focus:?} aspect ratio does not alter band membership & order"
+        );
 
         // No wide relationship crosses an unrelated class box or oval.
         let classes: Vec<(&Value, Rect)> = seq(get(w, "classes"))
@@ -129,4 +202,352 @@ fn wide_layout_invariants_hold_across_self_hosted_views() {
         }
     }
     assert!(drawn > 0);
+}
+
+fn rect_of(scene: &Value, id: &str) -> Rect {
+    let want = parse(id).unwrap();
+    seq(get(scene, "classes"))
+        .iter()
+        .find(|c| get(c, "id") == Some(&want))
+        .and_then(rect)
+        .unwrap_or_else(|| panic!("missing rect for {id}"))
+}
+
+fn assert_same_horizontal_band(a: Rect, b: Rect, context: &str) {
+    assert!(
+        a.y < b.bottom() && b.y < a.bottom(),
+        "{context}: expected horizontal band overlap, got a={a:?} vs b={b:?}"
+    );
+    assert!(
+        a.right() <= b.x || b.right() <= a.x,
+        "{context}: expected side-by-side non-overlapping boxes, got a={a:?} vs b={b:?}"
+    );
+}
+
+#[test]
+fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
+    let doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "Layered"
+            :levels [[core util] [api worker repo gateway] [app]]
+            :classes [{:id :app :name "app" :level 2}
+                      {:id :api :name "api" :level 1}
+                      {:id :worker :name "worker" :level 1}
+                      {:id :repo :name "repo" :level 1}
+                      {:id :gateway :name "gateway" :level 1}
+                      {:id :core :name "core" :level 0}
+                      {:id :util :name "util" :level 0}]
+            :edges [{:from :app :to :api :kind :dependency}
+                    {:from :app :to :worker :kind :dependency}
+                    {:from :worker :to :repo :kind :dependency}
+                    {:from :api :to :core :kind :dependency}
+                    {:from :repo :to :core :kind :dependency}
+                    {:from :gateway :to :util :kind :dependency}
+                    {:from :app :to :gateway :kind :dependency}
+                    {:from :core :to :app :kind :dependency :violating true}]}"#,
+    )
+    .unwrap();
+
+    let extras = [
+        ("default", "{}"),
+        ("wide", "{:wide true}"),
+        ("wide-narrow", "{:wide true :aspect 0.3}"),
+        ("wide-broad", "{:wide true :aspect 4.0}"),
+    ];
+    for (label, extra_edn) in extras {
+        let scene = scene::document::compile_view(&doc, &[], &[], &parse(extra_edn).unwrap());
+        assert_descending_disjoint_bands(&scene, label);
+
+        let app = rect_of(&scene, ":app");
+        let api = rect_of(&scene, ":api");
+        let worker = rect_of(&scene, ":worker");
+        let repo = rect_of(&scene, ":repo");
+        let gateway = rect_of(&scene, ":gateway");
+        let core = rect_of(&scene, ":core");
+        let util = rect_of(&scene, ":util");
+
+        // Same-level peer components without intra-level order share one horizontal band.
+        assert_same_horizontal_band(api, repo, &format!("{label}: level 1 api vs repo"));
+        assert_same_horizontal_band(repo, gateway, &format!("{label}: level 1 repo vs gateway"));
+        assert_same_horizontal_band(core, util, &format!("{label}: level 0 core vs util"));
+
+        // Intra-level dependency places worker above repo cleanly, with level gap > subrow gap.
+        let subrow_gap = repo.y - worker.bottom();
+        let top_level_gap = worker.y - app.bottom();
+        let bottom_level_gap =
+            core.y.min(util.y) - api.bottom().max(repo.bottom()).max(gateway.bottom());
+        assert!(
+            subrow_gap > 0.0,
+            "{label}: intra-level worker->repo subrow gap should be positive ({subrow_gap:.1})"
+        );
+        assert!(
+            top_level_gap > subrow_gap && bottom_level_gap > subrow_gap,
+            "{label}: inter-level gaps ({top_level_gap:.1}, {bottom_level_gap:.1}) must exceed subrow gap ({subrow_gap:.1})"
+        );
+
+        // Normal dependencies flow top-to-bottom; violating dependency flows bottom-to-top.
+        assert!(
+            app.cy() < api.cy() && api.cy() < core.cy(),
+            "{label}: normal deps point down"
+        );
+        assert!(
+            core.cy() > app.cy(),
+            "{label}: violating dep core->app points up"
+        );
+        for e in seq(get(&scene, "edges")) {
+            let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
+            let (first_y, last_y) = (ps.first().unwrap()[1], ps.last().unwrap()[1]);
+            if flag(e, "violating") {
+                assert!(
+                    first_y > last_y,
+                    "{label}: violating routed edge must travel upward"
+                );
+            } else {
+                assert!(
+                    first_y < last_y,
+                    "{label}: normal routed edge must travel downward"
+                );
+            }
+        }
+    }
+
+    // Non-hierarchical diagrams supplied with :direction :lr also honor levels TB.
+    let lr_leveled = scene::ir::read_document(
+        r#"{:direction :lr
+            :packages [{:id :view :label "View"
+                        :classes [{:id :app :name "app" :level 1}
+                                  {:id :core :name "core" :level 0}]}]
+            :edges [{:from :app :to :core :kind :dependency}]}"#,
+    )
+    .unwrap();
+    let scene = scene::document::compile_view(&lr_leveled, &[], &[], &Value::Map(vec![]));
+    let app = rect_of(&scene, ":d0-app");
+    let core = rect_of(&scene, ":d0-core");
+    assert!(
+        app.bottom() < core.y,
+        "explicit LR diagram with :level still renders TB (app={app:?}, core={core:?})"
+    );
+}
+
+#[test]
+fn proposal_view_honors_layer_bands_without_wide_folding() {
+    let doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "App"
+            :classes [{:id :domain.model :name "Model"}
+                      {:id :app.service :name "Service"}
+                      {:id :app.handler :name "Handler"}
+                      {:id :app.worker :name "Worker"}
+                      {:id :edge.http :name "Http"}
+                      {:id :edge.cli :name "Cli"}]
+            :edges [{:from :edge.http :to :app.handler :kind :dependency}
+                    {:from :edge.cli :to :app.service :kind :dependency}
+                    {:from :app.handler :to :app.service :kind :dependency}
+                    {:from :app.service :to :domain.model :kind :dependency}
+                    {:from :app.worker :to :domain.model :kind :dependency}
+                    {:from :domain.model :to :edge.http :kind :dependency}]
+            :proposals [{:id :clean
+                         :name "Clean Layers"
+                         :layers [{:id :core :label "Core" :nses [:domain.model]}
+                                  {:id :usecases :label "UseCases"
+                                   :nses [{:id :flows :label "Flows" :nses [:app.handler :app.service]}
+                                          :app.worker]}
+                                  {:id :adapters :label "Adapters" :nses [:edge.http :edge.cli]}]}]}"#,
+    )
+    .unwrap();
+
+    let variants = [
+        ("default", "{:proposal true}"),
+        ("wide", "{:proposal true :wide true}"),
+        ("wide-narrow", "{:proposal true :wide true :aspect 0.3}"),
+        ("wide-broad", "{:proposal true :wide true :aspect 4.0}"),
+    ];
+
+    let mut baseline_bands: Option<Vec<(i64, BTreeSet<String>)>> = None;
+    for (label, extra_edn) in variants {
+        let scene = scene::document::compile_view(&doc, &[], &[], &parse(extra_edn).unwrap());
+        assert_descending_disjoint_bands(&scene, label);
+
+        let http = rect_of(&scene, ":edge.http");
+        let cli = rect_of(&scene, ":edge.cli");
+        let flows = rect_of(&scene, ":flows");
+        let worker = rect_of(&scene, ":app.worker");
+        let model = rect_of(&scene, ":domain.model");
+
+        // Same-layer components share a horizontal band.
+        assert_same_horizontal_band(http, cli, &format!("{label}: adapters band"));
+        assert_same_horizontal_band(flows, worker, &format!("{label}: usecases band"));
+
+        // Outermost (Adapters, level 2) -> middle (UseCases, level 1) -> innermost (Core, level 0).
+        assert!(
+            http.bottom().max(cli.bottom()) < flows.y.min(worker.y),
+            "{label}: L2 above L1"
+        );
+        assert!(
+            flows.bottom().max(worker.bottom()) < model.y,
+            "{label}: L1 above L0"
+        );
+
+        let membership: Vec<(i64, BTreeSet<String>)> = connected_level_bands(&scene)
+            .into_iter()
+            .map(|(lv, _, _, ids)| (lv, ids))
+            .collect();
+        assert_eq!(membership.len(), 3, "{label}: three distinct level bands");
+        if let Some(first) = &baseline_bands {
+            assert_eq!(
+                first, &membership,
+                "{label}: matches default band membership"
+            );
+        } else {
+            baseline_bands = Some(membership);
+        }
+
+        // Normal dependencies point downward; violating dependency points upward.
+        let edges = seq(get(&scene, "edges"));
+        assert!(
+            edges.iter().any(|e| flag(e, "violating")),
+            "{label}: proposal marks inward->outward dependency as violating"
+        );
+        for e in edges {
+            let ps: Vec<[f64; 2]> = seq(get(e, "points")).iter().filter_map(vec2).collect();
+            let (first_y, last_y) = (ps.first().unwrap()[1], ps.last().unwrap()[1]);
+            if flag(e, "violating") {
+                assert!(
+                    first_y > last_y,
+                    "{label}: violating proposal dep travels upward"
+                );
+            } else {
+                assert!(
+                    first_y < last_y,
+                    "{label}: normal proposal dep travels downward"
+                );
+            }
+        }
+    }
+
+    // Open-layer views (both top-level layer and nested proposal group) also stay vertical TB.
+    for extra_edn in [
+        "{:proposal true :open-layer :proposal.adapters :wide true}",
+        "{:proposal true :open-layer :flows :wide true}",
+    ] {
+        let scene = scene::document::compile_view(&doc, &[], &[], &parse(extra_edn).unwrap());
+        assert_eq!(
+            get(get(&scene, "diagram").unwrap(), "direction").and_then(local_name),
+            Some("tb"),
+            "{extra_edn}: layer view stays vertical TB"
+        );
+    }
+    let adapters_open = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :open-layer :proposal.adapters :wide true}").unwrap(),
+    );
+    assert_same_horizontal_band(
+        rect_of(&adapters_open, ":edge.http"),
+        rect_of(&adapters_open, ":edge.cli"),
+        "open-layer adapters wide",
+    );
+    let flows_open = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :open-layer :flows :wide true}").unwrap(),
+    );
+    assert!(
+        rect_of(&flows_open, ":app.handler").bottom() < rect_of(&flows_open, ":app.service").y,
+        "open-layer nested group keeps intra-layer dependency top-to-bottom"
+    );
+
+    // Collapsing classes (`:declutter :classes`) under wide also keeps layer packages descending TB.
+    let collapsed = scene::document::compile_view(
+        &doc,
+        &[],
+        &[],
+        &parse("{:proposal true :wide true :declutter :classes}").unwrap(),
+    );
+    let pkg_rect = |pkg_id: &str| {
+        let want = parse(pkg_id).unwrap();
+        seq(get(&collapsed, "packages"))
+            .iter()
+            .find(|p| get(p, "id") == Some(&want))
+            .and_then(rect)
+            .unwrap_or_else(|| panic!("missing package rect for {pkg_id}"))
+    };
+    let p_adapters = pkg_rect(":proposal.adapters");
+    let p_usecases = pkg_rect(":proposal.usecases");
+    let p_core = pkg_rect(":proposal.core");
+    assert!(
+        p_adapters.bottom() < p_usecases.y && p_usecases.bottom() < p_core.y,
+        "decluttered proposal packages stack outermost->innermost: {p_adapters:?}, {p_usecases:?}, {p_core:?}"
+    );
+}
+
+#[test]
+fn unleveled_wide_view_still_rotates_lr_and_folds() {
+    let doc = scene::ir::read_document(
+        r#"{:hierarchical true
+            :title "Chain"
+            :classes [{:id :n0 :name "StepZeroWideComponentName"}
+                      {:id :n1 :name "StepOneWideComponentName"}
+                      {:id :n2 :name "StepTwoWideComponentName"}
+                      {:id :n3 :name "StepThreeWideComponentName"}
+                      {:id :n4 :name "StepFourWideComponentName"}
+                      {:id :n5 :name "StepFiveWideComponentName"}
+                      {:id :n6 :name "StepSixWideComponentName"}
+                      {:id :n7 :name "StepSevenWideComponentName"}]
+            :edges [{:from :n0 :to :n1 :kind :dependency}
+                    {:from :n1 :to :n2 :kind :dependency}
+                    {:from :n2 :to :n3 :kind :dependency}
+                    {:from :n3 :to :n4 :kind :dependency}
+                    {:from :n4 :to :n5 :kind :dependency}
+                    {:from :n5 :to :n6 :kind :dependency}
+                    {:from :n6 :to :n7 :kind :dependency}]}"#,
+    )
+    .unwrap();
+
+    let default = scene::document::compile_view(&doc, &[], &[], &Value::Map(vec![]));
+    assert_eq!(
+        get(get(&default, "diagram").unwrap(), "direction").and_then(local_name),
+        Some("tb")
+    );
+    assert!(rect_of(&default, ":n0").bottom() < rect_of(&default, ":n7").y);
+
+    // Wide unleveled view rotates LR; broad aspect keeps all ranks in one left-to-right row.
+    let wide_flat =
+        scene::document::compile_view(&doc, &[], &[], &parse("{:wide true :aspect 20.0}").unwrap());
+    assert_eq!(
+        get(get(&wide_flat, "diagram").unwrap(), "direction").and_then(local_name),
+        Some("lr")
+    );
+    let flat_rects: Vec<Rect> = (0..8)
+        .map(|i| rect_of(&wide_flat, &format!(":n{i}")))
+        .collect();
+    for pair in flat_rects.windows(2) {
+        assert!(
+            pair[0].right() < pair[1].x,
+            "unleveled wide LR advances left-to-right"
+        );
+    }
+
+    // Default/narrower aspect folds the wide LR chain across multiple vertical shelves.
+    let wide_folded =
+        scene::document::compile_view(&doc, &[], &[], &parse("{:wide true :aspect 1.0}").unwrap());
+    assert_eq!(
+        get(get(&wide_folded, "diagram").unwrap(), "direction").and_then(local_name),
+        Some("lr")
+    );
+    let folded_rects: Vec<Rect> = (0..8)
+        .map(|i| rect_of(&wide_folded, &format!(":n{i}")))
+        .collect();
+    let max_bottom = folded_rects.iter().map(|r| r.bottom()).fold(0.0, f64::max);
+    assert!(
+        max_bottom > folded_rects[0].bottom() + 40.0,
+        "unleveled wide still folds into multiple shelves (first={:?}, max_bottom={max_bottom:.1})",
+        folded_rects[0]
+    );
+    assert!(
+        folded_rects[0].right() < folded_rects[1].x,
+        "within the first shelf, dependencies still flow left-to-right"
+    );
 }
