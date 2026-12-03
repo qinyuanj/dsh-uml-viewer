@@ -280,6 +280,13 @@ export class ResidentConnection {
         quiet: options.quiet === true,
         resolve: event => {
           clearTimeout(timer)
+          if (event.event === 'ack' && this.latestFrame) {
+            if (action.action === 'camera' && typeof action.x === 'number' && typeof action.y === 'number' && typeof action.zoom === 'number') {
+              this.latestFrame = { ...this.latestFrame, camera: { x: action.x, y: action.y, zoom: action.zoom } }
+            } else if (action.action === 'viewport' && typeof action.width === 'number' && typeof action.height === 'number') {
+              this.latestFrame = { ...this.latestFrame, viewport: { width: action.width, height: action.height } }
+            }
+          }
           resolve(event)
         },
         reject: error => {

@@ -99,3 +99,19 @@ it('drops stale unread frames on queue overflow without dropping error events', 
   expect((await eq.next()).value).toMatchObject({ message: 'three' })
   expect((await eq.next()).value).toMatchObject({ event: 'error', message: expect.stringMatching(/fell behind/) })
 })
+
+it('updates latestFrame camera and viewport when resident answers with ack', async () => {
+  const { resident } = conn()
+  resident.ingest(frameLine(1))
+  expect(resident.latestFrame).not.toBeNull()
+
+  const cam = resident.request({ action: 'camera', x: -105.5, y: -357.5, zoom: 1.25 })
+  resident.ingest(`${JSON.stringify({ version: 1, seq: 1, event: 'ack' })}\n`)
+  await cam
+  expect(resident.latestFrame?.camera).toEqual({ x: -105.5, y: -357.5, zoom: 1.25 })
+
+  const vp = resident.request({ action: 'viewport', width: 900, height: 640 })
+  resident.ingest(`${JSON.stringify({ version: 1, seq: 2, event: 'ack' })}\n`)
+  await vp
+  expect(resident.latestFrame?.viewport).toEqual({ width: 900, height: 640 })
+})
