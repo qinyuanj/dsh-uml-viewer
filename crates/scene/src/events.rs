@@ -552,7 +552,10 @@ fn root_entry_rect(scene: &Value) -> Option<Rect> {
         }
         let zero_in = classes
             .iter()
-            .filter(|(id, _)| in_degree.get(id).copied().unwrap_or(0) == 0)
+            .filter(|(id, _)| {
+                in_degree.get(id).copied().unwrap_or(0) == 0
+                    && out_degree.get(id).copied().unwrap_or(0) > 0
+            })
             .min_by(|(id_a, ra), (id_b, rb)| {
                 let out_a = out_degree.get(id_a).copied().unwrap_or(0);
                 let out_b = out_degree.get(id_b).copied().unwrap_or(0);
@@ -575,18 +578,18 @@ fn root_entry_rect(scene: &Value) -> Option<Rect> {
         .min_by(leftmost_topmost)
 }
 
-fn initial_anchor(s: &ViewState, bounds: Rect) -> [f64; 2] {
+fn initial_anchor(s: &ViewState, bounds: Rect) -> Rect {
     if let Some(r) = s
         .selected
         .as_ref()
         .and_then(|sel| selected_rect(&s.scene, sel))
     {
-        return [r.cx(), r.cy()];
+        return r;
     }
     if let Some(r) = root_entry_rect(&s.scene) {
-        return [r.cx(), r.cy()];
+        return r;
     }
-    [bounds.cx(), bounds.cy()]
+    bounds
 }
 
 /// Fit the whole scene into the canvas with 16 CSS px padding, centred; small
@@ -631,20 +634,22 @@ pub fn initial_camera(s: &ViewState, dims: &Dims) -> ViewState {
         return n;
     }
 
-    let [ax, ay] = initial_anchor(s, b);
+    let anchor = initial_anchor(s, b);
     let pad_world = FIT_PADDING_PX / zoom;
     let min_x = b.x - pad_world;
     let hi_x = b.x + w + pad_world - vis_w;
     let min_y = b.y - pad_world;
     let hi_y = b.y + h + pad_world - vis_h;
+    let target_x = (anchor.cx() - vis_w / 2.0).min(anchor.x - pad_world);
+    let target_y = (anchor.cy() - vis_h / 2.0).min(anchor.y - pad_world);
 
     n.cam_x = if hi_x > min_x {
-        (ax - vis_w / 2.0).clamp(min_x, hi_x)
+        target_x.clamp(min_x, hi_x)
     } else {
         b.x + w / 2.0 - vis_w / 2.0
     };
     n.cam_y = if hi_y > min_y {
-        (ay - vis_h / 2.0).clamp(min_y, hi_y)
+        target_y.clamp(min_y, hi_y)
     } else {
         b.y + h / 2.0 - vis_h / 2.0
     };

@@ -288,4 +288,48 @@ fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
     restored.zoom = 0.5;
     let kept = events::settle(&restored, &narrow);
     assert_eq!((42.0, 84.0, 0.5), (kept.cam_x, kept.cam_y, kept.zoom));
+
+    // Cycle plus a far-right isolated node (out_degree == 0) must not anchor on the isolated node;
+    // it falls back to leftmost-topmost (:hub) instead.
+    let cycle_with_iso = ViewState {
+        scene: parse(
+            r#"{:classes [
+                  {:id :hub :rect {:x 100  :y 100 :w 200 :h 120}}
+                  {:id :dep :rect {:x 500  :y 100 :w 200 :h 120}}
+                  {:id :iso :rect {:x 1600 :y 100 :w 200 :h 120}}
+                ]
+                :packages []
+                :edges [{:from :hub :to :dep} {:from :dep :to :hub}]}"#,
+        )
+        .unwrap(),
+        fit_pending: true,
+        ..ViewState::default()
+    };
+    let cycle_iso_init = events::initial_camera(&cycle_with_iso, &narrow);
+    let hub_left_screen = (100.0 - cycle_iso_init.cam_x) * cycle_iso_init.zoom;
+    assert!(
+        (hub_left_screen - events::FIT_PADDING_PX).abs() < 1e-6,
+        "expected leftmost :hub at left padding, got screen x={hub_left_screen}"
+    );
+
+    // Oversized anchor class (taller than viewport at zoom) keeps its top header on-screen at +16 CSS px.
+    let tall = ViewState {
+        scene: parse(
+            r#"{:classes [
+                  {:id :tall :rect {:x 100 :y 100 :w 200 :h 1400}}
+                  {:id :side :rect {:x 500 :y 100 :w 200 :h 120}}
+                ]
+                :packages []
+                :edges [{:from :tall :to :side}]}"#,
+        )
+        .unwrap(),
+        fit_pending: true,
+        ..ViewState::default()
+    };
+    let tall_init = events::initial_camera(&tall, &narrow);
+    let tall_top_screen = (100.0 - tall_init.cam_y) * tall_init.zoom;
+    assert!(
+        (tall_top_screen - events::FIT_PADDING_PX).abs() < 1e-6,
+        "expected oversized anchor top at +16 CSS px, got screen y={tall_top_screen}"
+    );
 }
