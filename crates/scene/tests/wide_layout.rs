@@ -735,6 +735,28 @@ fn foreign_ovals(scene: &Value) -> Vec<(String, Rect)> {
         .collect()
 }
 
+fn assert_foreign_ranks_below_project(scene: &Value, context: &str) {
+    let min_project_rank = seq(get(scene, "classes"))
+        .iter()
+        .filter(|c| !flag(c, "foreign"))
+        .filter_map(|c| get(c, "rank").and_then(num))
+        .reduce(f64::min)
+        .unwrap_or_else(|| panic!("{context}: project boxes must carry :rank"));
+    for c in seq(get(scene, "classes"))
+        .iter()
+        .filter(|c| flag(c, "foreign"))
+    {
+        let oval_rank = get(c, "rank")
+            .and_then(num)
+            .unwrap_or_else(|| panic!("{context}: foreign oval {:?} missing :rank", get(c, "id")));
+        assert!(
+            oval_rank < min_project_rank,
+            "{context}: foreign oval {:?} rank ({oval_rank}) must be strictly less than min project rank ({min_project_rank})",
+            get(c, "id")
+        );
+    }
+}
+
 fn package_rect_of(scene: &Value, id: &str) -> Rect {
     let want = parse(id).unwrap();
     seq(get(scene, "packages"))
@@ -947,7 +969,9 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
             );
         }
 
-        // Foreign ovals form ONE horizontal band strictly below the innermost layer package.
+        // Foreign ovals form ONE horizontal band strictly below the innermost layer package,
+        // and carry a :rank strictly below the minimum project box :rank so downward routing scans obstacles correctly.
+        assert_foreign_ranks_below_project(&scene, label);
         let mut ovals = foreign_ovals(&scene);
         assert_eq!(ovals.len(), 4, "{label}: all 4 foreign ovals present");
         ovals.sort_by(|a, b| a.1.x.partial_cmp(&b.1.x).unwrap());
@@ -996,6 +1020,7 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
     let collapsed_domain = package_rect_of(&collapsed, ":proposal.domain");
     let collapsed_ovals = foreign_ovals(&collapsed);
     assert_eq!(collapsed_ovals.len(), 4);
+    assert_foreign_ranks_below_project(&collapsed, "decluttered proposal");
     for (id, r) in &collapsed_ovals {
         assert!(
             collapsed_domain.bottom() < r.y,
@@ -1010,6 +1035,7 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
         &[],
         &parse("{:proposal true :open-layer :proposal.edge :wide true}").unwrap(),
     );
+    assert_foreign_ranks_below_project(&open_edge, "open-layer");
     let o_api = rect_of(&open_edge, ":edge.api");
     let o_store = rect_of(&open_edge, ":edge.store");
     let o_iso = rect_of(&open_edge, ":edge.iso");

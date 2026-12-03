@@ -638,8 +638,9 @@ pub fn route(scene: &mut Value) {
             .and_modify(|bb| *bb = union_rect(*bb, c.r))
             .or_insert(c.r);
     }
-    // Enable orthogonal perimeter fallback only under :wide so non-wide route goldens keep their pre-#144 diagonals.
-    let avoid_detour = edn::record::get(&diagram, "wide").is_some();
+    // Enable orthogonal perimeter fallback only under leveled :wide so non-wide and unleveled views keep pre-#182 routing.
+    let avoid_detour =
+        crate::layout::has_levels(&diagram) && edn::record::get(&diagram, "wide").is_some();
     let mut atts: HashMap<String, Vec<(usize, bool, [f64; 2])>> = HashMap::new();
     #[allow(clippy::needless_range_loop)]
     for ei in 0..edges.len() {
@@ -778,4 +779,55 @@ pub fn route(scene: &mut Value) {
         out.push(edge);
     }
     edn::record::put(scene, "edges", Value::Vector(out));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edn::parse;
+    use edn::record::{get, seq};
+
+    #[test]
+    fn avoid_detour_applies_only_to_leveled_wide_diagrams() {
+        let routed_edge = |pkg_classes: &str, diagram_extra: &str| {
+            let mut scene = parse(&format!(
+                r#"{{:diagram {{:direction :tb {diagram_extra}
+                               :packages [{{:id :p :classes [{pkg_classes}]}}]
+                               :edges [{{:from :a :to :c :kind :dependency}}]}}
+                    :classes [{{:id :a :rank 2 :rect {{:x 40 :y 0 :w 100 :h 40}}}}
+                              {{:id :b :rank 1 :rect {{:x 0 :y 120 :w 180 :h 40}}}}
+                              {{:id :c :rank 0 :rect {{:x 40 :y 240 :w 100 :h 40}}}}]
+                    :lanes []}}"#
+            ))
+            .unwrap();
+            route(&mut scene);
+            seq(get(&scene, "edges"))[0].clone()
+        };
+
+        let unleveled_default = routed_edge("{:id :b}", "");
+        let unleveled_wide = routed_edge("{:id :b}", ":wide 1.0");
+        assert_eq!(
+            get(&unleveled_default, "points"),
+            get(&unleveled_wide, "points"),
+            "unleveled :wide must not trigger avoid_detour perimeter routing"
+        );
+
+        let leveled_wide = routed_edge("{:id :b :level 1}", ":wide 1.0");
+        let pts: Vec<[f64; 2]> = seq(get(&leveled_wide, "points"))
+            .iter()
+            .filter_map(geom::vec2)
+            .collect();
+        let obstacle = Rect::new(0.0, 120.0, 180.0, 40.0);
+        let hits_obstacle = pts.windows(2).any(|w| {
+            let (p, q) = (w[0], w[1]);
+            p[0].min(q[0]) < obstacle.right()
+                && p[0].max(q[0]) > obstacle.x
+                && p[1].min(q[1]) < obstacle.bottom()
+                && p[1].max(q[1]) > obstacle.y
+        });
+        assert!(
+            !hits_obstacle,
+            "leveled :wide should route around intermediate obstacle with avoid_detour, got {pts:?}"
+        );
+    }
 }

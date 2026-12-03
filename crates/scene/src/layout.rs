@@ -758,6 +758,28 @@ fn row_width(ids: &[String], size: &impl Fn(&str) -> (f64, f64)) -> f64 {
     ids.iter().map(|id| size(id).0).sum::<f64>() + BOX_GAP * ids.len().saturating_sub(1) as f64
 }
 
+/// Greedily partition `items` into contiguous ranges separated by `BOX_GAP` without exceeding `limit`.
+fn partition_spans<T>(
+    items: &[T],
+    span: impl Fn(&T) -> f64,
+    limit: f64,
+) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let (mut start, mut cur) = (0, 0.0);
+    for (i, item) in items.iter().enumerate() {
+        let s = span(item);
+        if i > start && cur + BOX_GAP + s > limit {
+            runs.push(start..i);
+            (start, cur) = (i, 0.0);
+        }
+        cur += if i > start { BOX_GAP } else { 0.0 } + s;
+    }
+    if start < items.len() {
+        runs.push(start..items.len());
+    }
+    runs
+}
+
 /// Greedily wrap one ordered slice into chunks that fit within `avail_w`.
 fn chunk_by_width(
     ids: Vec<String>,
@@ -767,21 +789,10 @@ fn chunk_by_width(
     if ids.len() <= 1 || row_width(&ids, size) <= avail_w {
         return vec![ids];
     }
-    let mut rows = Vec::new();
-    let (mut start, mut cur_w) = (0, 0.0);
-    for (i, id) in ids.iter().enumerate() {
-        let cw = size(id).0;
-        if i > start && cur_w + BOX_GAP + cw > avail_w {
-            rows.push(ids[start..i].to_vec());
-            start = i;
-            cur_w = 0.0;
-        }
-        cur_w += if i > start { BOX_GAP } else { 0.0 } + cw;
-    }
-    if start < ids.len() {
-        rows.push(ids[start..].to_vec());
-    }
-    rows
+    partition_spans(&ids, |id| size(id).0, avail_w)
+        .into_iter()
+        .map(|run| ids[run].to_vec())
+        .collect()
 }
 
 /// Wrap overflowing level-band rows in place, preferring intra-level `raw_sub` boundaries.
@@ -820,26 +831,11 @@ fn fold(
     levels: bool,
     ovals: &std::collections::HashSet<String>,
 ) -> Vec<(f64, Vec<String>, usize)> {
-    let split = |nodes: &[Sized], limit: f64| -> Vec<std::ops::Range<usize>> {
-        let mut runs = Vec::new();
-        let (mut start, mut h) = (0, 0.0);
-        for (i, n) in nodes.iter().enumerate() {
-            if i > start && h + BOX_GAP + n.2 > limit {
-                runs.push(start..i);
-                (start, h) = (i, 0.0);
-            }
-            h += if i > start { BOX_GAP } else { 0.0 } + n.2;
-        }
-        if start < nodes.len() {
-            runs.push(start..nodes.len());
-        }
-        runs
-    };
     let columns = |limit: f64| -> Vec<(f64, &[Sized])> {
         ranks
             .iter()
             .flat_map(|(band, nodes)| {
-                split(nodes, limit)
+                partition_spans(nodes, |n| n.2, limit)
                     .into_iter()
                     .map(move |run| (*band, &nodes[run]))
             })
@@ -1503,6 +1499,11 @@ struct BandInfo {
     outer: Rect,
 }
 
+struct PackageBandIndex {
+    rects: std::collections::HashMap<String, Rect>,
+    band_count: std::collections::HashMap<String, usize>,
+}
+
 fn sort_band_members(members: &mut [(usize, &Value)]) {
     members.sort_by(|(ia, a), (ib, b)| {
         let ra = get(a, "rank").and_then(num);
@@ -1524,8 +1525,7 @@ fn sort_band_members(members: &mut [(usize, &Value)]) {
 
 fn collect_unleveled_rects(
     scene: &Value,
-    pkg_rects: &std::collections::HashMap<String, Rect>,
-    pkg_band_count: &std::collections::HashMap<String, usize>,
+    pkg_index: &PackageBandIndex,
     selected: &[(usize, i64, &Value)],
 ) -> Vec<Rect> {
     use std::collections::HashSet;
@@ -1533,9 +1533,10 @@ fn collect_unleveled_rects(
         .iter()
         .filter_map(|(_, _, c)| get(c, "id").and_then(|v| edn::encode(v).ok()))
         .collect();
-    let mut rects: Vec<Rect> = pkg_rects
+    let mut rects: Vec<Rect> = pkg_index
+        .rects
         .iter()
-        .filter(|(pid, _)| !pkg_band_count.contains_key(*pid))
+        .filter(|(pid, _)| !pkg_index.band_count.contains_key(*pid))
         .map(|(_, r)| *r)
         .collect();
     for c in seq(get(scene, "classes")) {
@@ -1550,7 +1551,7 @@ fn collect_unleveled_rects(
         }
         let in_leveled_pkg = get(c, "package")
             .and_then(|v| edn::encode(v).ok())
-            .is_some_and(|pid| pkg_band_count.contains_key(&pid));
+            .is_some_and(|pid| pkg_index.band_count.contains_key(&pid));
         if !in_leveled_pkg && let Some(r) = outer_class_rect(c) {
             rects.push(r);
         }
@@ -1562,8 +1563,7 @@ fn build_band_info(
     level: i64,
     mut members: Vec<(usize, &Value)>,
     pkgs: &std::collections::HashSet<String>,
-    pkg_rects: &std::collections::HashMap<String, Rect>,
-    pkg_band_count: &std::collections::HashMap<String, usize>,
+    pkg_index: &PackageBandIndex,
 ) -> Option<BandInfo> {
     sort_band_members(&mut members);
     let label = members
@@ -1578,11 +1578,15 @@ fn build_band_info(
     let boxes_rect = union_all(&boxes_rs)?;
     let all_dedicated = !pkgs.is_empty()
         && pkgs.iter().all(|pid| {
-            pkg_band_count.get(pid).copied().unwrap_or(0) == 1 && pkg_rects.contains_key(pid)
+            pkg_index.band_count.get(pid).copied().unwrap_or(0) == 1
+                && pkg_index.rects.contains_key(pid)
         });
     let outer = if all_dedicated {
         let mut rs = vec![boxes_rect];
-        rs.extend(pkgs.iter().filter_map(|pid| pkg_rects.get(pid).copied()));
+        rs.extend(
+            pkgs.iter()
+                .filter_map(|pid| pkg_index.rects.get(pid).copied()),
+        );
         union_all(&rs)?
     } else {
         boxes_rect
@@ -1596,8 +1600,7 @@ fn build_band_info(
 
 fn top_band_y(
     top_outer: Rect,
-    pkg_rects: &std::collections::HashMap<String, Rect>,
-    pkg_band_count: &std::collections::HashMap<String, usize>,
+    pkg_index: &PackageBandIndex,
     unleveled_rects: &[Rect],
 ) -> (f64, f64) {
     if let Some(ab) = unleveled_rects
@@ -1609,10 +1612,11 @@ fn top_band_y(
         let ly = (ab + top_outer.y) / 2.0;
         return (ly, ly + 4.0);
     }
-    let shared_enclosing: Vec<Rect> = pkg_rects
+    let shared_enclosing: Vec<Rect> = pkg_index
+        .rects
         .iter()
         .filter(|(pid, r)| {
-            pkg_band_count.get(*pid).copied().unwrap_or(0) >= 2
+            pkg_index.band_count.get(*pid).copied().unwrap_or(0) >= 2
                 && r.y < top_outer.y
                 && r.bottom() >= top_outer.bottom()
         })
@@ -1667,13 +1671,15 @@ pub(crate) fn compute_layer_bands(scene: &Value) -> Vec<Value> {
         band_pkgs.push(set);
     }
 
-    let unleveled_rects = collect_unleveled_rects(scene, &pkg_rects, &pkg_band_count, &selected);
+    let pkg_index = PackageBandIndex {
+        rects: pkg_rects,
+        band_count: pkg_band_count,
+    };
+    let unleveled_rects = collect_unleveled_rects(scene, &pkg_index, &selected);
     let bands: Vec<BandInfo> = ordered
         .into_iter()
         .zip(&band_pkgs)
-        .filter_map(|((lv, members), pkgs)| {
-            build_band_info(lv, members, pkgs, &pkg_rects, &pkg_band_count)
-        })
+        .filter_map(|((lv, members), pkgs)| build_band_info(lv, members, pkgs, &pkg_index))
         .collect();
     if bands.len() < 2 {
         return Vec::new();
@@ -1696,12 +1702,7 @@ pub(crate) fn compute_layer_bands(scene: &Value) -> Vec<Value> {
             let ly = (bands[i - 1].outer.bottom() + bands[i].outer.y) / 2.0;
             (ly, ly + 4.0)
         } else {
-            top_band_y(
-                bands[0].outer,
-                &pkg_rects,
-                &pkg_band_count,
-                &unleveled_rects,
-            )
+            top_band_y(bands[0].outer, &pkg_index, &unleveled_rects)
         };
         let label_w = level_text_w(&bands[i].label);
         let x0 = base_x0;
@@ -1797,10 +1798,10 @@ fn place_ovals_bottom_band(
     }
     let pending_ids: HashSet<String> = pending.iter().map(|(_, id, _, _, _)| id.clone()).collect();
     let mut class_cx: HashMap<String, f64> = HashMap::new();
-    let mut max_rank = 0.0_f64;
+    let mut min_rank: Option<f64> = None;
     for c in classes.iter() {
         if let Some(rank) = get(c, "rank").and_then(num) {
-            max_rank = max_rank.max(rank);
+            min_rank = Some(min_rank.map_or(rank, |m| m.min(rank)));
         }
         if let (Some(id), Some(r)) = (
             get(c, "id").and_then(|v| edn::encode(v).ok()),
@@ -1853,7 +1854,7 @@ fn place_ovals_bottom_band(
         bounds.cx() - total_w / 2.0
     };
     let band_y = bounds.bottom() + 80.0;
-    let foreign_rank = max_rank + 1.0;
+    let foreign_rank = min_rank.unwrap_or(0.0) - 1.0;
     for (_, _, mut c, w, h) in pending {
         put(&mut c, "rect", Rect::new(x, band_y, w, h).to_value());
         put(&mut c, "rank", numval(foreign_rank));

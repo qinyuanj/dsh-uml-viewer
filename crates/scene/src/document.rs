@@ -54,14 +54,22 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
         let mut view = if let (Some(pid), Some(layer)) = (&pid, &layer)
             && focus.is_empty()
         {
-            with_wide_layout(H::layer_view(&doc, Some(pid), layer), extra, false)
+            with_wide_layout(
+                H::layer_view(&doc, Some(pid), layer),
+                extra,
+                ViewKind::ProposalOrLayer,
+            )
         } else if let Some(pid) = &pid
             && focus.is_empty()
             && !ps.is_empty()
         {
-            with_wide_layout(H::proposal_view(&doc, Some(pid)), extra, false)
+            with_wide_layout(
+                H::proposal_view(&doc, Some(pid)),
+                extra,
+                ViewKind::ProposalOrLayer,
+            )
         } else {
-            with_wide_layout(H::view_at(&doc, focus), extra, true)
+            with_wide_layout(H::view_at(&doc, focus), extra, ViewKind::SourceTree)
         };
         if edn::record::flag(extra, "wide") {
             edn::record::put(&mut view, "uniform-ovals", Value::Bool(true));
@@ -82,19 +90,33 @@ pub(crate) const WIDE_HEIGHT: f64 = 884.0;
 /// viewer's 1500×920 window less its inspector and chrome (1220×884).
 pub const WIDE_ASPECT: f64 = 1220.0 / WIDE_HEIGHT;
 
-fn with_wide_layout(mut view: Value, extra: &Value, allow_lr: bool) -> Value {
-    // Only unleveled source-tree views rotate LR under wide mode (#183);
-    // leveled source and proposal views stay TB and receive :wide for intra-band wrapping (#185).
-    if edn::record::flag(extra, "wide") {
-        let aspect = get(extra, "aspect")
-            .and_then(edn::record::num)
-            .unwrap_or(WIDE_ASPECT);
-        let leveled = crate::layout::has_levels(&view);
-        if allow_lr && !leveled {
-            edn::record::put(&mut view, "direction", Value::keyword("lr"));
-        }
-        if leveled || allow_lr {
+/// Distinguishes source-tree views from proposal/open-layer views when applying `:wide`.
+enum ViewKind {
+    /// Source-tree views rotate `:direction :lr` when unleveled and always forward `:wide`.
+    SourceTree,
+    /// Proposal and open-layer views stay `:tb` and only forward `:wide` when leveled.
+    ProposalOrLayer,
+}
+
+fn with_wide_layout(mut view: Value, extra: &Value, kind: ViewKind) -> Value {
+    if !edn::record::flag(extra, "wide") {
+        return view;
+    }
+    let aspect = get(extra, "aspect")
+        .and_then(edn::record::num)
+        .unwrap_or(WIDE_ASPECT);
+    let leveled = crate::layout::has_levels(&view);
+    match kind {
+        ViewKind::SourceTree => {
+            if !leveled {
+                edn::record::put(&mut view, "direction", Value::keyword("lr"));
+            }
             edn::record::put(&mut view, "wide", numval(aspect));
+        }
+        ViewKind::ProposalOrLayer => {
+            if leveled {
+                edn::record::put(&mut view, "wide", numval(aspect));
+            }
         }
     }
     view
