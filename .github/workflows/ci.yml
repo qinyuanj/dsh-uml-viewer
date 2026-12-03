@@ -266,7 +266,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
-      UML_REFRESH_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+      UML_REFRESH_BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
