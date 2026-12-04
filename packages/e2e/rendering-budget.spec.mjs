@@ -386,7 +386,7 @@ test('interaction latency p95 <= 5 ms over 50 wheel zoom + 50 drag pan inputs on
   }
 })
 
-test('fit-all occupancy meets targets and has zero occlusion behind floating action bar on examples/uml-viewer.edn', async ({ browser }) => {
+test('fit-all uses available space and has zero occlusion behind floating action bar on examples/uml-viewer.edn', async ({ browser }) => {
   const lane = await launchViewerLane(browser, {
     prepareProjects: prepareUmlViewerProject,
     reply: umlViewerReply,
@@ -417,7 +417,7 @@ test('fit-all occupancy meets targets and has zero occlusion behind floating act
     const bar = panel.panel.getByRole('toolbar', { name: 'Selection actions', exact: true })
     await expect(bar).toBeVisible()
 
-    const checkFit = async (label, minOccupancy) => {
+    const checkFit = async label => {
       await panel.canvas.focus()
       await panel.page.keyboard.press('Control+0')
       await settleCanvas(panel)
@@ -456,19 +456,20 @@ test('fit-all occupancy meets targets and has zero occlusion behind floating act
       const inkBehindBar = await inkCount(panel, underBarRect, bg, 24)
       expect(inkBehindBar, `${label}: zero canvas ink pixels occluded behind action bar`).toBe(0)
 
-      // Content occupancy of remaining non-occluded usable area.
-      const usableH = Math.max(1, barBox.y - canvasBox.y)
-      const usableArea = canvasBox.width * usableH
-      const contentArea = Math.max(0, sx1 - sx0) * Math.max(0, sy1 - sy0)
-      const occupancy = contentArea / usableArea
-      expect(occupancy, `${label}: occupancy ${(occupancy * 100).toFixed(1)}% >= ${minOccupancy * 100}%`).toBeGreaterThanOrEqual(minOccupancy)
+      // Architecture layer diagrams can be intentionally tall and narrow. Fit-all
+      // fills one padded dimension; total area occupancy depends on aspect ratio.
+      const usableW = Math.max(1, canvasBox.width - 32)
+      const usableH = Math.max(1, barBox.y - canvasBox.y - 32)
+      const contentW = Math.max(0, sx1 - sx0), contentH = Math.max(0, sy1 - sy0)
+      const limitingFill = Math.max(contentW / usableW, contentH / usableH)
+      expect(limitingFill, `${label}: one dimension fills the padded usable area`).toBeCloseTo(1, 2)
     }
 
-    await checkFit('root sidebar', 0.18)
+    await checkFit('root sidebar')
 
     await toggleFullscreen(panel, true)
     await expect.poll(() => panel.panel.evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(900)
-    await checkFit('wide fullscreen', 0.38)
+    await checkFit('wide fullscreen')
 
     expect(panel.problems).toEqual([])
   } finally {
