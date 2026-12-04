@@ -339,6 +339,85 @@ fn score(ps: &[[f64; 2]]) -> f64 {
     best
 }
 
+/// Orthogonal perimeter detours for stacked edges when settled routes clip intermediate boxes.
+fn detour_paths(
+    nodes: &[Node],
+    a: usize,
+    b: usize,
+    (s, e): ([f64; 2], [f64; 2]),
+    i: usize,
+    lr: bool,
+) -> Vec<Path> {
+    let along = |r: Rect| {
+        if lr {
+            (r.x, r.right(), r.cx())
+        } else {
+            (r.y, r.bottom(), r.cy())
+        }
+    };
+    let cross = |r: Rect| {
+        if lr {
+            (r.y, r.bottom())
+        } else {
+            (r.x, r.right())
+        }
+    };
+    let pt = |u: f64, v: f64| if lr { [u, v] } else { [v, u] };
+    let (ar, br) = (nodes[a].r, nodes[b].r);
+    let (a0, a1, ac) = along(ar);
+    let (b0, b1, bc) = along(br);
+    if b0 - a1 <= 8.0 && a0 - b1 <= 8.0 {
+        return Vec::new();
+    }
+    let (mut min_v, mut max_v) = (cross(ar).0.min(cross(br).0), cross(ar).1.max(cross(br).1));
+    let (u_lo, u_hi) = (a0.min(b0) - 1.0, a1.max(b1) + 1.0);
+    for (ci, c) in nodes.iter().enumerate() {
+        let (c0, c1, _) = along(c.r);
+        if ci != a && ci != b && !c.dummy && c1 > u_lo && c0 < u_hi {
+            let (cv0, cv1) = cross(c.r);
+            min_v = min_v.min(cv0);
+            max_v = max_v.max(cv1);
+        }
+    }
+    let fwd = ac <= bc;
+    let gap_edge = |edge: f64, limit: f64, plus: bool| -> f64 {
+        nodes
+            .iter()
+            .filter(|n| !n.dummy)
+            .filter_map(|n| {
+                let (n0, n1, _) = along(n.r);
+                if plus {
+                    (n0 > edge + 1.0).then_some(n0)
+                } else {
+                    (n1 < edge - 1.0).then_some(n1)
+                }
+            })
+            .fold(limit, if plus { f64::min } else { f64::max })
+    };
+    let step = |edge: f64, limit: f64, plus: bool| -> f64 {
+        let bound = gap_edge(edge, limit, plus);
+        let gap = if plus { bound - edge } else { edge - bound };
+        let d = (gap * 0.4).min(12.0 + i as f64 * 5.0).max(8.0);
+        if plus { edge + d } else { edge - d }
+    };
+    let (au, bu) = if fwd {
+        (step(a1, b0, true), step(b0, a1, false))
+    } else {
+        (step(a0, b1, false), step(b1, a0, true))
+    };
+    let (su, eu) = (if lr { s[1] } else { s[0] }, if lr { e[1] } else { e[0] });
+    let pad = 20.0 + i as f64 * 10.0;
+    [
+        cross(ar).0.min(cross(br).0) - pad,
+        min_v - pad,
+        cross(ar).1.max(cross(br).1) + pad,
+        max_v + pad,
+    ]
+    .into_iter()
+    .map(|tv| collapse(&[s, pt(au, su), pt(au, tv), pt(bu, tv), pt(bu, eu), e]))
+    .collect()
+}
+
 fn choose(paths: Vec<Path>, a: usize, b: usize, nodes: &[Node]) -> Path {
     let first_any = paths.first().cloned().unwrap_or_default();
     let mut clear: Vec<Path> = Vec::new();
@@ -559,6 +638,9 @@ pub fn route(scene: &mut Value) {
             .and_modify(|bb| *bb = union_rect(*bb, c.r))
             .or_insert(c.r);
     }
+    // Enable orthogonal perimeter fallback only under leveled :wide so non-wide and unleveled views keep pre-#182 routing.
+    let avoid_detour =
+        crate::layout::has_levels(&diagram) && edn::record::get(&diagram, "wide").is_some();
     let mut atts: HashMap<String, Vec<(usize, bool, [f64; 2])>> = HashMap::new();
     #[allow(clippy::needless_range_loop)]
     for ei in 0..edges.len() {
@@ -590,6 +672,16 @@ pub fn route(scene: &mut Value) {
             let rows_apart = settle(through_lanes(&nodes[a], &nodes[b], (ft, tt), &[], ends, lr));
             if !hits(&rows_apart, a, b, &nodes) {
                 ps = rows_apart;
+            } else if avoid_detour {
+                let (ff, tf) = flow(nodes[a].r, nodes[b].r, lr);
+                let ends_se = (port(nodes[a].r, ff, ft), port(nodes[b].r, tf, tt));
+                if let Some(clear) = detour_paths(&nodes, a, b, ends_se, i, lr)
+                    .into_iter()
+                    .map(&settle)
+                    .find(|c| !hits(c, a, b, &nodes))
+                {
+                    ps = clear;
+                }
             }
         }
         edges[ei].ps = ps;
@@ -641,9 +733,16 @@ pub fn route(scene: &mut Value) {
         let (s, t) = (e.ps[0], *e.ps.last().unwrap());
         let (ra, rb) = (nodes[e.a].r, nodes[e.b].r);
         let (ft, tt, i, n) = (e.ft, e.tt, e.i, e.n);
+        let (ff, tf) = flow(ra, rb, lr);
+        let fallback_detour = if avoid_detour && face(ra, s) == ff && face(rb, t) == tf {
+            detour_paths(&nodes, e.a, e.b, (s, t), i, lr)
+        } else {
+            Vec::new()
+        };
         let clear = candidates(&nodes[e.a], &nodes[e.b], ft, tt, i, n, &rank_boxes, lr)
             .into_iter()
             .filter(|c| c.len() >= 2)
+            .chain(fallback_detour)
             .map(|c| {
                 let mut c = settle(c, ra, rb);
                 if face(ra, c[0]) == face(ra, s) {
@@ -680,4 +779,55 @@ pub fn route(scene: &mut Value) {
         out.push(edge);
     }
     edn::record::put(scene, "edges", Value::Vector(out));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use edn::parse;
+    use edn::record::{get, seq};
+
+    #[test]
+    fn avoid_detour_applies_only_to_leveled_wide_diagrams() {
+        let routed_edge = |pkg_classes: &str, diagram_extra: &str| {
+            let mut scene = parse(&format!(
+                r#"{{:diagram {{:direction :tb {diagram_extra}
+                               :packages [{{:id :p :classes [{pkg_classes}]}}]
+                               :edges [{{:from :a :to :c :kind :dependency}}]}}
+                    :classes [{{:id :a :rank 2 :rect {{:x 40 :y 0 :w 100 :h 40}}}}
+                              {{:id :b :rank 1 :rect {{:x 0 :y 120 :w 180 :h 40}}}}
+                              {{:id :c :rank 0 :rect {{:x 40 :y 240 :w 100 :h 40}}}}]
+                    :lanes []}}"#
+            ))
+            .unwrap();
+            route(&mut scene);
+            seq(get(&scene, "edges"))[0].clone()
+        };
+
+        let unleveled_default = routed_edge("{:id :b}", "");
+        let unleveled_wide = routed_edge("{:id :b}", ":wide 1.0");
+        assert_eq!(
+            get(&unleveled_default, "points"),
+            get(&unleveled_wide, "points"),
+            "unleveled :wide must not trigger avoid_detour perimeter routing"
+        );
+
+        let leveled_wide = routed_edge("{:id :b :level 1}", ":wide 1.0");
+        let pts: Vec<[f64; 2]> = seq(get(&leveled_wide, "points"))
+            .iter()
+            .filter_map(geom::vec2)
+            .collect();
+        let obstacle = Rect::new(0.0, 120.0, 180.0, 40.0);
+        let hits_obstacle = pts.windows(2).any(|w| {
+            let (p, q) = (w[0], w[1]);
+            p[0].min(q[0]) < obstacle.right()
+                && p[0].max(q[0]) > obstacle.x
+                && p[1].min(q[1]) < obstacle.bottom()
+                && p[1].max(q[1]) > obstacle.y
+        });
+        assert!(
+            !hits_obstacle,
+            "leveled :wide should route around intermediate obstacle with avoid_detour, got {pts:?}"
+        );
+    }
 }

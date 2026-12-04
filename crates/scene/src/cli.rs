@@ -124,7 +124,13 @@ fn diagram_projection(scene: &Value, focus: &Value) -> Value {
         (Value::keyword("classes"), Value::Vector(classes)),
         (Value::keyword("edges"), Value::Vector(edges)),
     ]);
-    for k in ["foreign", "title", "proposal", "dep-indicators"] {
+    for k in [
+        "foreign",
+        "title",
+        "proposal",
+        "dep-indicators",
+        "layer-bands",
+    ] {
         if let Some(v) = get(scene, k) {
             edn::record::put(&mut view, k, v.clone());
         }
@@ -138,7 +144,7 @@ fn section_projection(scene: &Value, focus: &Value) -> Value {
         .map(|s| {
             let classes: Vec<Value> = edn::record::seq(get(s, "classes")).to_vec();
             let edges: Vec<Value> = edn::record::seq(get(s, "edges")).to_vec();
-            Value::Map(vec![
+            let mut section = Value::Map(vec![
                 (
                     Value::keyword("title"),
                     get(s, "title").cloned().unwrap_or(Value::Nil),
@@ -168,17 +174,25 @@ fn section_projection(scene: &Value, focus: &Value) -> Value {
                     ),
                 ),
                 (Value::keyword("edges"), Value::Vector(edges)),
-            ])
+            ]);
+            if let Some(bands) = get(s, "layer-bands") {
+                edn::record::put(&mut section, "layer-bands", bands.clone());
+            }
+            section
         })
         .collect();
-    Value::Map(vec![
+    let mut out = Value::Map(vec![
         (Value::keyword("focus"), focus.clone()),
         (
             Value::keyword("size"),
             get(scene, "size").cloned().unwrap_or(Value::Map(vec![])),
         ),
         (Value::keyword("sections"), Value::Vector(sections)),
-    ])
+    ]);
+    if let Some(bands) = get(scene, "layer-bands") {
+        edn::record::put(&mut out, "layer-bands", bands.clone());
+    }
+    out
 }
 
 #[derive(Default)]

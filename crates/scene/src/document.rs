@@ -54,14 +54,22 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
         let mut view = if let (Some(pid), Some(layer)) = (&pid, &layer)
             && focus.is_empty()
         {
-            H::layer_view(&doc, Some(pid), layer)
+            with_wide_layout(
+                H::layer_view(&doc, Some(pid), layer),
+                extra,
+                ViewKind::ProposalOrLayer,
+            )
         } else if let Some(pid) = &pid
             && focus.is_empty()
             && !ps.is_empty()
         {
-            H::proposal_view(&doc, Some(pid))
+            with_wide_layout(
+                H::proposal_view(&doc, Some(pid)),
+                extra,
+                ViewKind::ProposalOrLayer,
+            )
         } else {
-            with_wide_layout(H::view_at(&doc, focus), extra)
+            with_wide_layout(H::view_at(&doc, focus), extra, ViewKind::SourceTree)
         };
         if edn::record::flag(extra, "wide") {
             edn::record::put(&mut view, "uniform-ovals", Value::Bool(true));
@@ -75,17 +83,41 @@ pub fn compile_view(doc: &Value, snapshots: &[Snapshot], focus: &[Value], extra:
     compose::compile_document(&doc)
 }
 
+/// Default canvas height in world px at zoom 1.0 (1500×920 window less chrome).
+pub(crate) const WIDE_HEIGHT: f64 = 884.0;
+
 /// Width over height of the canvas the wide layout fits by default: the
 /// viewer's 1500×920 window less its inspector and chrome (1220×884).
-pub const WIDE_ASPECT: f64 = 1220.0 / 884.0;
+pub const WIDE_ASPECT: f64 = 1220.0 / WIDE_HEIGHT;
 
-fn with_wide_layout(mut view: Value, extra: &Value) -> Value {
-    if edn::record::flag(extra, "wide") {
-        let aspect = get(extra, "aspect")
-            .and_then(edn::record::num)
-            .unwrap_or(WIDE_ASPECT);
-        edn::record::put(&mut view, "direction", Value::keyword("lr"));
-        edn::record::put(&mut view, "wide", numval(aspect));
+/// Distinguishes source-tree views from proposal/open-layer views when applying `:wide`.
+enum ViewKind {
+    /// Source-tree views rotate `:direction :lr` when unleveled and always forward `:wide`.
+    SourceTree,
+    /// Proposal and open-layer views stay `:tb` and only forward `:wide` when leveled.
+    ProposalOrLayer,
+}
+
+fn with_wide_layout(mut view: Value, extra: &Value, kind: ViewKind) -> Value {
+    if !edn::record::flag(extra, "wide") {
+        return view;
+    }
+    let aspect = get(extra, "aspect")
+        .and_then(edn::record::num)
+        .unwrap_or(WIDE_ASPECT);
+    let leveled = crate::layout::has_levels(&view);
+    match kind {
+        ViewKind::SourceTree => {
+            if !leveled {
+                edn::record::put(&mut view, "direction", Value::keyword("lr"));
+            }
+            edn::record::put(&mut view, "wide", numval(aspect));
+        }
+        ViewKind::ProposalOrLayer => {
+            if leveled {
+                edn::record::put(&mut view, "wide", numval(aspect));
+            }
+        }
     }
     view
 }

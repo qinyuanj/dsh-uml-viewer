@@ -34,6 +34,12 @@ _Avoid_: 方案
 
 **dependency port（依赖端口）**: 标示当前视图之外项目代码传入或传出依赖的节点附着标记；不用于外来包。
 
+**architecture layer layout（架构层布局）**: 当视图存在 architectural level 时采用的纵向分层排布，外层在上、内层在下，使正常依赖朝下、violating dependency 朝上；同一层级仅在过宽时于自身层内折行，不与其他层级混排。
+
+**layer band（层带）**: 架构层布局中承载单个 architectural level 全部组件（含同层孤立组件）的水平区域，以及最内层下方专用于 foreign package 的水平区域。
+
+**layer separator（层分隔线）**: 视图包含两个及以上 architectural level 时，在各层级 layer band 上沿标示边界与层名的非交互装饰元素。
+
 **declutter mode（精简模式）**: 面板顶栏互斥切换的图显示精简模式组，用于逐步隐藏关系连线或细节。
 _Avoid_: 箭头模式, 精简依赖标记（指整个模式组时）
 
