@@ -150,8 +150,12 @@ test('quality colors, C/M dots and no-data survive light/dark and changed skin t
       await panel.page.waitForTimeout(100)
       const palette = palettes[mode]
       for (const box of classes) {
-        const area = screenRect(frame, { x: box.rect.x + 4, y: box.rect.y + 4, w: box.rect.w - 8, h: box.rect.h - 8 })
-        expect(await regionHas(panel, area, ramp(box.fill.grade, palette.fill), 16), `${mode}/${skin} ${box.id} fill`).toBe(true)
+        const center = [box.rect.x + box.rect.w / 2, box.rect.y + box.rect.h / 2]
+        const probe = await probeFrameAt(panel, frame, center, box.rect.w / 2, options)
+        try {
+          const area = screenRect(probe.frame, { x: box.rect.x + 4, y: box.rect.y + 4, w: box.rect.w - 8, h: box.rect.h - 8 })
+          expect(await regionHas(panel, area, ramp(box.fill.grade, palette.fill), 16), `${mode}/${skin} ${box.id} fill`).toBe(true)
+        } finally { await probe.restore() }
       }
       const markerInk = (await hostColors(panel)).hover
       const dots = frame.world.filter(i => i.kind === 'quality' && i.of === 'class')
