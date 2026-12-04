@@ -25,8 +25,6 @@ pub(crate) struct Candidate {
 }
 
 pub(crate) fn keep(entry: &Entry, min_lines: usize, min_nodes: usize) -> bool {
-    // Written as `end + 1 - start >= min_lines` because a huge count
-    // (`int()` accepts arbitrary precision) must not overflow.
     entry.end_line + 1 - entry.start_line >= min_lines && entry.nodes >= min_nodes
 }
 
@@ -215,8 +213,6 @@ pub(crate) fn duplicates(entries: Vec<Entry>, threshold: f64) -> Vec<Candidate> 
             continue;
         }
 
-        // Remap fingerprint IDs in ascending document-frequency order so the
-        // prefix filter indexes the rarest subtrees first.
         let mut order: Vec<u32> = (0..freq.len() as u32).collect();
         order.sort_unstable_by_key(|&id| freq[id as usize]);
         let mut rank = vec![0u32; freq.len()];

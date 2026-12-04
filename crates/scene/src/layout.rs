@@ -418,7 +418,6 @@ fn place(
             (rank_key(r), b)
         })
         .collect();
-    // Leveled views stack vertically top-to-bottom at natural width and only wrap overflowing bands internally; wide folding only applies to unleveled horizontal layouts.
     let fold_wide = if levels || !horizontal { None } else { wide };
     let trailing = levels.then_some(connected);
     let mut shelf_of: HashMap<String, usize> = HashMap::new();
@@ -684,7 +683,6 @@ fn place(
     (result, lanes, sunk)
 }
 
-/// Order items in a rank by neighbor barycenter, keeping isolated items last when requested.
 fn ordered(
     xs: &[String],
     pos: &std::collections::HashMap<String, f64>,
@@ -753,12 +751,10 @@ type Column = (f64, Vec<Sized>);
 
 const BOX_GAP: f64 = 40.0;
 
-/// Natural horizontal width of a row of boxes separated by `BOX_GAP`.
 fn row_width(ids: &[String], size: &impl Fn(&str) -> (f64, f64)) -> f64 {
     ids.iter().map(|id| size(id).0).sum::<f64>() + BOX_GAP * ids.len().saturating_sub(1) as f64
 }
 
-/// Greedily partition `items` into contiguous ranges separated by `BOX_GAP` without exceeding `limit`.
 fn partition_spans<T>(
     items: &[T],
     span: impl Fn(&T) -> f64,
@@ -780,7 +776,6 @@ fn partition_spans<T>(
     runs
 }
 
-/// Greedily wrap one ordered slice into chunks that fit within `avail_w`.
 fn chunk_by_width(
     ids: Vec<String>,
     size: &impl Fn(&str) -> (f64, f64),
@@ -795,7 +790,6 @@ fn chunk_by_width(
         .collect()
 }
 
-/// Wrap overflowing level-band rows in place, preferring intra-level `raw_sub` boundaries.
 fn wrap_level_bands(
     rows: Vec<(f64, Vec<String>)>,
     raw_sub: &std::collections::HashMap<String, usize>,
@@ -808,7 +802,6 @@ fn wrap_level_bands(
             out.push((b, ids));
             continue;
         }
-        // Prefer intra-level dependency sublayer boundaries before wrapping within one sublayer.
         let mut by_sub: std::collections::BTreeMap<usize, Vec<String>> =
             std::collections::BTreeMap::new();
         for id in ids {
@@ -992,7 +985,6 @@ fn isotonic(targets: &[(f64, f64)], lo: f64, hi: f64) -> Vec<f64> {
         .collect()
 }
 
-/// Align boxes and routing lanes along the cross axis without letting foreign sinks widen project bands.
 fn nearby(
     rows: &[Vec<Slot>],
     is_sink: &[bool],
@@ -1214,7 +1206,6 @@ fn oval(c0: &Value, uniform: bool) -> (Value, f64, f64) {
     (c, w, h)
 }
 
-/// Collect encoded IDs of all classes and foreign packages that participate in any diagram edge.
 fn diagram_connected_ids(diagram: &Value) -> std::collections::HashSet<String> {
     use std::collections::HashSet;
     let nodes: HashSet<String> = seq(get(diagram, "packages"))
@@ -1239,7 +1230,6 @@ fn diagram_connected_ids(diagram: &Value) -> std::collections::HashSet<String> {
     connected
 }
 
-/// True when any package class in a diagram/view carries an architectural `:level`.
 pub(crate) fn has_levels(diagram: &Value) -> bool {
     seq(get(diagram, "packages"))
         .iter()
@@ -1263,7 +1253,6 @@ pub fn layout(diagram: &Value) -> Value {
             get(&diagram, "direction").map(name).as_deref(),
             Some("lr" | "rl")
         ) {
-        // Enforce top-to-bottom flow so both placement and edge routing stay vertical when levels exist.
         put(&mut diagram, "direction", Value::keyword("tb"));
         false
     } else {
@@ -1633,7 +1622,6 @@ fn top_band_y(
     (ly, ly + 4.0)
 }
 
-/// Compute `:layer-bands` separator geometry when >= 2 distinct architectural levels appear.
 pub(crate) fn compute_layer_bands(scene: &Value) -> Vec<Value> {
     use std::collections::{BTreeMap, HashMap, HashSet};
     let selected = collect_band_classes(scene);
@@ -1728,7 +1716,6 @@ pub(crate) fn compute_layer_bands(scene: &Value) -> Vec<Value> {
     out
 }
 
-/// Attach or refresh `:layer-bands` on `scene`; removes it when fewer than 2 levels exist.
 pub(crate) fn attach_layer_bands(scene: &mut Value) {
     let bands = compute_layer_bands(scene);
     if bands.is_empty() {
@@ -1738,7 +1725,6 @@ pub(crate) fn attach_layer_bands(scene: &mut Value) {
     }
 }
 
-/// Stack foreign ovals vertically on the right of unleveled packages.
 fn stack_ovals_right(ovals: &mut [(Value, f64, f64)], classes: &mut Vec<Value>, bounds: Rect) {
     let mut oy = bounds.y;
     let mut stacked: Vec<Value> = Vec::new();
@@ -1774,7 +1760,6 @@ fn stack_ovals_right(ovals: &mut [(Value, f64, f64)], classes: &mut Vec<Value>, 
     }
 }
 
-/// Place remaining foreign ovals in a dedicated horizontal band below all leveled packages.
 fn place_ovals_bottom_band(
     ovals: &mut [(Value, f64, f64)],
     classes: &mut Vec<Value>,

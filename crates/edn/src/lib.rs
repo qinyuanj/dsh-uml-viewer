@@ -49,7 +49,6 @@ impl Value {
         Value::Keyword(name.to_owned())
     }
 
-    /// Map lookup by structural key; `None` for missing keys and non-maps.
     pub fn get(&self, key: &Value) -> Option<&Value> {
         match self {
             Value::Map(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
@@ -57,7 +56,6 @@ impl Value {
         }
     }
 
-    /// Replace the value under `key`, or append the entry. No-op on non-maps.
     pub fn assoc(&mut self, key: Value, value: Value) {
         if let Value::Map(entries) = self {
             match entries.iter_mut().find(|(k, _)| *k == key) {
@@ -431,8 +429,6 @@ fn write_value(value: &Value, out: &mut String) -> Result<(), Error> {
             if x.fract() == 0.0 && x.abs() > MAX_EXACT_INTEGER as f64 {
                 return encode_error(RANGE_MESSAGE);
             }
-            // Shortest round-trip form; Debug always keeps `.` or `e`, so the
-            // value reads back as a float.
             out.push_str(&format!("{x:?}"));
         }
         Value::String(s) => write_string(s, out),

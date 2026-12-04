@@ -15,8 +15,6 @@ const USAGE: &str = "usage: uml-viewer scene --frame --ir <file.edn> [--focus <e
 const EX_USAGE: u8 = 2;
 const EX_FAILURE: u8 = 1;
 
-/// The default canvas, in points: the historical 1500x920 window less its
-/// chrome and the inspector it once had (`scene::document::WIDE_ASPECT`).
 pub const DEFAULT_WIDTH: f64 = 1220.0;
 pub const DEFAULT_HEIGHT: f64 = 884.0;
 
@@ -37,7 +35,6 @@ struct Options {
     output: Option<PathBuf>,
 }
 
-/// The `scene` role: `--frame` selects the frame, otherwise geometry.
 pub fn run_scene(args: &[OsString]) -> ExitCode {
     if !args.iter().any(|a| a == "--frame") {
         return scene::run(args);

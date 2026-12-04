@@ -23,8 +23,6 @@ fn roots(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
         .iter()
         .filter(|file| file.extension().is_some_and(|ext| ext == "py"))
         .map(|file| {
-            // Marker priority is intentional: walk to the root for each marker
-            // before trying the next marker, matching the original.
             let package = MARKERS
                 .iter()
                 .find_map(|marker| nearest(file, marker, &root))
@@ -203,7 +201,6 @@ fn cover_package(root: &Path, package: &Path, files: &[PathBuf]) -> bool {
             code == 0 && converted
         }
     };
-    // Failing tests may write a useful report too.
     let anchored = if report.is_file() {
         match anchor(&report, package) {
             Ok(()) => true,

@@ -1,22 +1,14 @@
-# One workspace, one binary (#134). Library crates hold the deep modules
-# (edn now; ir, scene, companion, viewer later) and the `uml-viewer` binary
-# only dispatches subcommands to them.
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# Analysed fixture projects are not part of the build.
 exclude = ["rust-fixture"]
 
 [workspace.package]
-# Authoritative release version; npm manifests are checked/synced by scripts/version.mjs.
 version = "2.2.0"
 edition = "2024"
 rust-version = "1.99.1"
 publish = false
 
-# Fast local dev/test profiles: drop debug symbols for quick links, keep
-# incremental caching enabled locally, and optimize third-party dependencies
-# once so dev binaries and tests run fast without slowing workspace rebuilds.
 [profile.dev]
 debug = false
 

@@ -4,8 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Windows refuses to replace a file another process holds open without
-/// FILE_SHARE_DELETE: access denied (5) or sharing violation (32).
 const REPLACE_DELAYS_MS: &[u64] = &[50, 100, 200, 400, 800, 1000, 1000];
 
 fn staged_path(path: &Path) -> PathBuf {

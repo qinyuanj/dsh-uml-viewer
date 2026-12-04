@@ -203,8 +203,6 @@ fn windows_capture_drains_large_stdout_and_stderr_before_waiting() {
     capture_with_watchdog(
         "windows_capture_drains_large_stdout_and_stderr_before_waiting",
         |root| {
-            // Each stream exceeds the pipe capacity independently. Reading only
-            // stdout before waiting would still deadlock on stderr.
             let command =
                 "for /l %i in (1,1,8192) do @(echo stdout-payload& 1>&2 echo stderr-payload)";
             let output = output(&Program::Shell(command), root).unwrap();

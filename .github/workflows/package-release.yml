@@ -20,9 +20,6 @@ env:
 
 jobs:
   changes:
-    # A pull request assembles the archives only when a build, packaging,
-    # version, manifest or bundled-document input changed; a release tag always
-    # does.
     name: route
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -31,7 +28,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The classifier diffs the merge base against the head commit.
           fetch-depth: 0
       - name: Classify the changed files
         id: route

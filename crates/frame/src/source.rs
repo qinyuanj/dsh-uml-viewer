@@ -1,6 +1,5 @@
 use crate::theme::{self, RowMarker};
 
-/// What a class card asks to open: a module (no name) or one member.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ident {
     pub lang: Option<String>,
@@ -9,14 +8,12 @@ pub struct Ident {
     pub name: Option<String>,
 }
 
-/// Filesystem boundary: an optional project root for relative files.
 pub struct Files<'a> {
     pub root: Option<String>,
     pub read: &'a dyn Fn(&str) -> Option<String>,
     pub is_file: &'a dyn Fn(&str) -> bool,
 }
 
-/// An opened source: the whole file and, for a member, its 1-based line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Opened {
     pub file: String,
@@ -224,7 +221,6 @@ fn find_pattern_linear(bytes: &[u8], items: &[(Class, Quant)]) -> Option<usize> 
         let Some((first, end)) = find(bytes, items, from) else {
             break;
         };
-        // Java regex \b compares both sides, including non-word names.
         let last = end.checked_sub(1).map(|i| bytes[i]);
         if is_word(last) != is_word(bytes.get(end).copied()) {
             return Some(first);
@@ -254,7 +250,6 @@ fn quote(name: &str) -> String {
     out
 }
 
-/// Earliest declaration start of `name` by pattern-group priority.
 pub fn pattern_start(text: &str, name: &str, groups: &[Vec<String>]) -> Option<usize> {
     let bytes = text.as_bytes();
     let name_bytes = name.as_bytes();
@@ -289,7 +284,6 @@ pub fn pattern_start(text: &str, name: &str, groups: &[Vec<String>]) -> Option<u
                         let Some(end) = match_here(&suffix_items, bytes, after_name) else {
                             continue;
                         };
-                        // Java regex \b compares both sides, including non-word names.
                         let last = end.checked_sub(1).map(|i| bytes[i]);
                         if is_word(last) == is_word(bytes.get(end).copied()) {
                             continue;
@@ -338,7 +332,6 @@ pub fn line_number(text: &str, start: usize) -> usize {
         + 1
 }
 
-/// A file-backed language: declaration pattern groups by priority.
 #[derive(Debug, Clone)]
 pub struct FileSource {
     groups: Vec<Vec<String>>,
@@ -444,8 +437,6 @@ pub fn lookup(lang: &str) -> Option<FileSource> {
     })
 }
 
-/// Open a module (no name: the whole file, no line) or a member (its
-/// declaration line). None when the language, file or member is unknown.
 pub fn member_source(ident: &Ident, files: &Files) -> Option<Opened> {
     let lang = ident.lang.as_deref()?;
     let language = lookup(lang)?;
@@ -476,7 +467,6 @@ pub fn member_source(ident: &Ident, files: &Files) -> Option<Opened> {
     })
 }
 
-/// One numbered source row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub number: usize,
@@ -484,8 +474,6 @@ pub struct Row {
     pub marker: Option<RowMarker>,
 }
 
-/// Split a body into rows (CR trimmed); a trailing newline leaves an empty
-/// last row, as the LOVE window shows.
 pub fn rows(body: &str, line: Option<usize>) -> Vec<Row> {
     body.split('\n')
         .enumerate()
@@ -513,11 +501,9 @@ pub fn display(text: &str) -> String {
     text.replace('\t', "  ")
 }
 
-/// A colored run of one display line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
     pub text: String,
-    /// `keyword`, `string`, `comment` or `ink`.
     pub kind: &'static str,
 }
 
@@ -527,8 +513,6 @@ pub fn tokens(text: &str, lang: &str) -> Vec<Run> {
     tokens_bounded(text, lang, usize::MAX).unwrap_or_default()
 }
 
-/// The resident refuses a line before allocating more than `max_runs` runs.
-/// The native caller keeps the same unlimited presentation through `tokens`.
 pub fn tokens_bounded(text: &str, lang: &str, max_runs: usize) -> Option<Vec<Run>> {
     let bytes = text.as_bytes();
     let mut out: Vec<Run> = Vec::new();
@@ -617,7 +601,6 @@ mod bounded_token_tests {
         assert_eq!(mixed[0].kind, "ink");
         assert_eq!(mixed[0].text, "foo(bar, baz);");
 
-        // Alternating keyword + ink produces 2 runs per repetition.
         assert_eq!(
             tokens_bounded(&"fn ".repeat(256), "rust", 512)
                 .unwrap()
@@ -629,7 +612,6 @@ mod bounded_token_tests {
 
     #[test]
     fn anchored_pattern_start_matches_all_languages_and_large_files() {
-        // Multi-line Rust attribute, pub(crate), Lua method & assignment, Python, TypeScript.
         let rust = "#[tauri::command]\npub(crate) async fn target_fn() {}\nfn other() {}\n";
         let rust_src = lookup("rust").unwrap();
         assert_eq!(
@@ -689,7 +671,6 @@ mod bounded_token_tests {
             Some(2)
         );
 
-        // Large 20,000-line file with target near EOF.
         let mut large = String::with_capacity(1_200_000);
         for i in 0..19_999 {
             large.push_str(&format!(

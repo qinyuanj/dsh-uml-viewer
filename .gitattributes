@@ -1,14 +1,10 @@
 # Goldens, EDN and Rust sources are compared byte for byte (and rustfmt
 # writes LF): check them out LF whatever core.autocrlf says
-# (scripts/test_line_endings.py). fixtures/ir-bytes keeps its own -text.
+# (scripts/test_line_endings.py).
 *.edn text eol=lf
 *.rs text eol=lf
 fixtures/** text eol=lf
-# The CRLF Clojure site case is the point of the file: keep its bytes.
 fixtures/mutate/sites/gjc/src/demo/crlf.clj -text
-# The plugin prompt section embeds this document verbatim; a CR would reach
-# the model's system prompt.
 docs/companion-rules.md text eol=lf
 
-# The packaged Sarasa face is binary; never convert its bytes.
 *.ttf binary

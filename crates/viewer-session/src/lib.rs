@@ -60,61 +60,37 @@ fn restore_state(state: &ViewState, snapshot: &Value) -> ViewState {
     restored
 }
 
-/// The hot-reload cadence.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// How the session opens its first view.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Start {
-    /// Load the diagram and fit it to the canvas.
     Fresh,
-    /// Show the waiting canvas until a diagram is displayed.
     Waiting,
-    /// Load the diagram and reapply a saved view (the
-    /// map `frame::session::restore` applies); without one keep the loaded
-    /// view unfitted.
     Restore(Option<Value>),
 }
 
-/// Canvas input the resident applies, in view units.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Canvas {
-    /// Settle a pending initial camera (`events::settle` -> `initial_camera`,
-    /// with the readable zoom floor and anchor priority).
     Settle,
-    /// Explicit fit-all: show the whole scene with 16 CSS px padding (no readable zoom floor).
     Fit,
-    /// An unclamped camera: world centre and zoom; no fit.
     Camera { cx: f64, cy: f64, zoom: f64 },
 }
 
-/// What a shell asks the session to do beyond raw canvas input.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// Choose the source diagram (`None`) or a proposal as the discussion.
     Choose(Option<Value>),
-    /// Cycle the declutter mode, or set it when one is named (#46: the panel's
-    /// Remove arrows toggle names `:triangles` / `:full`).
     Declutter(Option<Value>),
     CloseCard,
-    /// Enter a search result: its namespace, selection, card and centre.
     Locate(Value),
-    /// Enter a component (namespace, proposal package or nested group).
     Drill(Value),
-    /// Leave one level.
     Back,
-    /// **P**: return to the namespace tree of the source diagram.
     NamespaceTree,
-    /// Select a hit (`None` clears): the dependency chain follows it.
     Select(Option<Value>),
-    /// Double-click a class: select it and open its card (#27).
     OpenCard(Option<Value>),
 }
 
-/// What an action changed besides the view.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Outcome {
-    /// The discussion context the user chose: the shell tells the companion.
     pub context: Option<Value>,
 }
 
@@ -123,14 +99,11 @@ pub struct Outcome {
 /// carries a hint at all (#46, ADR 0015); this code is the only spelling.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StatusCode {
-    /// The empty canvas waits for its first `display`.
     WaitingDisplay,
-    /// The diagram file the session names is not there.
     MissingFile { path: String },
 }
 
 impl StatusCode {
-    /// The code the panel stream carries.
     pub fn code(&self) -> &'static str {
         match self {
             StatusCode::WaitingDisplay => "waiting-display",
@@ -138,7 +111,6 @@ impl StatusCode {
         }
     }
 
-    /// The state event's `status`: the code plus the parameters it needs.
     pub fn to_json(&self) -> serde_json::Value {
         match self {
             StatusCode::WaitingDisplay => serde_json::json!({"code": self.code()}),
@@ -153,19 +125,13 @@ pub struct Session {
     state: ViewState,
     project_root: PathBuf,
     diagram: PathBuf,
-    /// The canvas status (a missing diagram); the panel localizes its code.
     canvas_status: Option<StatusCode>,
-    /// When the IR and metrics stamps were last polled; `None` is due.
     last_poll: Option<Instant>,
     force_refresh: bool,
-    /// SHA-256 of the exact UTF-8 bytes accepted by the document parser.
     loaded_digest: Option<String>,
 }
 
 impl Session {
-    /// Open the first view of `diagram` in `project_root`. Only an
-    /// unreadable IR is an error; a missing diagram opens with the canvas
-    /// status saying so.
     pub fn open(project_root: PathBuf, diagram: PathBuf, start: Start) -> Result<Session, String> {
         let mut session = Session {
             state: ViewState::default(),
@@ -227,8 +193,6 @@ impl Session {
         Ok(())
     }
 
-    /// A frame or poll at `at`: reload when the cadence elapsed or a
-    /// refresh is due. `true` when the view changed.
     pub fn tick(&mut self, at: Instant) -> bool {
         let due = self
             .last_poll
@@ -243,7 +207,6 @@ impl Session {
         self.state.revision != revision
     }
 
-    /// Reload on the next tick regardless of the cadence.
     pub fn refresh(&mut self) {
         self.force_refresh = true;
     }
@@ -283,7 +246,6 @@ impl Session {
         self.state = next;
     }
 
-    /// Dispatch canvas input to the scene core.
     pub fn canvas(&mut self, input: Canvas, dims: Dims) {
         match input {
             Canvas::Settle => {
@@ -303,13 +265,10 @@ impl Session {
         }
     }
 
-    /// Request initial camera settling on the next frame checkpoint (e.g. when
-    /// the first real panel viewport arrives after an initial default-sized load).
     pub(crate) fn mark_fit_pending(&mut self) {
         self.state.fit_pending = true;
     }
 
-    /// Apply one action with the canvas geometry it was made in.
     pub fn act(&mut self, action: Action, dims: &Dims) -> Outcome {
         let mut outcome = Outcome::default();
         let state = &self.state;
@@ -336,9 +295,6 @@ impl Session {
         outcome
     }
 
-    /// Return to the breadcrumb level `target` names (`None` is the source
-    /// diagram's root); an id no level of the current path carries is refused
-    /// instead of moving one level.
     pub fn back_to(&mut self, target: Option<Value>) -> Result<(), String> {
         let next = events::back_to(&self.state, target.as_ref()).ok_or_else(|| {
             let label = target.as_ref().map_or_else(
@@ -351,8 +307,6 @@ impl Session {
         Ok(())
     }
 
-    /// A wheel over the panel's class card (#27): the shared scroll model
-    /// owns the 48-point step and both clamps.
     pub fn scroll_card(&mut self, delta: f64, view_h: f64) {
         self.state = detail::scroll_card(&self.state, delta, view_h);
     }
@@ -364,7 +318,6 @@ impl Session {
         self.apply_with_boundary(command, &boundary);
     }
 
-    /// Apply a `:display` command whose IR bytes and document were already validated.
     pub(crate) fn apply_preloaded_display(
         &mut self,
         command: &Value,
@@ -394,9 +347,6 @@ impl Session {
         }
     }
 
-    /// Reapply a saved view (the map `frame::session::restore` applies) to the
-    /// loaded diagram, as a restart does; a waiting canvas has nothing to
-    /// restore onto and stays as it is.
     pub fn restore(&mut self, snapshot: &Value) {
         if self.state.document.is_none() {
             return;
@@ -404,7 +354,6 @@ impl Session {
         self.state = restore_state(&self.state, snapshot);
     }
 
-    /// Persist the fingerprint from this parser generation, never a later file read.
     pub fn saved_state(&self) -> serde_json::Value {
         let mut saved = state::to_json(&self.state);
         saved["loadedDiagram"] = if self.state.waiting || self.state.document.is_none() {
@@ -426,7 +375,6 @@ impl Session {
         &self.project_root
     }
 
-    /// The diagram the session shows (or waits to show).
     pub fn diagram(&self) -> &Path {
         &self.diagram
     }
@@ -447,8 +395,6 @@ fn centre_on(state: &mut ViewState, [x, y]: [f64; 2], dims: &Dims) {
     state.cam_y = y - dims.window_h / (2.0 * state.zoom);
 }
 
-/// The default diagram of a project: the generated `diagram.edn`, the
-/// project-named example, then any example, else `diagram.edn`.
 pub fn default_diagram(root: &Path) -> PathBuf {
     let candidates = [
         root.join("diagram.edn"),

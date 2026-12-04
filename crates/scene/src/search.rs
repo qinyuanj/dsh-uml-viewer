@@ -1,11 +1,6 @@
-//! Class search (port of the deleted inspector's search,
-//! `application/inspector.lua`): UTF-8 substring over class names and
-//! namespaces, ASCII case-insensitive.
-
 use edn::Value;
 use edn::record::{flag, get, name, seq};
 
-/// One search result row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Match {
     pub id: Value,

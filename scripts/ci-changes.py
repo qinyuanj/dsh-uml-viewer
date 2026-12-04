@@ -24,11 +24,9 @@ REPO = Path(__file__).resolve().parents[1]
 CLASSIFIER = 'scripts/ci-changes.py'
 CLASSIFIER_TESTS = 'scripts/test_ci_changes.py'
 
-# Build-input documents whose bytes are embedded or bundled by the plugin.
 HOST_DOCS = ('docs/companion-rules.md',)
 PACKAGE_DOCS = ('README.md', 'docs/plugin-development.md')
 
-# Direct-touch Presubmit triggers for Large toolchain contract tests.
 MUTATOR_CONTRACT_PATHS = (
     'crates/mutator/src/golang.rs',
     'crates/mutator/src/java.rs',
@@ -146,13 +144,11 @@ def load_workspace_graph(repository=REPO):
                 if dep_name in name_to_node:
                     rdeps_edges[name_to_node[dep_name]].add(dst)
 
-    # 1. Workspace-wide configs
     for crate in ws_crates:
         rdeps_edges['config:rust_ws'].add(f'cargo:{crate}')
     for pkg_dir in pnpm_pkgs:
         rdeps_edges['config:pnpm_ws'].add(f'pnpm:{pkg_dir}')
 
-    # 2. Coupled docs, plugin assets, and embedded assets
     rdeps_edges['doc:companion_rules'].update({'pnpm:contracts', 'pnpm:host', 'guard:fast'})
     rdeps_edges['doc:package_bundle'].update({'script:node_packaging', 'pnpm:e2e'})
     rdeps_edges['asset:plugin_bundle'].update(
@@ -160,7 +156,6 @@ def load_workspace_graph(repository=REPO):
     )
     rdeps_edges['asset:embedded_mutator'].add('cargo:mutator')
 
-    # 3. Granular fixtures and quality/EDN inputs
     for consumer in ('cargo:quality-core', 'cargo:crapper', 'cargo:uml-viewer'):
         dev_rdeps_edges['fixture:crap'].add(consumer)
     rdeps_edges['fixture:mutate'].add('cargo:mutator')
@@ -178,17 +173,12 @@ def load_workspace_graph(repository=REPO):
     rdeps_edges['config:uml_quality'].update({'cargo:ir', 'cargo:quality-dispatch'})
     dev_rdeps_edges['config:uml_quality'].add('cargo:uml-viewer')
 
-    # .metrics/** & examples/uml-viewer.policy.edn feed real-snapshot.mjs (#153)
     for consumer in ('cargo:ir', 'cargo:scene', 'cargo:frame',
                      'cargo:viewer-session', 'cargo:uml-viewer'):
         dev_rdeps_edges['data:real_snapshot_edn'].add(consumer)
     for consumer in ('cargo:viewer-session', 'cargo:uml-viewer'):
         dev_rdeps_edges['data:examples_edn'].add(consumer)
 
-    # 4. Role-aware panel-e2e target edges:
-    # panel-e2e drives resident, ir, scene, and configured-mode quality
-    # (quality-dispatch + quality-core + edn), NEVER standardTools
-    # (crapper/mutator/dryer). Pruning those link-only edges avoids false 19m runs.
     for node in ('pnpm:e2e', 'pnpm:host', 'pnpm:client', 'script:node_packaging',
                  'doc:package_bundle', 'asset:plugin_bundle', 'data:real_snapshot_edn'):
         rdeps_edges[node].add('target:panel_e2e')
@@ -374,12 +364,6 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_p
         )
 
         rust_hermetic = bool(affected_crates) or ('script:guard_and_refresh' in seeds)
-        # Fast-PR / path-routed post-submit policy:
-        # - Regular PRs only run Tier 1 + hermetic Rust tests.
-        # - Non-PR pushes (e.g. main) route heavy lanes strictly by changed paths
-        #   so unrelated merges do not trigger 25m 7-language toolchain contracts.
-        # - Nightly schedule, v* tags, workflow_dispatch, and `full-ci` PRs run
-        #   the full matrix.
         is_pr = (event == 'pull_request')
         panel_e2e_needed = (
             ('target:panel_e2e' in lib_reached)
@@ -494,7 +478,6 @@ def main(arguments=None):
     files, reason, chosen = changed(options)
     if reason is None:
         graph_repo = REPO if (options.files_from and options.repository == str(REPO)) else options.repository
-        # If testing against a synthetic git repo without workspace Cargo manifests, fall back to REPO.
         if not list((Path(graph_repo) / 'crates').glob('*/Cargo.toml')):
             graph_repo = REPO
         result = analyze_changes(files, repository=graph_repo,

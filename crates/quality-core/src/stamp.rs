@@ -81,8 +81,6 @@ fn tree(root: &Path, directory: &Path, rows: &mut Vec<(String, u64, i128)>) {
                 entry.metadata()
             };
             let Ok(meta) = meta else { continue };
-            // Python falls back to a platform's last-resort timestamp only on
-            // an unavailable mtime; standard files use their exact mtime.
             let nanos = meta.modified().map(mtime_nanos).unwrap_or(0);
             rows.push((shown(&path, root), meta.len(), nanos));
         }

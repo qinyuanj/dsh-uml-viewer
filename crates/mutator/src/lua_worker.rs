@@ -466,9 +466,6 @@ impl LuaSlotWorker {
         };
         let display = command.display();
 
-        // Warm this slot's copy and persistent Lua interpreter before entering
-        // dep discovery so other workers boot in parallel instead of blocking
-        // on `discovery_lock`.
         if !self.ensure_ready(view, root, cwd, &display, key.clone())? {
             return engine::execute(view, root, cwd, command, site, timeout);
         }
@@ -542,7 +539,6 @@ impl LuaSlotWorker {
                         }
                         return Ok((code, started.elapsed(), String::new()));
                     }
-                    // Invalid JSON line: treat as worker crash and verify.
                     let code = self.reap_unexpected_exit();
                     if let Some(code) = code
                         && code != 0
@@ -909,12 +905,10 @@ mod tests {
                 out
             };
 
-            // Run with persistent worker enabled (default).
             unsafe { std::env::remove_var("MUTATOR_LUA_NO_PERSISTENT") };
             let code_persistent =
                 crate::run_with_clock(&args(&project_a), || "2026-01-01T00:00:00Z".into());
 
-            // Run with persistent worker disabled (single-shot fallback).
             unsafe { std::env::set_var("MUTATOR_LUA_NO_PERSISTENT", "1") };
             let code_single =
                 crate::run_with_clock(&args(&project_b), || "2026-01-01T00:00:00Z".into());
@@ -982,13 +976,11 @@ mod tests {
         let calc = project.join("src/calc.lua");
         let ten = Duration::from_secs(10);
 
-        // Warm baseline passes.
         assert_eq!(
             run_worker(&mut worker, &view, &project, &command, None, ten).0,
             0
         );
 
-        // Syntax error kills mutant while keeping the worker warm.
         let broken = "local M = {\nfunction M.add(x) return x +* 1 end\n";
         assert_ne!(
             run_worker(
@@ -1008,7 +1000,6 @@ mod tests {
             0
         );
 
-        // Infinite loop times out with 124, marks slot dirty, and recovers on pristine run.
         let loop_src = "local M = {}\nfunction M.add(x) while true do end end\nfunction M.double(x) return x * 2 end\nreturn M\n";
         let (code, elapsed) = run_worker(
             &mut worker,
@@ -1026,7 +1017,6 @@ mod tests {
             0
         );
 
-        // Dirty file write marks slot dirty and is wiped before the next pristine run.
         let writer = "local M = {}\nfunction M.add(x)\n  local f = assert(io.open('stray_artifact.txt', 'w'))\n  f:write('dirty'); f:close()\n  return x + 1\nend\nfunction M.double(x) return x * 2 end\nreturn M\n";
         assert_eq!(
             run_worker(
@@ -1046,7 +1036,6 @@ mod tests {
             0
         );
 
-        // os.exit(1) kills mutant, marks slot dirty, and recovers cleanly.
         let exit_src = "local M = {}\nfunction M.add(x) os.exit(1) end\nfunction M.double(x) return x * 2 end\nreturn M\n";
         assert_eq!(
             run_worker(
@@ -1171,7 +1160,6 @@ mod tests {
         let root = scratch::Root::new(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
         let ten = Duration::from_secs(10);
 
-        // 1. dofile, io.open, and lfs.dir stay sound under dep pruning.
         let project = root.path().join("sound");
         fs::create_dir_all(project.join("src")).unwrap();
         fs::create_dir_all(project.join("spec")).unwrap();
@@ -1255,7 +1243,6 @@ mod tests {
             "cached dependency discovery must not restart the worker"
         );
 
-        // 2. Helper loading a target keeps all specs running.
         let helper_proj = root.path().join("helper");
         fs::create_dir_all(helper_proj.join("src")).unwrap();
         fs::create_dir_all(helper_proj.join("spec")).unwrap();

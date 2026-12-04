@@ -92,7 +92,6 @@ describe('source line indexing and tokenization', () => {
       { text: '"abc\\', kind: 'string' },
     ])
 
-    // Comments are language-specific: `#` is not a comment in Rust, `--` is not a comment in TS
     expect(tokenizeSourceLine('#[derive(Debug)]', 'rust')).toEqual([{ text: '#[derive(Debug)]', kind: 'ink' }])
     expect(tokenizeSourceLine('count-- // dec', 'typescript')).toEqual([
       { text: 'count-- ', kind: 'ink' },

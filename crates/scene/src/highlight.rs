@@ -1,7 +1,3 @@
-//! Relationship highlighting: the selected class's outgoing dependency chain,
-//! plus temporary edge hover. Membership is derived here; draw commands only
-//! consume the resulting focus, chain and dimming predicates.
-
 use edn::Value;
 use edn::record::{get, local_name, name, seq};
 use std::collections::HashSet;
@@ -71,7 +67,6 @@ fn dependencies(e: &Value) -> Vec<&Value> {
     }
 }
 
-/// Focus state derived from selection and hover.
 pub struct Highlight {
     pub focus: Option<Value>,
     pub hover: Option<Value>,
@@ -80,7 +75,6 @@ pub struct Highlight {
 }
 
 impl Highlight {
-    /// Build from a scene and a `{selected, hover}` view record.
     pub fn new(scene: &Value, selected: Option<&Value>, hover: Option<&Value>) -> Highlight {
         let focus = box_id(selected);
         let hover = box_id(hover);

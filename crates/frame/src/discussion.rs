@@ -2,15 +2,12 @@ use edn::Value;
 use edn::record::{get, local_name};
 use scene::document::ViewState;
 
-/// One proposal of the shown diagram: its id and its display name (the
-/// authored `:name`, else the id's local name).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proposal {
     pub id: Value,
     pub name: String,
 }
 
-/// The shown diagram's proposals, in the document's order.
 pub fn proposals(state: &ViewState) -> Vec<Proposal> {
     let doc = state.document.clone().unwrap_or(Value::Map(vec![]));
     scene::proposals(&doc)
@@ -26,15 +23,12 @@ pub fn proposals(state: &ViewState) -> Vec<Proposal> {
         .collect()
 }
 
-/// A discussion choice: the new view and the `:context` mail it implies.
 #[derive(Debug, Clone)]
 pub struct Choice {
     pub state: ViewState,
     pub context: Value,
 }
 
-/// Choose the source diagram (`None`, its namespace tree's root) or a
-/// proposal as the discussion context.
 pub fn choose(state: &ViewState, id: Option<&Value>) -> Choice {
     let kw = Value::keyword;
     let context = match id {

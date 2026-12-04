@@ -5,7 +5,6 @@ fn base() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mutate/sites/gjc")
 }
 
-/// Per-file (sites, forms, private forms, namespaces) for Go, Java and Clojure.
 #[test]
 fn go_java_and_clojure_site_discovery_counts_and_namespaces() {
     let cases: &[(&str, usize, usize, usize, &[&str])] = &[

@@ -220,13 +220,10 @@ fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
         ..ViewState::default()
     };
 
-    // Explicit fit shows the whole wide diagram without the 0.75 floor.
     let fitted = events::fit(&s, &narrow);
     assert!(fitted.zoom < events::MIN_READABLE_ZOOM);
     assert!(!fitted.fit_pending);
 
-    // Initial camera enforces zoom >= 0.75 (class name >= 12 CSS px) and anchors on root :entry
-    // (zero in-degree with highest out-degree = 2, beating isolated :iso with out-degree = 0).
     let init = events::initial_camera(&s, &narrow);
     assert!((init.zoom - events::MIN_READABLE_ZOOM).abs() < 1e-12);
     assert!(init.zoom * events::CANVAS_FONT_PX >= events::MIN_READABLE_NAME_PX);
@@ -240,13 +237,11 @@ fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
         init.cam_x + vis_w / 2.0
     );
 
-    // Selected class takes priority over root entry node.
     s.selected = Some(parse("{:kind :class :id :mid}").unwrap());
     let sel_init = events::initial_camera(&s, &narrow);
     assert!((sel_init.zoom - events::MIN_READABLE_ZOOM).abs() < 1e-12);
     assert!(((sel_init.cam_x + vis_w / 2.0) - 1500.0).abs() < 1e-6);
 
-    // Selecting far-right class clamps camera to scene right bound + 16 CSS px padding.
     s.selected = Some(parse("{:kind :class :id :leaf}").unwrap());
     let right_init = events::initial_camera(&s, &narrow);
     let right_edge_screen = (2600.0 - right_init.cam_x) * right_init.zoom;
@@ -256,7 +251,6 @@ fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
     );
     assert!(right_init.cam_x >= 100.0 - pad_w);
 
-    // Pure cycle (no zero in-degree node) falls back to leftmost-topmost class, clamped to left pad.
     let cycle = ViewState {
         scene: parse(
             r#"{:classes [
@@ -278,7 +272,6 @@ fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
         "left edge screen={left_edge_screen}"
     );
 
-    // settle() applies initial_camera when fit_pending is true, and preserves camera when false.
     let settled = events::settle(&cycle, &narrow);
     assert_eq!(settled.zoom, cycle_init.zoom);
     assert_eq!(settled.cam_x, cycle_init.cam_x);
@@ -289,8 +282,6 @@ fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
     let kept = events::settle(&restored, &narrow);
     assert_eq!((42.0, 84.0, 0.5), (kept.cam_x, kept.cam_y, kept.zoom));
 
-    // Cycle plus a far-right isolated node (out_degree == 0) must not anchor on the isolated node;
-    // it falls back to leftmost-topmost (:hub) instead.
     let cycle_with_iso = ViewState {
         scene: parse(
             r#"{:classes [
@@ -312,7 +303,6 @@ fn initial_camera_enforces_readable_zoom_anchors_and_clamps() {
         "expected leftmost :hub at left padding, got screen x={hub_left_screen}"
     );
 
-    // Oversized anchor class (taller than viewport at zoom) keeps its top header on-screen at +16 CSS px.
     let tall = ViewState {
         scene: parse(
             r#"{:classes [

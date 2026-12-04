@@ -122,7 +122,6 @@ fn custom_native_rebases_go_keys_and_handles_missing_module_reports() {
         Some(BTreeSet::from([7]))
     );
 
-    // Root source does not borrow a subpackage with the same basename.
     let root_source = root.join("foo.go");
     put(&root_source, "source");
     put(

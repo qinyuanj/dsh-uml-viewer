@@ -6,9 +6,7 @@ use serde_json::{Value as Json, json};
 
 use crate::Session;
 
-/// At most this many files in one answer.
 pub const QUALITY_TARGET_MAX_FILES: usize = 4096;
-/// One project-relative file path, in UTF-8 bytes.
 pub const QUALITY_TARGET_MAX_PATH_BYTES: usize = 4096;
 /// One serialized `quality-target` payload, newline and envelope excluded.
 pub const QUALITY_TARGET_MAX_EVENT_BYTES: usize = 1024 * 1024;
@@ -36,11 +34,6 @@ pub fn quality_target_json(session: &Session, id: &Value) -> Result<Json, String
     quality_target_for(doc, &state.focus, &state.extra, session.project_root(), id)
 }
 
-/// The `quality-target` payload for `id` in one loaded model: the grouping
-/// comes from `scene::targets` (which follows the same view selection as
-/// `scene::document::compile_view`), the file answer from the session's
-/// project.
-///
 /// # Errors
 ///
 /// As [`quality_target_json`], without the no-diagram case.

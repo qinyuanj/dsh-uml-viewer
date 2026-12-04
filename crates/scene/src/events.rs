@@ -1,5 +1,3 @@
-//! Pure application transitions: navigation, camera fit, selection, breadcrumbs and locate.
-
 use crate::document::{self, ViewState};
 use crate::geom::{self, Rect};
 use crate::hierarchy as H;
@@ -8,7 +6,6 @@ use edn::Value;
 use edn::record::{drop_keys, flag, get, local_name, name, num, seq};
 use std::collections::{HashMap, HashSet};
 
-/// Canvas geometry for camera math: window size and optional usable view width.
 #[derive(Debug, Clone, Default)]
 pub struct Dims {
     pub window_w: f64,
@@ -38,15 +35,9 @@ const ZOOM_MIN: f64 = 0.1;
 const ZOOM_MAX: f64 = 10.0;
 /// Screen-space padding around fitted diagram content, in CSS px.
 pub const FIT_PADDING_PX: f64 = 16.0;
-/// Minimum readable class-name height in CSS px (`12.0`).
 pub const MIN_READABLE_NAME_PX: f64 = 12.0;
-/// World-space class-name font size (`frame::theme::fonts::CANVAS = 16.0`).
 pub const CANVAS_FONT_PX: f64 = 16.0;
-/// Minimum world-space class-name text slot emitted by `frame::commands::text_slots`
-/// (classes with a level badge compress their header slot from 16.0 to 15.0).
 pub const MIN_NAME_SLOT_PX: f64 = 15.0;
-/// Minimum zoom for initial readable view (`12.0 / 15.0 = 0.8`), guaranteeing every
-/// class name renders at `>= 12` CSS px.
 pub const MIN_READABLE_ZOOM: f64 = MIN_READABLE_NAME_PX / MIN_NAME_SLOT_PX;
 
 fn clamp_zoom(z: f64) -> f64 {
@@ -614,10 +605,6 @@ pub fn fit(s: &ViewState, dims: &Dims) -> ViewState {
     n
 }
 
-/// Compute the initial camera for a freshly opened or drilled-in view: enforces
-/// `MIN_READABLE_ZOOM` (0.75 => 12 CSS px class name), anchors on selected ->
-/// root entry node -> leftmost-topmost when overflowing, and clamps to scene
-/// bounds with 16 CSS px padding.
 pub fn initial_camera(s: &ViewState, dims: &Dims) -> ViewState {
     let mut n = s.clone();
     n.fit_pending = false;

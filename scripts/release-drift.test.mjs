@@ -30,8 +30,6 @@ function packument(latest, versions) {
   }
 }
 
-// A registry double: it answers with controlled packuments and never touches
-// the network.
 function registryDouble(documents) {
   return async url => {
     const name = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1))
@@ -41,8 +39,6 @@ function registryDouble(documents) {
   }
 }
 
-// The Status header restates the published version, so every fixture carries
-// one unless the case is about the header itself.
 function facts({ repoVersion, tag, latest, versions, docs }) {
   return {
     repoVersion,
@@ -71,8 +67,6 @@ async function scratchRepo(version) {
   return directory
 }
 
-// A fixture Status header for the command tests, so the failure path never
-// depends on the network or on the real document.
 async function scratchDoc(version, { checked = '2026-11-26' } = {}) {
   const directory = await mkdtemp(path.join(root, '.scratch-drift-doc-'))
   const file = path.join(directory, 'releasing.md')
@@ -80,8 +74,6 @@ async function scratchDoc(version, { checked = '2026-11-26' } = {}) {
   return { directory, file }
 }
 
-// The command runs as a child process, so the parent event loop must stay
-// free to answer the registry requests the child makes.
 function runCommand(args) {
   return new Promise(resolve => {
     const child = spawn(process.execPath, args, { cwd: root })

@@ -339,7 +339,6 @@ fn score(ps: &[[f64; 2]]) -> f64 {
     best
 }
 
-/// Orthogonal perimeter detours for stacked edges when settled routes clip intermediate boxes.
 fn detour_paths(
     nodes: &[Node],
     a: usize,
@@ -638,7 +637,6 @@ pub fn route(scene: &mut Value) {
             .and_modify(|bb| *bb = union_rect(*bb, c.r))
             .or_insert(c.r);
     }
-    // Enable orthogonal perimeter fallback only under leveled :wide so non-wide and unleveled views keep pre-#182 routing.
     let avoid_detour =
         crate::layout::has_levels(&diagram) && edn::record::get(&diagram, "wide").is_some();
     let mut atts: HashMap<String, Vec<(usize, bool, [f64; 2])>> = HashMap::new();

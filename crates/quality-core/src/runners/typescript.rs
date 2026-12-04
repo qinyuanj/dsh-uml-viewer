@@ -118,7 +118,6 @@ fn ensure_vitest_coverage(package: &Path) -> io::Result<bool> {
         spec,
     ];
     let code = run_shell(&Program::Argv(&command), package);
-    // Restore all three manifests even if one restoration fails.
     let mut restore_error = None;
     for (path, bytes) in snapshot {
         let restored = match bytes {

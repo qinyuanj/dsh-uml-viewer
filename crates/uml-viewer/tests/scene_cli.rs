@@ -36,7 +36,6 @@ fn scene_cli_exports_geometry_multiple_focuses_metrics_overlay_and_frame_json() 
         assert!((a - b).abs() <= 1e-6, "size {k}: {a} vs {b}");
     }
 
-    // Metrics overlay does not shift geometry.
     let overlaid = run(&[
         "--ir",
         lua_ir.to_str().unwrap(),
@@ -50,7 +49,6 @@ fn scene_cli_exports_geometry_multiple_focuses_metrics_overlay_and_frame_json() 
         get(&seq(get(&seq(get(&b, "views"))[0], "classes"))[0], "rect")
     );
 
-    // Repeated --focus writes multiple views to --output.
     let out_path = std::env::temp_dir().join(format!("scene-cli-{}.edn", std::process::id()));
     let multi = run(&[
         "--ir",
@@ -70,13 +68,11 @@ fn scene_cli_exports_geometry_multiple_focuses_metrics_overlay_and_frame_json() 
     assert_eq!(2, seq(get(&mdoc, "views")).len());
     let _ = std::fs::remove_file(&out_path);
 
-    // --frame emits valid scene-frame JSON.
     let frame = run(&["--frame", "--ir", lua_ir.to_str().unwrap()]);
     assert!(frame.status.success());
     let fj: serde_json::Value = serde_json::from_slice(&frame.stdout).unwrap();
     assert_eq!("dsh-uml-viewer/scene-frame", fj["schema"]);
 
-    // Leveled IR exports :layer-bands only when a view contains >= 2 distinct levels.
     let shop_ir = repo().join("crates/frame/tests/fixtures/shop/shop.ir.edn");
     let leveled = run(&[
         "--ir",

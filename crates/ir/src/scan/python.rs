@@ -247,7 +247,6 @@ fn parse_import(s: &[u8]) -> Option<Value> {
 }
 
 pub fn read_module(source: &[u8]) -> Value {
-    // A UTF-8 BOM is not text: line 1 starts after it.
     let source = source.strip_prefix(b"\xef\xbb\xbf").unwrap_or(source);
     let (text, holes) = mask(source);
     let mut imports = Vec::new();

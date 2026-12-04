@@ -1,11 +1,3 @@
-//! Quality snapshot discovery (#163): which files under `.metrics` are
-//! snapshots, and what stamp each one carries.
-//!
-//! Two callers read the same project: the `scene` CLI export (and the
-//! `--frame` oracle built on it) and the resident the panel talks to. They must
-//! find the same records, or they lay the same diagram out differently. So the
-//! traversal lives here, once, and both call it.
-
 use std::path::Path;
 
 use crate::overlay::Snapshot;
@@ -26,9 +18,6 @@ pub fn load_snapshots(root: &Path) -> Vec<Snapshot> {
     files
 }
 
-/// Depth-first walk of one snapshot directory. `rel` is the forward-slash path
-/// under the metrics root; every `.edn` file becomes a record, whether it sits
-/// directly in `.metrics/mutate` or in a crate subdirectory.
 fn collect(base: &Path, rel: &str, files: &mut Vec<Snapshot>) {
     let Ok(entries) = std::fs::read_dir(base.join(rel)) else {
         return;
@@ -49,9 +38,6 @@ fn collect(base: &Path, rel: &str, files: &mut Vec<Snapshot>) {
     }
 }
 
-/// `"sec:nsec:size"` for the file, or the empty string when it cannot be
-/// stat'ed. The overlay orders records by it, so both discovery sites must
-/// encode it the same way; layout never depends on it.
 fn mtime(path: &Path) -> edn::Value {
     edn::Value::String(stamp(path).unwrap_or_default())
 }

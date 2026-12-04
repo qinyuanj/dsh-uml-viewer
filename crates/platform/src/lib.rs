@@ -1,5 +1,3 @@
-//! Delivered-platform guard asked by `ir`: native Windows x64 only.
-
 pub fn support() -> Result<(), String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Ok(()),

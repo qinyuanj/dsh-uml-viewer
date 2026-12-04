@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+import tomllib
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -10,6 +11,8 @@ ADAPTERS = {
 }
 FIX = ('launch through crates/quality-core/src/process.rs, or add the file to ADAPTERS '
        'in scripts/test_process_boundary.py with the reason it is a boundary')
+
+TOOLS = ('crapper', 'mutator', 'dryer')
 
 
 def violations(files):
@@ -26,6 +29,21 @@ def violations(files):
 def production_sources():
     for path in sorted((REPO / 'crates').glob('*/src/**/*.rs')):
         yield path.relative_to(REPO).as_posix(), path.read_text(encoding='utf-8')
+
+
+def workspace_crates():
+    return {path.parent.name for path in (REPO / 'crates').glob('*/Cargo.toml')}
+
+
+def internal_dependencies(name):
+    manifest = tomllib.loads((REPO / 'crates' / name / 'Cargo.toml').read_text(encoding='utf-8'))
+    tables = [manifest.get(table, {})
+              for table in ('dependencies', 'dev-dependencies', 'build-dependencies')]
+    for target in manifest.get('target', {}).values():
+        tables.extend(target.get(table, {})
+                      for table in ('dependencies', 'dev-dependencies', 'build-dependencies'))
+    found = {dependency for table in tables for dependency in table}
+    return found & workspace_crates()
 
 
 class ProcessBoundary(unittest.TestCase):
@@ -51,6 +69,11 @@ class ProcessBoundary(unittest.TestCase):
                           f'crates/frame/src/frame.rs:5: #![allow( clippy::disallowed_methods )]; {FIX}'],
                          violations([('crates/frame/src/frame.rs', source)]))
         self.assertEqual([], violations([('crates/quality-core/src/process.rs', source)]))
+
+    def test_the_quality_tools_depend_on_quality_core_and_no_other_workspace_crate(self):
+        found = {name: sorted(internal_dependencies(name)) for name in TOOLS}
+        self.assertEqual({name: ['quality-core'] for name in TOOLS}, found,
+                         'the quality tools may depend on quality-core only (ADR 0012)')
 
 
 if __name__ == '__main__':

@@ -81,14 +81,12 @@ describe('canvas stability', () => {
     expect(ctrl.current.frame?.camera.zoom).toBe(initialZoom)
     expect(ctrl.current.frame?.viewport).toEqual({ width: 480, height: 600 })
 
-    // A stale server frame carrying the old 800x600 viewport must not snap the canvas back.
     stream.push({ kind: 'frame', seq: 2, frame: { ...frame, viewport: { width: 800, height: 600 } } })
     await settle()
     expect(canvas.width).toBe(960)
     expect(canvas.height).toBe(1200)
     expect(ctrl.current.frame?.viewport).toEqual({ width: 480, height: 600 })
 
-    // Direct paintFrame override also uses the live viewport instead of stale frame.viewport.
     const directCanvas = fakeCanvas({ tokens: LIGHT_TOKENS, dpr: 1.5 })
     paintFrame({ ...frame, viewport: { width: 800, height: 600 } }, directCanvas, undefined, { width: 500, height: 400 })
     expect(directCanvas.width).toBe(750)
@@ -119,7 +117,6 @@ describe('canvas stability', () => {
     stream.push({ kind: 'ready', actions: ['viewport'] })
     await flushMicrotasks()
 
-    // Initial mount viewport flushed immediately with zero delay.
     const initialViewports = actions.filter(a => a.action === 'viewport')
     expect(initialViewports).toEqual([{ action: 'viewport', viewport: { width: 800, height: 600 } }])
 
@@ -127,12 +124,10 @@ describe('canvas stability', () => {
     await flushMicrotasks()
     actions.length = 0
 
-    // Simulate 10 rapid resize steps from dragging the docked drawer divider.
     for (let step = 1; step <= 10; step += 1) {
       ctrl.setViewport(800 - step * 20, 600)
     }
 
-    // No IPC fired mid-drag before the settle timer elapses.
     expect(actions.filter(a => a.action === 'viewport')).toHaveLength(0)
 
     await vi.advanceTimersByTimeAsync(100)
@@ -167,18 +162,15 @@ describe('canvas stability', () => {
     stream.push({ kind: 'frame', seq: 1, frame })
     await settle()
 
-    // Start dragging to pan optimistically while camera IPC is in-flight.
     ctrl.pointerDown(100, 100)
     ctrl.pointerMove(180, 150)
     const optimistic = { ...ctrl.current.frame!.camera }
     expect(optimistic.x).not.toBe(frame.camera.x)
 
-    // Stale server frame with old camera arrives mid-drag.
     stream.push({ kind: 'frame', seq: 2, frame: { ...frame, viewport: { width: 700, height: 600 } } })
     await settle()
     expect(ctrl.current.frame!.camera).toEqual(optimistic)
 
-    // Even after pointerUp, camera IPC is still in-flight, so another stale frame must not clobber it.
     ctrl.pointerUp(180, 150)
     stream.push({ kind: 'frame', seq: 3, frame })
     await settle()
@@ -251,13 +243,11 @@ describe('canvas stability', () => {
       stream.push({ kind: 'frame', seq: 1, frame })
       await flushMicrotasks()
 
-      // Open the source drawer so overlays.current.drawer === 'source'.
       expect(overlaysRef).not.toBeNull()
       await overlaysRef!.openSource(':core')
       expect(overlaysRef!.current.drawer).toBe('source')
       actions.length = 0
 
-      // Trigger resize observer and deliver viewport-only frame reply.
       const canvas = (host as unknown as { find(tag: string): HTMLElement }).find('canvas')
       canvas.getBoundingClientRect = () => ({ x: 0, y: 0, width: 520, height: 600, top: 0, left: 0, right: 520, bottom: 600 } as DOMRect)
       resizeObserver.trigger?.()
@@ -269,7 +259,6 @@ describe('canvas stability', () => {
       expect(actions.filter(a => a.action === 'save')).toHaveLength(0)
       expect(actions.filter(a => a.action === 'card')).toHaveLength(0)
 
-      // Even if a non-viewport state+frame arrives while source drawer is open, card refresh is still skipped.
       stream.push({
         kind: 'state',
         state: {

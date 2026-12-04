@@ -48,8 +48,6 @@ fn string_hash(s: &str) -> u32 {
 }
 
 fn keyword_hash(name: &str) -> u32 {
-    // `^(.-)/(.+)$`: the namespace ends at the first '/' and must be followed
-    // by at least one character; otherwise the whole name is the name.
     let (ns, bare) = match name.split_once('/') {
         Some((ns, rest)) if !rest.is_empty() => (Some(ns), rest),
         _ => (None, name),
