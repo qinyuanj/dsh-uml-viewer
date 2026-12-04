@@ -440,19 +440,6 @@ impl LuaSlotWorker {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn run(
-        &mut self,
-        view: &View,
-        root: &Path,
-        cwd: &Path,
-        command: &Command,
-        site: Option<(&Path, &str)>,
-        timeout: Option<Duration>,
-    ) -> Result<(i32, Duration, String), Failure> {
-        self.run_with_deps(view, root, cwd, command, site, timeout, None)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn run_with_deps(
         &mut self,
@@ -958,8 +945,15 @@ mod tests {
         mutant: Option<(&Path, &str)>,
         timeout: Duration,
     ) -> (i32, Duration) {
-        let (code, elapsed, _) =
-            unwrap_run(worker.run(view, project, project, command, mutant, Some(timeout)));
+        let (code, elapsed, _) = unwrap_run(worker.run_with_deps(
+            view,
+            project,
+            project,
+            command,
+            mutant,
+            Some(timeout),
+            None,
+        ));
         (code, elapsed)
     }
 
@@ -1229,6 +1223,37 @@ mod tests {
                 "{file} must not be pruned"
             );
         }
+
+        let parsed = parse_command(&command).expect("the fixture command parses");
+        let key = WorkerKey {
+            cwd: project.clone(),
+            interpreter: parsed.interpreter,
+            env_overrides: parsed.env_overrides,
+            busted_task: parsed.busted_task,
+        };
+        assert!(
+            pool.deps.get(&key).is_some(),
+            "the mutation runs must populate the shared dependency cache"
+        );
+        let mut slot = pool.slots[0]
+            .1
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot.stop_worker();
+        slot.discover_deps_once(
+            &view,
+            &project,
+            &project,
+            "cached dependency discovery",
+            &key,
+            &pool.deps,
+            Some(ten),
+        )
+        .unwrap_or_else(|error| panic!("cached dependency discovery failed: {error}"));
+        assert!(
+            slot.worker.is_none(),
+            "cached dependency discovery must not restart the worker"
+        );
 
         // 2. Helper loading a target keeps all specs running.
         let helper_proj = root.path().join("helper");

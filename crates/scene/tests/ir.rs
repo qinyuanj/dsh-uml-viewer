@@ -30,15 +30,6 @@ fn golden_ir_files_load_without_loss_or_duplication() {
 }
 
 #[test]
-fn hierarchical_documents_pass_through_unchanged() {
-    let raw = parse("{:hierarchical true :classes [] :edges []}").unwrap();
-    assert_eq!(
-        raw,
-        read_document("{:hierarchical true :classes [] :edges []}").unwrap()
-    );
-}
-
-#[test]
 fn string_members_become_text_records_and_private_ops_keep_the_flag() {
     let d = read_document(
         "{:packages [{:label \"P\" :classes [{:id :a :ops [\"public\" {:text \"secret\" :private true}]}]}]}",

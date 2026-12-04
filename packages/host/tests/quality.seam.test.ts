@@ -23,15 +23,29 @@ it('runs crap, mutate (with --copy / --mutate-all) and dry, returning version-1 
 })
 
 it('serializes quality and IR calls within a session while allowing concurrent sessions', async () => {
-  const s = await setupHost({ binary: QUALITY_FIXTURE, quality: { delay: 60 } })
-  const [a, b, ir] = await Promise.all([
-    s.tool('uml_crap', {}, 'session-a'),
-    s.tool('uml_dry', {}, 'session-a'),
-    s.tool('uml_ir', {}, 'session-a'),
-  ])
-  expect([a.validResult, b.validResult, ir.validResult]).toEqual([true, true, true])
+  const s = await setupHost({ binary: QUALITY_FIXTURE, quality: { delay: 500 } })
+  const first = s.tool('uml_crap', {}, 'session-a')
+  const second = s.tool('uml_dry', {}, 'session-a')
+  const irPending = s.tool('uml_ir', {}, 'session-a')
+  const other = s.tool('uml_dry', {}, 'session-b')
+
+  let otherLog: Awaited<ReturnType<typeof events>> = []
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline) {
+    try {
+      otherLog = await events(s.projects['session-b']!)
+      if (otherLog.some(e => e.event === 'start')) break
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  expect(otherLog.some(e => e.event === 'start')).toBe(true)
+  expect((await events(s.projects['session-a']!)).map(e => e.event)).toEqual(['start'])
+
+  const [a, b, ir, otherResult] = await Promise.all([first, second, irPending, other])
+  expect([a.validResult, b.validResult, ir.validResult, otherResult.validResult]).toEqual([true, true, true, true])
   const log = (await events(s.projects['session-a']!)).map(e => e.event)
   expect(log).toEqual(['start', 'end', 'start', 'end'])
+  expect((await events(s.projects['session-b']!)).map(e => e.event)).toEqual(['start', 'end'])
 })
 
 it('gates uml_ir after failed quality calls until a later quality call succeeds, scoped per session', async () => {

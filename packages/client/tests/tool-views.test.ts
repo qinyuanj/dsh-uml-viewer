@@ -18,6 +18,10 @@ describe('tool views', () => {
   it('formats quality, IR, and display tool rows and wires PanelViews locate/open actions', async () => {
     expect(TOOL_NAMES).toEqual(['uml_crap', 'uml_mutate', 'uml_dry', 'uml_ir', 'uml_display'])
     expect(TOOL_TEXT_KEYS.length).toBeGreaterThan(0)
+    for (const key of TOOL_TEXT_KEYS) {
+      expect(translate('en', key), `missing English translation: ${key}`).not.toBe(key)
+      expect(translate('zh', key), `missing Chinese translation: ${key}`).not.toBe(key)
+    }
 
     const mut = toolRow('uml_mutate', result({
       version: 1, operation: 'mutate', projectRoot: 'D:/p', exitCode: 0, validResult: true, crapScope: null, configured: true, tool: 'mutator', reason: null,

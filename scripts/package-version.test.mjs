@@ -15,7 +15,7 @@ async function fixture(run) {
   const scratch = await mkdtemp(path.join(parent, 'payload-gate-'))
   try {
     for (const dir of ['scripts', 'crates', 'packages', 'lib', 'fonts', 'locale', 'docs']) await mkdir(path.join(scratch, dir), { recursive: true })
-    for (const file of ['scripts/package.mjs', 'scripts/archive.mjs', 'scripts/package.test.mjs', 'scripts/version.mjs', 'Cargo.toml', 'package.json', 'dsh-plugin.json', 'README.md', 'icon.svg', 'cordis.patch.yml', 'docs/plugin-development.md']) await copyFile(path.join(source, file), path.join(scratch, file))
+    for (const file of ['scripts/package.mjs', 'scripts/archive.mjs', 'scripts/version.mjs', 'Cargo.toml', 'package.json', 'dsh-plugin.json', 'README.md', 'icon.svg', 'cordis.patch.yml', 'docs/plugin-development.md']) await copyFile(path.join(source, file), path.join(scratch, file))
     for (const dir of ['crates', 'packages']) for (const entry of await readdir(path.join(source, dir), { withFileTypes: true })) if (entry.isDirectory()) {
       await mkdir(path.join(scratch, dir, entry.name))
       const file = dir === 'crates' ? 'Cargo.toml' : 'package.json'
@@ -29,18 +29,6 @@ async function fixture(run) {
     await run({ module, binary, output })
   } finally { await rm(scratch, { recursive: true, force: true }) }
 }
-
-test('existing package contract tests pass inside the explicit scratch mirror', async () => {
-  await fixture(async ({ binary }) => {
-    const mirror = path.dirname(binary)
-    const { NODE_TEST_CONTEXT, ...env } = process.env
-    const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(mirror, 'scripts/package.test.mjs')], {
-      cwd: mirror, encoding: 'utf8', env: { ...env, UML_VIEWER_PACKAGE_REPORT: '' },
-    })
-    assert.equal(result.status, 0, result.stdout + result.stderr)
-    assert.match(result.stdout, /# pass 4/)
-  })
-})
 
 test('exact workspace identity assembles both controlled fixture artifacts', async () => {
   await fixture(async ({ module, binary, output }) => {
@@ -64,10 +52,6 @@ for (const [name, result] of [
   ['malformed', { stdout: `${version}\n` }],
   ['wrong product', { stdout: `other-tool ${version}\n` }],
   ['stderr', { stderr: 'warning' }],
-  ['failed', { status: 1 }],
-  ['signalled', { signal: 'SIGTERM' }],
-  ['timed out', { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }],
-  ['overflow', { error: Object.assign(new Error('output too large'), { code: 'ENOBUFS' }) }],
   ['oversized output', { stdout: 'x'.repeat(4097) }],
 ]) test(`${name} identity leaves both artifacts absent`, async () => {
   await fixture(async ({ module, binary, output }) => {

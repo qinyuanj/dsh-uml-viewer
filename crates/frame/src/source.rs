@@ -712,10 +712,30 @@ mod bounded_token_tests {
     #[test]
     fn bounded_runs_preserve_unicode_and_native_tokens() {
         let text = "pub fn 中文() { // 注释";
-        assert_eq!(
-            tokens_bounded(text, "rust", 512).unwrap(),
-            tokens(text, "rust")
-        );
+        let expected = vec![
+            Run {
+                text: "pub".into(),
+                kind: "keyword",
+            },
+            Run {
+                text: " ".into(),
+                kind: "ink",
+            },
+            Run {
+                text: "fn".into(),
+                kind: "keyword",
+            },
+            Run {
+                text: " 中文() { ".into(),
+                kind: "ink",
+            },
+            Run {
+                text: "// 注释".into(),
+                kind: "comment",
+            },
+        ];
+        assert_eq!(tokens_bounded(text, "rust", 512).unwrap(), expected);
+        assert_eq!(tokens(text, "rust"), expected);
         assert!(tokens_bounded("x", "rust", 0).is_none());
         assert_eq!(tokens_bounded("", "rust", 0), Some(vec![]));
     }

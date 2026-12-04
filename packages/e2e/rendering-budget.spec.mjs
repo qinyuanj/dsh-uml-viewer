@@ -74,7 +74,7 @@ function percentile(values, p) {
   return sorted[index]
 }
 
-test('pixel probes across DPR 1, 1.25, 1.5, 2 and zero-stretch viewport resize', async ({ browser }) => {
+test('DPR 1, 1.25, 1.5, 2 pixel probes and immediate viewport-resize backing aspect', async ({ browser }) => {
   const lane = await launchViewerLane(browser, {
     prepareProjects: prepareUmlViewerProject,
     reply: umlViewerReply,
@@ -208,55 +208,33 @@ test('pixel probes across DPR 1, 1.25, 1.5, 2 and zero-stretch viewport resize',
           expect(Math.abs((probe.horizontalGridYs[i] - probe.horizontalGridYs[i - 1]) - 20 * dpr)).toBeLessThanOrEqual(1.5)
         }
 
-        // Resize viewport (1440x1000 -> 1020x720) and verify visual aspect stays 1 ± 0.01 with 0 ms stretch duration.
+        // Verify the backing store already matches when ResizeObserver sees the new CSS box.
         await panel.canvas.evaluate(canvas => {
-          const monitor = { stretchMs: 0, maxVisualDeviation: 0, postObserverStretchSamples: 0, active: true, lastTs: null }
-          const check = (isPostResizeObserver) => {
+          const initial = canvas.getBoundingClientRect()
+          const monitor = { resizeSamples: 0, mismatchedSamples: 0 }
+          const observer = new ResizeObserver(() => {
             const rect = canvas.getBoundingClientRect()
+            if (rect.width === initial.width && rect.height === initial.height) return
             if (!(rect.width > 0) || !(rect.height > 0) || !(canvas.width > 0) || !(canvas.height > 0)) return
-            const objectFit = getComputedStyle(canvas).objectFit
+            monitor.resizeSamples += 1
             const backingRatio = (canvas.width / canvas.height) / (rect.width / rect.height)
-            // With object-fit: contain, browser never stretches bitmap non-uniformly (visual ratio is always 1).
-            const visualRatio = objectFit === 'contain' ? 1 : backingRatio
-            const visualDev = Math.abs(visualRatio - 1)
-            if (visualDev > monitor.maxVisualDeviation) monitor.maxVisualDeviation = visualDev
-            const now = performance.now()
-            if (visualDev > 0.01) {
-              monitor.stretchMs += monitor.lastTs !== null ? Math.max(1, now - monitor.lastTs) : 1
-            }
-            if (isPostResizeObserver && Math.abs(backingRatio - 1) > 0.01) {
-              monitor.postObserverStretchSamples += 1
-            }
-            monitor.lastTs = now
-          }
-          const ro = new ResizeObserver(() => check(true))
-          ro.observe(canvas)
-          const tick = () => {
-            if (!monitor.active) return
-            check(false)
-            requestAnimationFrame(tick)
-          }
-          requestAnimationFrame(tick)
-          window.__umlStretchMonitor = { monitor, stop: () => { monitor.active = false; ro.disconnect() } }
+            if (Math.abs(backingRatio - 1) > 0.01) monitor.mismatchedSamples += 1
+          })
+          observer.observe(canvas)
+          window.__umlResizeMonitor = { monitor, stop: () => observer.disconnect() }
         })
-
         await panel.page.setViewportSize({ width: 1020, height: 720 })
         await settleCanvas(panel)
-        await panel.page.waitForTimeout(120)
 
         const resizeStats = await panel.canvas.evaluate(canvas => {
-          const handle = window.__umlStretchMonitor
+          const handle = window.__umlResizeMonitor
           handle?.stop()
           const rect = canvas.getBoundingClientRect()
-          return {
-            ...(handle?.monitor ?? {}),
-            finalBackingAspect: (canvas.width / canvas.height) / (rect.width / rect.height),
-          }
+          return { ...handle.monitor, finalBackingAspect: (canvas.width / canvas.height) / (rect.width / rect.height) }
         })
 
-        expect(resizeStats.stretchMs, `DPR ${dpr} visual stretch duration`).toBe(0)
-        expect(resizeStats.maxVisualDeviation, `DPR ${dpr} visual aspect deviation`).toBeLessThanOrEqual(0.01)
-        expect(resizeStats.postObserverStretchSamples, `DPR ${dpr} backing store matched immediately on ResizeObserver`).toBe(0)
+        expect(resizeStats.resizeSamples, `DPR ${dpr} ResizeObserver samples`).toBeGreaterThan(0)
+        expect(resizeStats.mismatchedSamples, `DPR ${dpr} backing store matched immediately on ResizeObserver`).toBe(0)
         expect(resizeStats.finalBackingAspect).toBeGreaterThanOrEqual(0.99)
         expect(resizeStats.finalBackingAspect).toBeLessThanOrEqual(1.01)
         expect(panel.problems).toEqual([])

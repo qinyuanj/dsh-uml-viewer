@@ -41,8 +41,9 @@ describe('duplicate structure cluster list (#91)', () => {
     list.show()
     expect(list.isOpen()).toBe(true)
     expect(text()).toContain('Unmeasured')
-    list.render(frame({ ...summary, clusterList: [], clusters: 0, shownClusters: 0 }))
+    list.render(frame({ ...summary, clusterList: [], clusters: 0, shownClusters: 0, unattributed: 5 }))
     expect(text()).toContain('Measured: no duplicate clusters')
+    expect(text()).toContain('Candidates outside the diagram: 5')
     list.render(frame(summary))
     expect(text()).toContain('Duplicate clusters: 1')
     expect(text()).toContain('Candidates outside the diagram: 3')
@@ -52,12 +53,6 @@ describe('duplicate structure cluster list (#91)', () => {
     button.fire('click')
     expect(locate).toHaveBeenCalledWith(':scene.a')
     expect(list.isOpen()).toBe(false)
-  })
-
-  it('keeps the count of unmatched candidates even when there is no cluster', () => {
-    const { list, text } = harness()
-    list.render(frame({ ...summary, clusterList: [], clusters: 0, shownClusters: 0, unattributed: 5 }))
-    expect(text()).toContain('Candidates outside the diagram: 5')
   })
 
   it('offers a member that joins no class as a name, not a link', () => {
