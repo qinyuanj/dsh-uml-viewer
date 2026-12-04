@@ -1,5 +1,3 @@
-/// The language the resident lays text out in. The panel passes the DSH
-/// language; only Chinese and English are shipped and the rest read English.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
     Zh,
@@ -8,8 +6,6 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// The language for a locale tag: any Chinese variant (`zh`, `zh-CN`,
-    /// `zh_TW`) is Chinese, everything else English.
     pub fn from_tag(tag: &str) -> Lang {
         let primary = tag.split(['-', '_']).next().unwrap_or_default();
         if primary.eq_ignore_ascii_case("zh") {
@@ -19,7 +15,6 @@ impl Lang {
         }
     }
 
-    /// This language's string table.
     pub fn text(self) -> &'static Text {
         match self {
             Lang::Zh => &ZH,
@@ -28,10 +23,8 @@ impl Lang {
     }
 }
 
-/// The text the resident lays out in one language.
 #[derive(Debug)]
 pub struct Text {
-    /// The class box marker for a class without CRAP or mutation data.
     pub no_data: &'static str,
     /// The source window's error; `%s` is the member or module asked for.
     pub source_not_opened: &'static str,
@@ -52,29 +45,20 @@ pub struct Text {
     /// Relationship phrases: kind, outgoing, incoming.
     pub phrases: [(&'static str, &'static str, &'static str); 6],
     pub phrase_fallback: (&'static str, &'static str),
-    /// The legend's section titles and row labels (#50); the rows' swatches
-    /// are semantic roles, not words, and live in `legend.rs`.
     pub legend: LegendText,
 }
 
-/// The legend's text (#50): the section titles and the label of each row, in
-/// the resident's language. The row identity (`class-box`, `relation`, …) and
-/// the color each swatch shows are model, not text, and stay in `legend.rs`.
 #[derive(Debug)]
 pub struct LegendText {
-    /// Section titles.
     pub shapes: &'static str,
     pub quality: &'static str,
     pub relations: &'static str,
-    /// The shapes section: what the diagram's boxes are.
     pub class_box: &'static str,
     pub component_box: &'static str,
     pub foreign_package: &'static str,
-    /// The quality section: 质量色, 无数据 and the selection.
     pub quality_ramp: &'static str,
     pub no_data: &'static str,
     pub selected: &'static str,
-    /// The relations section: 关系连线 and the interactive states.
     pub relation: &'static str,
     pub violation: &'static str,
     pub relation_hover: &'static str,

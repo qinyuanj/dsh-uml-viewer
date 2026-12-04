@@ -5,7 +5,6 @@ use windows_sys::Win32::System::Console::{
 
 pub fn stdout_to_stderr<T>(work: impl FnOnce() -> T) -> T {
     let _ = std::io::stdout().flush();
-    // SAFETY: reading and setting this process's standard handles.
     let saved = unsafe {
         let saved = GetStdHandle(STD_OUTPUT_HANDLE);
         let error = GetStdHandle(STD_ERROR_HANDLE);

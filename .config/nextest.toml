@@ -1,8 +1,3 @@
-# Nextest concurrency policy for dsh-uml-viewer (ADR 0020).
-# Hermetic unit and integration tests run at full nextest parallelism.
-# External toolchain contract tests are throttled by resource class so
-# --test-threads=1 is never required and fixtures/ stays clean.
-
 [test-groups.jvm-toolchain]
 # Maven (~/.m2 cache) and Clojure (JVM startup + heap) serialize cleanly.
 max-threads = 1
@@ -28,7 +23,5 @@ test-group = "heavy-toolchain"
 slow-timeout = { period = "120s", terminate-after = 4 }
 
 [[profile.default.overrides]]
-# This Windows pipe-drain test has a 15s internal timeout and starves under
-# 12-way parallel Cargo/Node spawns; give it exclusive slots (~0.7s wall time).
 filter = 'binary(process_tree) & test(windows_capture_drains_large_stdout_and_stderr_before_waiting)'
 threads-required = "num-cpus"

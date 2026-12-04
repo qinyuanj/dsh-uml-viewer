@@ -26,19 +26,14 @@ pub fn flag(m: &Value, key: &str) -> bool {
     truthy(get_raw(m, key))
 }
 
-/// Strictly the boolean `true` (Lua `g(x,'k')==true`), for the readers the
-/// Lua core wrote as a value comparison rather than a flag test: `1` and
-/// `:yes` are not `true` here. Prefer [`flag`] unless the Lua compared.
 pub fn is_true(m: &Value, key: &str) -> bool {
     matches!(get(m, key), Some(Value::Bool(true)))
 }
 
-/// [`flag`] over an already looked-up value.
 pub fn truthy(v: Option<&Value>) -> bool {
     !matches!(v, None | Some(Value::Nil) | Some(Value::Bool(false)))
 }
 
-/// Integers and floats are both numbers (Lua has one number type).
 pub fn num(v: &Value) -> Option<f64> {
     match v {
         Value::Integer(n) => Some(*n as f64),
@@ -47,14 +42,10 @@ pub fn num(v: &Value) -> Option<f64> {
     }
 }
 
-/// [`num`] of an optional value, `default` when absent or not a number.
 pub fn num_or(v: Option<&Value>, default: f64) -> f64 {
     v.and_then(num).unwrap_or(default)
 }
 
-/// The id name the scene core and IR use (`geom.lua` / `policy.lua`
-/// `name`): a string is itself; a keyword or symbol yields the segment after
-/// its last `/`. `None` for every other value.
 pub fn local_name(v: &Value) -> Option<&str> {
     match v {
         Value::String(s) => Some(s),
@@ -63,9 +54,6 @@ pub fn local_name(v: &Value) -> Option<&str> {
     }
 }
 
-/// The full text of a keyword, symbol or string, namespace included
-/// (`companion.lua` `name`). `None` for every other value. Deliberately
-/// distinct from [`local_name`].
 pub fn text(v: &Value) -> Option<&str> {
     match v {
         Value::Keyword(n) | Value::Symbol(n) | Value::String(n) => Some(n),
@@ -73,7 +61,6 @@ pub fn text(v: &Value) -> Option<&str> {
     }
 }
 
-/// An optional vector as a slice; anything else is empty.
 pub fn seq(v: Option<&Value>) -> &[Value] {
     match v {
         Some(Value::Vector(items)) => items,
@@ -81,13 +68,10 @@ pub fn seq(v: Option<&Value>) -> &[Value] {
     }
 }
 
-/// Set `key` to `value` in place, replacing the entry or appending it; an
-/// explicit `nil` value is kept. No-op on non-maps.
 pub fn put(m: &mut Value, key: &str, value: Value) {
     m.assoc(Value::keyword(key), value);
 }
 
-/// Drop the `key` entry in place. No-op on non-maps.
 pub fn remove(m: &mut Value, key: &str) {
     if let Value::Map(entries) = m {
         let key = Value::keyword(key);
@@ -106,8 +90,6 @@ pub fn record(entries: Vec<(&str, Value)>) -> Value {
     )
 }
 
-/// Drop the entries whose keyword names are listed (Lua `drop`); a non-map
-/// drops to the empty map.
 pub fn drop_keys(m: &Value, keys: &[&str]) -> Value {
     let mut out = match m {
         Value::Map(_) => m.clone(),
@@ -119,9 +101,6 @@ pub fn drop_keys(m: &Value, keys: &[&str]) -> Value {
     out
 }
 
-/// The lenient id name (`geom.lua` `name` used as a string): the
-/// [`local_name`] of a string, keyword or symbol, and `""` for
-/// every other value.
 pub fn name(v: &Value) -> String {
     local_name(v).unwrap_or_default().to_owned()
 }

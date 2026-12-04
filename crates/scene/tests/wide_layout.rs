@@ -13,8 +13,6 @@ fn key(v: &Value) -> String {
     edn::encode(v).unwrap()
 }
 
-/// Group non-dummy, non-foreign leveled classes by integer level,
-/// returning `(level, y_min, y_max, member_ids)` sorted descending by level.
 fn level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)> {
     let mut by_level: BTreeMap<i64, (f64, f64, BTreeSet<String>)> = BTreeMap::new();
     for c in seq(get(scene, "classes")) {
@@ -45,7 +43,6 @@ fn level_bands(scene: &Value) -> Vec<(i64, f64, f64, BTreeSet<String>)> {
         .collect()
 }
 
-/// Membership signature of each level band sorted descending by level.
 fn band_membership(scene: &Value) -> Vec<(i64, BTreeSet<String>)> {
     level_bands(scene)
         .into_iter()
@@ -104,9 +101,6 @@ fn architecture_layer_layout_invariants_hold_across_self_hosted_views() {
     {
         assert_eq!(w, w2, "{focus:?} deterministic");
 
-        // Replaced the pre-#183 `zw >= 0.4 && zw >= zd` fit-zoom check: views
-        // with architectural levels now stay vertical top-to-bottom rather than
-        // rotating LR or folding bands to maximize canvas fit zoom (#183).
         assert_descending_disjoint_bands(d, &format!("{focus:?} default"));
         assert_descending_disjoint_bands(w, &format!("{focus:?} wide"));
         assert_descending_disjoint_bands(wn, &format!("{focus:?} wide aspect 0.4"));
@@ -144,10 +138,8 @@ fn architecture_layer_layout_invariants_hold_across_self_hosted_views() {
             "{focus:?} aspect ratio does not alter band membership & order"
         );
 
-        // No wide relationship crosses an unrelated class box or oval.
         assert_no_edge_crosses_unrelated_boxes(w, &format!("{focus:?}"));
 
-        // Levels, violations, and rank order match the default layout.
         let levels = |s: &Value| -> HashMap<String, Option<f64>> {
             seq(get(s, "classes"))
                 .iter()
@@ -186,7 +178,6 @@ fn architecture_layer_layout_invariants_hold_across_self_hosted_views() {
         }
     }
 
-    // Indicators stay above/below their box under wide + triangles declutter.
     let mut extra = common::wide();
     extra.assoc(Value::keyword("declutter"), Value::keyword("triangles"));
     let mut drawn = 0;
@@ -282,9 +273,6 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
         let util = rect_of(&scene, ":util");
 
         if label == "wide-narrow" {
-            // `:aspect 0.3` shrinks available canvas width below `[api, repo, gateway]` (440px) and
-            // `[core, util]` (280px), so #185 wraps those wide bands within their own levels without
-            // moving any component across levels or inverting level order.
             assert_no_edge_crosses_unrelated_boxes(&scene, label);
             let l1_rows = horizontal_rows(&[api, worker, repo, gateway]);
             let l0_rows = horizontal_rows(&[core, util]);
@@ -321,7 +309,6 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
                 );
             }
         } else {
-            // Same-level peer components without intra-level order share one horizontal band when width suffices.
             assert_same_horizontal_band(api, repo, &format!("{label}: level 1 api vs repo"));
             assert_same_horizontal_band(
                 repo,
@@ -330,7 +317,6 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
             );
             assert_same_horizontal_band(core, util, &format!("{label}: level 0 core vs util"));
 
-            // Intra-level dependency places worker above repo cleanly, with level gap > subrow gap.
             let subrow_gap = repo.y - worker.bottom();
             let top_level_gap = worker.y - app.bottom();
             let bottom_level_gap =
@@ -345,7 +331,6 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
             );
         }
 
-        // Normal dependencies flow top-to-bottom; violating dependency flows bottom-to-top.
         assert!(
             app.cy() < api.cy() && api.cy() < core.cy(),
             "{label}: normal deps point down"
@@ -357,7 +342,6 @@ fn leveled_source_view_keeps_same_level_bands_spacing_and_dep_directions() {
         assert_directed_vertical_edges(&scene, label);
     }
 
-    // Non-hierarchical diagrams supplied with :direction :lr also honor levels TB.
     let lr_leveled = scene::ir::read_document(
         r#"{:direction :lr
             :packages [{:id :view :label "View"
@@ -421,8 +405,6 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
         let model = rect_of(&scene, ":domain.model");
 
         if label == "wide-narrow" {
-            // `:aspect 0.3` (265.2px) is narrower than 2-box layers (280px), so #185 wraps inside each
-            // layer while keeping Adapters (L2) > UseCases (L1) > Core (L0) cleanly disjoint.
             assert_no_edge_crosses_unrelated_boxes(&scene, label);
             assert!(
                 horizontal_rows(&[http, cli]).len() > 1,
@@ -433,12 +415,10 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
                 "{label}: narrow aspect wraps UseCases band internally"
             );
         } else {
-            // Same-layer components share a horizontal band when width suffices.
             assert_same_horizontal_band(http, cli, &format!("{label}: adapters band"));
             assert_same_horizontal_band(flows, worker, &format!("{label}: usecases band"));
         }
 
-        // Outermost (Adapters, level 2) -> middle (UseCases, level 1) -> innermost (Core, level 0).
         assert!(
             http.bottom().max(cli.bottom()) < flows.y.min(worker.y),
             "{label}: L2 above L1"
@@ -459,7 +439,6 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
             baseline_bands = Some(membership);
         }
 
-        // Normal dependencies point downward; violating dependency points upward.
         assert!(
             seq(get(&scene, "edges"))
                 .iter()
@@ -469,7 +448,6 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
         assert_directed_vertical_edges(&scene, label);
     }
 
-    // Open-layer views (both top-level layer and nested proposal group) also stay vertical TB.
     for extra_edn in [
         "{:proposal true :open-layer :proposal.adapters :wide true}",
         "{:proposal true :open-layer :flows :wide true}",
@@ -503,7 +481,6 @@ fn proposal_view_honors_layer_bands_without_wide_folding() {
         "open-layer nested group keeps intra-layer dependency top-to-bottom"
     );
 
-    // Collapsing classes (`:declutter :classes`) under wide also keeps layer packages descending TB.
     let collapsed = scene::document::compile_view(
         &doc,
         &[],
@@ -549,7 +526,6 @@ fn unleveled_wide_view_still_rotates_lr_and_folds() {
     );
     assert!(rect_of(&default, ":n0").bottom() < rect_of(&default, ":n7").y);
 
-    // Wide unleveled view rotates LR; broad aspect keeps all ranks in one left-to-right row.
     let wide_flat =
         scene::document::compile_view(&doc, &[], &[], &parse("{:wide true :aspect 20.0}").unwrap());
     assert_eq!(
@@ -566,7 +542,6 @@ fn unleveled_wide_view_still_rotates_lr_and_folds() {
         );
     }
 
-    // Default/narrower aspect folds the wide LR chain across multiple vertical shelves.
     let wide_folded =
         scene::document::compile_view(&doc, &[], &[], &parse("{:wide true :aspect 1.0}").unwrap());
     assert_eq!(
@@ -629,7 +604,6 @@ fn isolated_leveled_components_stay_at_end_of_their_layer_band() {
             "{label}: intra-level worker above repo"
         );
         if label == "wide-narrow" {
-            // `:aspect 0.3` (265.2px) wraps multi-box bands internally, preserving trailing order of isolated components.
             assert!(
                 app.bottom() < orphan_ui.y,
                 "{label}: wrapped level 2 keeps isolated :orphan_ui after connected :app"
@@ -643,7 +617,6 @@ fn isolated_leveled_components_stay_at_end_of_their_layer_band() {
                 "{label}: wrapped level 1 trailing subrows keep connected :repo before isolated nodes"
             );
         } else {
-            // Isolated top-level node stays in level 2 band, placed after connected peer `:app`.
             assert_same_horizontal_band(
                 app,
                 orphan_ui,
@@ -654,7 +627,6 @@ fn isolated_leveled_components_stay_at_end_of_their_layer_band() {
                 "{label}: isolated :orphan_ui should sit after connected :app (app={app:?}, orphan_ui={orphan_ui:?})"
             );
 
-            // Isolated mid-level nodes sit in the trailing subrow of level 1 after connected `:repo`.
             assert_same_horizontal_band(
                 repo,
                 orphan_mid_first,
@@ -671,7 +643,6 @@ fn isolated_leveled_components_stay_at_end_of_their_layer_band() {
             );
         }
 
-        // Level populated solely by an isolated component still stays in its level 0 band.
         let level1_bottom = worker
             .bottom()
             .max(repo.bottom())
@@ -684,8 +655,6 @@ fn isolated_leveled_components_stay_at_end_of_their_layer_band() {
         );
     }
 
-    // Multi-package proposal views also treat cross-package edges as connected and place isolated
-    // members at the trailing end of their own layer band.
     let proposal_doc = scene::ir::read_document(
         r#"{:hierarchical true
             :title "ProposalIsolated"
@@ -822,7 +791,6 @@ fn foreign_ovals_sit_in_own_bottom_band_without_widening_project_layers() {
         let base_pkg = package_rect_of(&base_scene, ":view");
         let many_pkg = package_rect_of(&many_scene, ":view");
 
-        // Foreign ellipses do not inflate project layer band width allocation or package width.
         assert!(
             (many_pkg.w - base_pkg.w).abs() < 1e-6,
             "{label}: wide foreign band must not widen project package (base={}, many={})",
@@ -843,7 +811,6 @@ fn foreign_ovals_sit_in_own_bottom_band_without_widening_project_layers() {
             many_pkg.w
         );
 
-        // Foreign ellipses sit strictly below the innermost layer and share ONE horizontal band.
         let (_, _, lowest_project_bottom, _) = level_bands(&many_scene).pop().unwrap();
         let ovals = foreign_ovals(&many_scene);
         assert_eq!(ovals.len(), 5, "{label}: all 5 foreign ovals rendered");
@@ -872,8 +839,6 @@ fn foreign_ovals_sit_in_own_bottom_band_without_widening_project_layers() {
         }
     }
 
-    // Also verify non-hierarchical leveled diagrams with isolated foreign ovals place them in the
-    // same horizontal band at the trailing end without inflating project package width.
     let raw_foreign_doc = scene::ir::read_document(
         r#"{:packages [{:id :view :label "View"
                         :classes [{:id :app :name "App" :level 1}
@@ -949,8 +914,6 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
         assert!(p_edge.bottom() < p_domain.y, "{label}: edge above domain");
 
         if label == "proposal-wide-narrow" {
-            // `:aspect 0.25` (221.0px) wraps `:proposal.edge` internally while keeping isolated `:edge.iso`
-            // trailing connected `:edge.api` / `:edge.store` strictly above `:proposal.domain`.
             assert!(
                 horizontal_rows(&[api, store, iso]).len() > 1,
                 "{label}: narrow aspect wraps overflowing edge layer internally"
@@ -960,7 +923,6 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
                 "{label}: isolated :edge.iso trails connected adapters across wrapped rows"
             );
         } else {
-            // Isolated component sits in its own layer band at the trailing end.
             assert_same_horizontal_band(api, store, &format!("{label}: api vs store"));
             assert_same_horizontal_band(store, iso, &format!("{label}: store vs iso"));
             assert!(
@@ -969,8 +931,6 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
             );
         }
 
-        // Foreign ovals form ONE horizontal band strictly below the innermost layer package,
-        // and carry a :rank strictly below the minimum project box :rank so downward routing scans obstacles correctly.
         assert_foreign_ranks_below_project(&scene, label);
         let mut ovals = foreign_ovals(&scene);
         assert_eq!(ovals.len(), 4, "{label}: all 4 foreign ovals present");
@@ -997,7 +957,6 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
             );
         }
 
-        // Dependencies from layers to foreign packages travel downward.
         for e in seq(get(&scene, "edges")) {
             let to_id = key(get(e, "to").unwrap());
             if ovals.iter().any(|(id, _)| id == &to_id) {
@@ -1010,7 +969,6 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
         }
     }
 
-    // Decluttered proposal view (`:declutter :classes`) also places foreign ovals below the innermost layer.
     let collapsed = scene::document::compile_view(
         &doc,
         &[],
@@ -1028,7 +986,6 @@ fn proposal_view_places_foreign_ovals_in_bottom_band_without_widening_layers() {
         );
     }
 
-    // Open-layer view stays consistent (isolated trailing, foreign oval below layer).
     let open_edge = scene::document::compile_view(
         &doc,
         &[],
@@ -1130,7 +1087,6 @@ fn ultra_wide_flat_band_wraps_only_when_exceeding_canvas_width() {
     let expected_bands = band_membership(&default_scene);
     assert_eq!(3, expected_bands.len());
 
-    // Default and wide-enough canvas keep the level-1 band as a single row at natural width.
     for (label, scene) in [("default", &default_scene), ("broad", &broad_scene)] {
         assert_descending_disjoint_bands(scene, label);
         assert_eq!(expected_bands, band_membership(scene), "{label}: bands");
@@ -1146,7 +1102,6 @@ fn ultra_wide_flat_band_wraps_only_when_exceeding_canvas_width() {
         }
     }
 
-    // Default wide canvas (~1220px wide) wraps the 12-box band (~1880px wide) strictly within level 1.
     let mut prev_rows = 1usize;
     for (label, scene) in [("wide", &wide_scene), ("narrow", &narrow_scene)] {
         assert_descending_disjoint_bands(scene, label);
@@ -1205,8 +1160,6 @@ fn ultra_wide_flat_band_wraps_only_when_exceeding_canvas_width() {
 
 #[test]
 fn ultra_wide_band_prefers_intra_level_sublayer_boundaries_when_wrapping() {
-    // Level 1 contains a 4-tier intra-level dependency chain (raw_sub = 3, 2, 1, 0):
-    // a0..a3 -> b0..b3 -> c0..c1 -> d0..d1, flanked by level 2 (:top) and level 0 (:u0, :u1 -> :v0..:v9).
     let mut classes = String::from(r#"{:id :top :name "top" :level 2}"#);
     let mut edges = String::new();
     let mut level1_members = Vec::new();
@@ -1234,7 +1187,6 @@ fn ultra_wide_band_prefers_intra_level_sublayer_boundaries_when_wrapping() {
             i + 2
         ));
     }
-    // Level 0 combines a narrow upper sublayer (u0..u1) with an overflowing lower sublayer (v0..v9).
     let mut level0_members = Vec::new();
     for i in 0..2 {
         classes.push_str(&format!(" {{:id :u{i} :name \"up{i}\" :level 0}}"));
@@ -1272,7 +1224,6 @@ fn ultra_wide_band_prefers_intra_level_sublayer_boundaries_when_wrapping() {
     let expected_bands = band_membership(&default_scene);
     assert_eq!(3, expected_bands.len());
 
-    // Broad aspect leaves level 0's 10-node sublayer on 1 row and merged level-1 top tiers unsplit.
     assert_descending_disjoint_bands(&broad_scene, "broad");
     assert_eq!(
         expected_bands,
@@ -1288,9 +1239,6 @@ fn ultra_wide_band_prefers_intra_level_sublayer_boundaries_when_wrapping() {
         "broad: v0..v9 fit 1 row"
     );
 
-    // Default wide canvas (~1220px):
-    // 1. Over-wide top clamped tier (a0..a3 + b0..b3 = 1240px) breaks cleanly at sublayers() boundary: all a's strictly above all b's!
-    // 2. Over-wide v0..v9 wraps inside level 0 strictly below u0..u1.
     assert_descending_disjoint_bands(&wide_scene, "wide");
     assert_eq!(expected_bands, band_membership(&wide_scene), "wide: bands");
     assert_no_edge_crosses_unrelated_boxes(&wide_scene, "wide");
@@ -1348,7 +1296,6 @@ fn ultra_wide_band_prefers_intra_level_sublayer_boundaries_when_wrapping() {
         "u0..u1 sit above all wrapped v0..v9 rows"
     );
 
-    // Inter-level gap remains strictly larger than intra-band sublayer/wrap gaps.
     let subrow_gap = b_rects[0].y - a_rects[0].bottom();
     let top_gap = a_rects[0].y - rect_of(&wide_scene, ":top").bottom();
     let mid_bot_gap = u_rects[0].y - d_rects[0].bottom();
@@ -1514,7 +1461,6 @@ fn proposal_view_and_open_layer_wrap_ultra_wide_bands_within_their_layer() {
 fn layer_bands_emit_separators_and_labels_only_with_multiple_levels() {
     let band_entries = |scene: &Value| -> Vec<Value> { seq(get(scene, "layer-bands")).to_vec() };
 
-    // 1. Unleveled document produces NO layer bands.
     let unleveled = scene::ir::read_document(
         r#"{:hierarchical true
             :title "Plain"
@@ -1530,7 +1476,6 @@ fn layer_bands_emit_separators_and_labels_only_with_multiple_levels() {
         );
     }
 
-    // 2. Single architectural level (even with multiple peer components & foreign ovals) produces NO layer bands.
     let single_level = scene::ir::read_document(
         r#"{:hierarchical true
             :title "SingleLevel"
@@ -1551,7 +1496,6 @@ fn layer_bands_emit_separators_and_labels_only_with_multiple_levels() {
         );
     }
 
-    // 3. Shop fixture root (levels 2, 1, 0) vs drilled [:core] (level 0 only).
     let shop_text = std::fs::read_to_string(
         common::repo().join("crates/frame/tests/fixtures/shop/shop.ir.edn"),
     )
@@ -1587,7 +1531,6 @@ fn layer_bands_emit_separators_and_labels_only_with_multiple_levels() {
         "drilled [:core] with only level 0 omits :layer-bands"
     );
 
-    // 4. Multi-component level sharing & intra-band wrapping emit ONE separator + joined label per level.
     let multi = scene::ir::read_document(
         r#"{:hierarchical true
             :title "Layered"
@@ -1652,7 +1595,6 @@ fn layer_bands_emit_separators_and_labels_only_with_multiple_levels() {
             );
             prev_line_y = from[1];
 
-            // Line spans package interior margins, and label sits beside/below the line above band boxes.
             assert!(
                 from[0] >= pkg.x && to[0] <= pkg.right() + 1.0,
                 "{mode}: line within view horizontal span"
@@ -1679,13 +1621,11 @@ fn layer_bands_emit_separators_and_labels_only_with_multiple_levels() {
                 );
             }
 
-            // Bounds encloses both separator line and label text.
             assert!(bounds.x <= from[0].min(at[0]) + 1e-6);
             assert!(bounds.right() >= to[0].max(at[0]) - 1e-6);
             assert!(bounds.y <= from[1] + 1e-6);
             assert!(bounds.bottom() >= at[1] + 11.0 - 1e-6);
 
-            // Joined label includes all member names in reading order.
             let mut members: Vec<(f64, f64, String)> = seq(get(&scene, "classes"))
                 .iter()
                 .filter(|c| get(c, "id").is_some_and(|id| member_ids.contains(&key(id))))
@@ -1744,7 +1684,6 @@ fn layer_bands_protruding_labels_expand_diagram_size_and_camera_fit() {
     ))
     .unwrap();
 
-    // Narrow aspect wraps level 1 vertically while the joined band label extends wide beyond packages.
     let extra = parse("{:wide true :aspect 0.25}").unwrap();
     let scene = scene::document::compile_view(&doc, &[], &[], &extra);
     let bands = seq(get(&scene, "layer-bands"));
@@ -1791,7 +1730,6 @@ fn layer_bands_protruding_labels_expand_diagram_size_and_camera_fit() {
         "fit camera leaves protruding band visible within padding ({left_screen:.1}..{right_screen:.1})"
     );
 
-    // Also verify top-band vertical protrusion when nothing sits above band 0 in scene_content_bounds.
     let mut synthetic = scene.clone();
     let mut top_band = bands[0].clone();
     edn::record::put(
@@ -1828,7 +1766,6 @@ fn layer_bands_drilled_subnamespaces_proposals_and_non_interference() {
     )
     .unwrap();
 
-    // Drilled [:app] sees 3 distinct sub-namespace levels (ui=2, svc=1, db=0).
     let state_app = scene::document::new_state(
         doc.clone(),
         None,
@@ -1857,7 +1794,6 @@ fn layer_bands_drilled_subnamespaces_proposals_and_non_interference() {
         app_labels
     );
 
-    // Drilled [:app :db] has only level 0 (Sql, Cache) -> omits :layer-bands.
     let db_scene = scene::document::compile_view(
         &doc,
         &[],
@@ -1866,7 +1802,6 @@ fn layer_bands_drilled_subnamespaces_proposals_and_non_interference() {
     );
     assert!(seq(get(&db_scene, "layer-bands")).is_empty());
 
-    // Proposal view & :declutter :classes keep layer bands across the 3 proposal layers.
     let prop = scene::document::compile_view(
         &doc,
         &[],
@@ -1896,8 +1831,6 @@ fn layer_bands_drilled_subnamespaces_proposals_and_non_interference() {
             .collect::<Vec<_>>()
     );
 
-    // Non-interference: separators and labels are non-hittable and absent from breadcrumbs & class cards.
-    // Between separate proposal packages, hitting directly on band[1]'s separator line or label hits NOTHING.
     let mid_from = vec2(get(&prop_bands[1], "from").unwrap()).unwrap();
     let mid_to = vec2(get(&prop_bands[1], "to").unwrap()).unwrap();
     let mid_at = vec2(get(&prop_bands[1], "at").unwrap()).unwrap();
@@ -1911,7 +1844,6 @@ fn layer_bands_drilled_subnamespaces_proposals_and_non_interference() {
         "layer label in inter-package gap must not hit anything"
     );
 
-    // Inside a single enclosing package (`[:app]`), separator/label hits pass straight through to the package.
     let app_band1 = &seq(get(&state_app.scene, "layer-bands"))[1];
     let app_from = vec2(get(app_band1, "from").unwrap()).unwrap();
     let app_to = vec2(get(app_band1, "to").unwrap()).unwrap();
@@ -1970,7 +1902,6 @@ fn layer_bands_aggregate_across_multi_view_document_and_projection() {
     assert_eq!(2, seq(get(&proj_sections[0], "layer-bands")).len());
     assert!(get(&proj_sections[1], "layer-bands").is_none());
 
-    // Single-view hierarchical CLI projection exposes :layer-bands only when >= 2 levels.
     let shop_text = std::fs::read_to_string(
         common::repo().join("crates/frame/tests/fixtures/shop/shop.ir.edn"),
     )

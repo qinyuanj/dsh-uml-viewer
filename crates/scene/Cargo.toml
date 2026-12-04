@@ -4,15 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-# tests/main.rs is the one test binary.
 autotests = false
 
 [dependencies]
 edn = { path = "../edn" }
 
 [dev-dependencies]
-# #89: the integration tests compile the self-hosted policy in-process
-# instead of reading the committed (and therefore stale) generated EDN.
 ir = { path = "../ir" }
 
 [lints.rust]

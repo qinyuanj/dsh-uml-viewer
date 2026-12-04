@@ -27,7 +27,6 @@ pub fn python_float(raw: &str) -> Option<f64> {
     }
     let text = text.replace('_', "");
     let lower = text.to_ascii_lowercase();
-    // Python's own grammar allows at most one sign.
     let (sign, unsigned) = match lower.as_bytes().first() {
         Some(b'-') => (-1.0, &lower[1..]),
         Some(b'+') => (1.0, &lower[1..]),

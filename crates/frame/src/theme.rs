@@ -10,64 +10,34 @@ pub struct Rgba {
     pub a: u8,
 }
 
-/// What a color means, never which color it is. Every color the viewer
-/// draws is one of these roles.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Role {
-    /// The canvas behind the diagram; arrowhead interiors.
     Canvas,
-    /// Panels: the card and source window background, card stripes.
     Panel,
-    /// The sidebar surface (the inspector that drew it was deleted, #47).
     Sidebar,
-    /// Hairlines: popup frames, separators, bar tracks.
     Line,
-    /// Primary text; filled composition diamonds.
     Ink,
-    /// Secondary text: stereotypes, levels, hints, private members.
     Muted,
-    /// Gold emphasis: package titles, CRAP lines, the proposal banner, the
-    /// return line and card headings.
     Accent,
-    /// White glyphs on quality dots and stereotype markers; bright figures.
     Marker,
-    /// The outline of the selected box or dependency port.
     Selected,
-    /// A good figure (no survived or uncovered mutants).
     Good,
-    /// A destructive control under the pointer (the window close button).
     Danger,
-    /// Behind screen-space chrome text over the diagram.
     ChromePlate,
-    /// The dependency hover popup.
     Popup,
-    /// The translucent wash of a marked row (target line, card row, child).
     RowWash,
-    /// The opaque rule at a marked row's left edge.
     RowBar,
-    /// A class box or quality dot fill at a 0-10 grade (`None`: unmeasured).
     QualityFill(Option<f64>),
-    /// A class frame, title band, rule or quality dot ring at a grade.
     QualityStroke(Option<f64>),
-    /// A package (component) fill at its pooled grade, translucent.
     PackageFill(Option<f64>),
-    /// A package frame at its pooled grade, translucent.
     PackageStroke(Option<f64>),
-    /// Line coverage ink at a 0-1 ratio: good, gold or warn; unknown muted.
     Coverage(Option<f64>),
-    /// The 无数据 marker.
     NoData,
-    /// 普通关系色: an edge neither violating nor highlighted.
     Relation,
-    /// 关系悬停高亮: a hovered non-violating edge.
     RelationHover,
-    /// 依赖链高亮: chain edges and the frames of the boxes on the chain.
     DependencyChain,
-    /// 违规关系色: violating edges, indicators and popup rows.
     Violation,
-    /// A violating edge on the chain or under the pointer.
     ViolationHot,
-    /// A collapsed dependency indicator without violations.
     Indicator,
     PortFill,
     PortFillMarked,
@@ -180,7 +150,6 @@ impl Role {
     ];
 }
 
-/// The dark palette: a role's color. Translucent roles carry their alpha.
 pub fn rgba(role: Role) -> Rgba {
     let (Rgb(r, g, b), a) = match role {
         Role::Canvas => (CANVAS_BG, 255),
@@ -225,8 +194,6 @@ pub fn rgba(role: Role) -> Rgba {
     Rgba { r, g, b, a }
 }
 
-/// The shared target/member/hover row marker: a translucent gold wash and
-/// an opaque gold rule at the row's left edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RowMarker {
     pub wash: Role,
@@ -295,7 +262,6 @@ pub const EDGE: Rgb = Rgb(157, 184, 168);
 pub const EDGE_VIOLATING: Rgb = Rgb(196, 42, 36);
 pub const EDGE_VIOLATING_HOT: Rgb = Rgb(255, 64, 48);
 pub const INDICATOR: Rgb = Rgb(157, 184, 168);
-/// The dependency chain: a blue no quality grade or plain edge uses.
 pub const RELATED: Rgb = Rgb(62, 152, 236);
 pub const PORT_FILL: Rgb = Rgb(42, 56, 52);
 pub const PORT_FILL_ON: Rgb = Rgb(74, 96, 78);
@@ -313,13 +279,9 @@ pub const SOURCE_KEYWORD: Rgb = Rgb(122, 162, 247);
 
 pub const ALPHA_PACKAGE_FILL: u8 = 80;
 pub const ALPHA_PACKAGE_STROKE: u8 = 170;
-/// A dimmed element (关系淡化) multiplies every premultiplied channel by
-/// this /255; changing alpha alone would brighten an opaque color.
 pub const ALPHA_DIMMED: u8 = 70;
 pub const ALPHA_POPUP: u8 = 240;
-/// Gold wash over the hovered class-card row.
 pub const ALPHA_ROW_WASH: u8 = 32;
-/// The plate behind chrome text: the canvas at 92% (235/255).
 pub const ALPHA_CHROME_PLATE: u8 = 235;
 
 fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
@@ -335,7 +297,6 @@ fn ramp(g: Option<f64>, none: Rgb, red: Rgb, mid: Rgb, green: Rgb) -> Rgb {
     }
 }
 
-/// Continuous 0-10 grade ramps (draw.clj fill-for / stroke-for).
 pub fn fill(grade: Option<f64>) -> Rgb {
     ramp(
         grade,
@@ -356,7 +317,6 @@ pub fn stroke(grade: Option<f64>) -> Rgb {
     )
 }
 
-/// Line coverage ink: >=80% good, >=50% gold, else warn; unknown muted.
 pub fn coverage(p: Option<f64>) -> Rgb {
     match p {
         None => MUTED,

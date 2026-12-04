@@ -18,9 +18,6 @@ fn optional(value: Option<&Value>) -> Json {
     present(value).map_or(Json::Null, edn_text)
 }
 
-/// A discussion context as JSON: `kind` (`real` or `proposal`), the
-/// proposal's `proposalId` and `name`, and `edn`, the `:context` map itself
-/// (what a panel request quotes, and what a restore reads).
 pub fn context_json(context: &Value) -> Json {
     let kind = get(context, "context")
         .and_then(edn::record::local_name)
@@ -35,7 +32,6 @@ pub fn context_json(context: &Value) -> Json {
     out
 }
 
-/// The state a host saves for `state`.
 pub fn to_json(state: &ViewState) -> Json {
     json!({
         "schema": SCHEMA,
@@ -62,15 +58,12 @@ fn parse_edn(json: &Json, key: &str) -> Result<Option<Value>, String> {
     }
 }
 
-/// The diagram a saved state names, if any.
 pub fn diagram(json: &Json) -> Option<String> {
     json.get("diagram")
         .and_then(Json::as_str)
         .map(str::to_owned)
 }
 
-/// A saved state as the restart snapshot `frame::session::restore` applies.
-/// Unknown keys are ignored; another schema or version is refused.
 pub fn snapshot(json: &Json) -> Result<Value, String> {
     if json.get("schema").and_then(Json::as_str) != Some(SCHEMA) {
         return Err(format!("state schema must be {SCHEMA}"));

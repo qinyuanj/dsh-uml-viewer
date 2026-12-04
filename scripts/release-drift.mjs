@@ -8,23 +8,14 @@ import { platforms, tagVersion } from './release.mjs'
 
 const exec = promisify(execFile)
 
-// The published lockstep set: the main package and every platform package.
 export const mainPackageName = 'dsh-uml-viewer'
 export const platformPackageNames = platforms.map(entry => `@dsh-uml-viewer/${entry.platform}`)
 export const packageNames = [mainPackageName, ...platformPackageNames]
 export const registryUrl = 'https://registry.npmjs.org'
 
-// docs/releasing.md opens with a Status header that restates the published
-// version. That is a claim about an external fact, so the command that checks
-// the package checks the header too, against the same two authorities.
-// The grammar is fixed so the parser reads it deterministically: a header the
-// parser cannot read fails the check instead of silently dropping the claim.
 export const releasingDocPath = 'docs/releasing.md'
 export const statusHeaderPattern = /^Status \((\d{4}-\d{2}-\d{2})\): `(v[^`\s]+)` is the latest verified \*\*published\*\* release\.$/m
 
-// The measured propagation window between the two packages was 67 seconds and
-// npm itself warns that a publication may take a few minutes to become
-// visible, so a check that runs right after a release must wait a little.
 export const defaultGraceMs = 5 * 60 * 1000
 export const backoffMs = [15_000, 30_000, 45_000, 60_000, 60_000, 60_000]
 export const networkRetryLimit = 3
@@ -128,11 +119,6 @@ export async function readRegistryPackage(name, { fetchImpl = fetch, registry = 
   return { name, latest, versions: Object.keys(document?.versions ?? {}), missing: false }
 }
 
-// Three states, decided by the repository version against the newest tag:
-//   in-progress  the version was bumped and main was pushed before the tag;
-//                nothing is tagged or released yet, so this never fails.
-//   tagged       repository version == newest tag: the strict comparison runs.
-//   behind       the tag exists but the tree does not carry its version: drift.
 function releaseState({ repoVersion, tag }) {
   const order = compareVersions(repoVersion, tag.version)
   if (order > 0) return 'in-progress'
@@ -147,9 +133,6 @@ export function compareReleaseFacts({ repoVersion, tag, packages, docs }) {
   if (state === 'behind') {
     problems.push(`repository package.json version ${repoVersion} is older than the newest release tag ${tag.tag} (${tag.version}): the tree does not carry the tagged version`)
   }
-  // The registry is always compared with the newest tag's version. In the
-  // pre-tag window that comparison is advisory only: a release in progress is
-  // not drift, so it can never redden main.
   const sink = state === 'in-progress' ? warnings : problems
   for (const entry of packages) {
     if (entry.missing) {
@@ -166,9 +149,6 @@ export function compareReleaseFacts({ repoVersion, tag, packages, docs }) {
       sink.push(`npm has no version ${tag.version} for ${entry.name}: the tag's version was never published`)
     }
   }
-  // The Status header restates the published version, so it is compared with
-  // the same two authorities as the package. A header that was never read is a
-  // problem in every state: the claim is then unchecked, not true.
   if (!docs) {
     problems.push(`${releasingDocPath} Status header was not read, so its published-version claim is unchecked`)
   } else {
@@ -195,8 +175,6 @@ export async function collectFacts({
     ? { tag, version: tagVersion(tag) }
     : newestReleaseTag(await listReleaseTags(directory))
   const resolvedRepoVersion = repoVersion ?? await manifestVersion(directory)
-  // The header is local and cheap, so it is read before the registry: a header
-  // that cannot be read fails at once, not after the grace window.
   const docs = await readReleasingStatus(releasingDoc ?? path.join(directory, releasingDocPath))
   const packages = []
   for (const name of packageNames) {
@@ -209,8 +187,6 @@ async function refreshReleaseTags(directory) {
   try {
     await exec('git', ['fetch', '--tags', '--quiet'], { cwd: directory, timeout: 20_000 })
   } catch {
-    // A tag that is not pushed yet simply stays invisible; the next attempt
-    // reads whatever the checkout holds.
   }
 }
 
@@ -319,8 +295,6 @@ async function main(args) {
       collect: options => collectFacts({ ...options, registry, tag, repoVersion, releasingDoc }),
     })
   } catch (error) {
-    // A header the parser cannot read is neither drift nor a network failure:
-    // the claim is unchecked, so the command fails and says why.
     console.error(`release drift check cannot read its inputs: ${error?.message ?? error}`)
     return 1
   }

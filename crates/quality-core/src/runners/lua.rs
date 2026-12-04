@@ -1099,8 +1099,6 @@ fn merge_stats_in(
     let mut merged = BTreeMap::<Vec<u8>, Vec<u64>>::new();
     for part in parts {
         let bytes = fs::read(part).map_err(|e| failure(format!("{e}")))?;
-        // LuaCov writes CRLF in Windows text mode. Strip the terminator from
-        // both the source name and the count line without changing their bytes.
         let lines: Vec<&[u8]> = bytes
             .split(|b| *b == b'\n')
             .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
@@ -1673,7 +1671,6 @@ mod tests {
         assert_eq!(physical_lines("a\u{1d}b".as_bytes()), 2);
         assert_eq!(physical_lines("a\u{1e}b".as_bytes()), 2);
         assert_eq!(physical_lines("a\u{85}b".as_bytes()), 2);
-        // U+2028 is not a bytes.splitlines break: its UTF-8 bytes stay one line.
         assert_eq!(physical_lines("a\u{2028}b".as_bytes()), 1);
     }
 
@@ -1691,7 +1688,6 @@ mod tests {
             parse_combined_probe(b"Lua 5.3\n__CLUACOV__=1.0.0", true),
             (false, None)
         );
-        // A stub that only prints Lua 5.4 does not falsely cache cluacov.
         assert_eq!(parse_combined_probe(b"Lua 5.4\n", true), (true, None));
         assert_eq!(
             parse_combined_probe(b"Lua 5.4\n__CLUACOV__=1.0.0", false),
@@ -1722,11 +1718,9 @@ mod tests {
             fs::write(&full, "it('fast', function() assert.is_true(true) end)\n").unwrap();
             small_specs.push(rel);
         }
-        // 12 tiny specs stay on 1 shard when shards is auto.
         assert_eq!(auto_shard_count(&small_specs, &dir, 12), 1);
         assert!(!module_may_shard(&dir));
 
-        // 36 small specs (<64 KiB) scale to 2 parallel shards without spawning a Lua probe.
         let medium_dir = scratch_dir("auto-shards-medium");
         fs::create_dir_all(medium_dir.join("spec")).unwrap();
         let mut medium_specs = Vec::new();
@@ -1740,7 +1734,6 @@ mod tests {
         assert!(module_may_shard(&medium_dir));
         let _ = fs::remove_dir_all(&medium_dir);
 
-        // Large spec suite scales up cleanly and respects max_shards.
         let mut heavy_specs = Vec::new();
         let body = "x".repeat((AUTO_SHARD_MIN_BYTES as usize) / 4);
         for i in 0..16 {
@@ -1882,7 +1875,6 @@ mod tests {
         fs::create_dir_all(dir.join("spec")).unwrap();
         fs::write(dir.join("spec/a_spec.lua"), "").unwrap();
 
-        // Named task always falls back.
         assert_eq!(fast_module_specs(&dir, Some("first")), None);
 
         let unsupported = [
@@ -1912,7 +1904,6 @@ mod tests {
             );
         }
 
-        // Non-.lua file matching pattern falls back to real Busted probe.
         let _ = fs::remove_file(dir.join(".busted"));
         fs::write(dir.join("spec/notes_spec.txt"), "not lua").unwrap();
         assert_eq!(fast_module_specs(&dir, None), None);

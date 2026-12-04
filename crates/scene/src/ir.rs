@@ -1,6 +1,3 @@
-//! IR normalization on load (port of `love/uml/domain/ir.lua`): validate and
-//! canonicalize the flat/diagram documents the scanners emit.
-
 use edn::Value;
 use edn::record::{flag, local_name, name, numval, seq};
 use std::collections::HashSet;

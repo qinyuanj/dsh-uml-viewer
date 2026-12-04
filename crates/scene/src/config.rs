@@ -62,7 +62,6 @@ pub fn combined_grade(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     }
 }
 
-/// A traffic-light band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Band {
     Red,
@@ -88,8 +87,6 @@ impl Band {
     }
 }
 
-/// The quality rating of a class or package record: the C and M bands and
-/// 1-10 grades its box and badges are drawn with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rating {
     pub crap: Band,
@@ -118,7 +115,6 @@ impl Rating {
         combined_grade(Some(self.crap_grade), Some(self.mutation_grade))
     }
 
-    /// A class box grade: an unmeasured class is the worst grade.
     pub fn class_grade(&self) -> Option<f64> {
         if self.missing {
             Some(GRADE_WORST)
@@ -128,7 +124,6 @@ impl Rating {
     }
 }
 
-/// Rate a class or package record of the overlaid scene.
 pub fn rating(record: &Value) -> Rating {
     let risk = crap_risk(get(record, "crap"));
     let ratio = mutation_ratio(record);
@@ -141,7 +136,6 @@ pub fn rating(record: &Value) -> Rating {
     }
 }
 
-/// The rating of one class-card stats row (the class or one operation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MetricRating {
     pub crap_grade: f64,
@@ -152,7 +146,6 @@ pub struct MetricRating {
     pub grade: Option<f64>,
 }
 
-/// Rate a card row from its CRAP `mu` and mutation counts.
 pub fn metric_rating(
     crap_mu: Option<f64>,
     killed: Option<f64>,

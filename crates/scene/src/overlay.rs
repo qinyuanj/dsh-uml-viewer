@@ -8,7 +8,6 @@ fn g<'a>(m: &'a Value, key: &str) -> Option<&'a Value> {
     edn::record::get(m, key)
 }
 
-/// One snapshot file record, as the metrics adapter produced it.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub path: String,

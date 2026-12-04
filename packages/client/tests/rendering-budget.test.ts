@@ -173,7 +173,6 @@ describe('rendering budget: A3 zero-stretch, B1 affine preview & batching, B3 co
       measure.measure(12, `label-${i}`)
     }
     expect(measureCalls).toBe(4096)
-    // Exceeding capacity by 1 must evict only the oldest entry (label-0), NOT clear the other 4095.
     measure.measure(12, 'label-overflow')
     expect(measureCalls).toBe(4097)
     measure.measure(12, 'label-4095')
@@ -202,19 +201,16 @@ describe('rendering budget: A3 zero-stretch, B1 affine preview & batching, B3 co
     stream.push({ kind: 'frame', seq: 1, frame })
     await flushMicrotasks()
 
-    // Direct preview check: same LOD blits cached bitmap via drawImage.
     canvas.recording.ops.length = 0
     const zoomed = { ...frame, camera: { ...frame.camera, x: frame.camera.x + 20 } }
     expect(paintAffinePreview(zoomed, canvas)).toBe(true)
     expect(canvas.recording.ops.some(op => op.op === 'drawImage')).toBe(true)
     expect(canvas.recording.ops.some(op => op.op === 'fillText')).toBe(false)
 
-    // LOD tier crossing refuses preview so exact vector paint runs immediately.
     const lowLod: SceneFrame = { ...frame, camera: { ...frame.camera, zoom: 0.05 } }
     expect(tierOf(lowLod)).not.toBe(tierOf(frame))
     expect(paintAffinePreview(lowLod, canvas)).toBe(false)
 
-    // Controller wheel gesture uses affine preview even when pointer is hovering a class, then repaints exact vector after 80ms idle.
     const hoveredClass = frame.world.find(item => item.kind === 'class')
     if (hoveredClass && hoveredClass.kind === 'class') {
       const view = viewTransform(frame, 800, 600)
@@ -230,7 +226,6 @@ describe('rendering budget: A3 zero-stretch, B1 affine preview & batching, B3 co
     await vi.advanceTimersByTimeAsync(145)
     expect(canvas.recording.ops.some(op => op.op === 'fillText')).toBe(true)
 
-    // Pointer drag uses affine preview during pointerMove and flushes to exact vector paint on pointerUp.
     ctrl.pointerDown(200, 200)
     canvas.recording.ops.length = 0
     ctrl.pointerMove(240, 220)
@@ -280,7 +275,6 @@ describe('rendering budget: A3 zero-stretch, B1 affine preview & batching, B3 co
     await flushMicrotasks()
     sent.length = 0
 
-    // Fire 20 rapid zoom gestures.
     for (let i = 0; i < 20; i += 1) {
       ctrl.wheel(400, 300, 1, { control: true })
     }
@@ -288,13 +282,11 @@ describe('rendering budget: A3 zero-stretch, B1 affine preview & batching, B3 co
     expect(maxInFlightCamera).toBe(1)
     expect(sent.filter(a => a.action === 'camera')).toHaveLength(1)
 
-    // Stale frame arrives mid-flight: must not overwrite local camera or send save.
     stream.push({ kind: 'frame', seq: 2, frame })
     await flushMicrotasks()
     expect(ctrl.current.frame!.camera).toEqual(finalCamera)
     expect(sent.filter(a => a.action === 'save')).toHaveLength(0)
 
-    // Resolve first camera RPC -> latest queued camera dispatches immediately as RPC #2.
     pendingResolvers.shift()!({ accepted: true, reason: null })
     await flushMicrotasks()
     const cameraRpcs = sent.filter(a => a.action === 'camera')
@@ -354,19 +346,15 @@ describe('rendering budget: A3 zero-stretch, B1 affine preview & batching, B3 co
 
     ctrl.fit()
     const fitted = ctrl.current.frame!
-    // availW = 600 - 32 = 568, availH = 500 - 40 - 52 - 32 = 376
-    // fitZoom = min(568 / 1000, 376 / 600, 1.0) = 0.568
     expect(fitted.camera.zoom).toBeCloseTo(0.568, 6)
 
     const view = viewTransform(fitted, 600, 500)
     const [leftX, topY] = worldToScreen(view, 200, 100)
     const [rightX, bottomY] = worldToScreen(view, 1200, 700)
-    // Strictly inside usable rect [16, 584] x [56, 432] with zero occlusion by top(40) or bottom(52) overlays.
     expect(leftX).toBeGreaterThanOrEqual(16 - 0.01)
     expect(rightX).toBeLessThanOrEqual(600 - 16 + 0.01)
     expect(topY).toBeGreaterThanOrEqual(insets.top + 16 - 0.01)
     expect(bottomY).toBeLessThanOrEqual(500 - insets.bottom - 16 + 0.01)
-    // Centered inside the remaining usable rect!
     expect((leftX + rightX) / 2).toBeCloseTo(300, 4)
     expect((topY + bottomY) / 2).toBeCloseTo((insets.top + (500 - insets.bottom)) / 2, 4)
 

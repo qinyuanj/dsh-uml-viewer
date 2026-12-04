@@ -1,34 +1,9 @@
-//! Quality refresh targets (#28): the class or component a panel names,
-//! resolved against the loaded IR with the scene's own grouping rules.
-//!
-//! The panel sends one element id; this module says what that element is and
-//! which classes belong to it. Nothing is re-derived elsewhere: the resident
-//! serializes this answer (`crate::targets` in `viewer-session`) and the
-//! plugin host only validates and queues it.
-//!
-//! Which tree a target is looked up in is exactly the tree
-//! [`crate::document::compile_view`] shows, because two groupings exist:
-//!
-//! - a **proposal view** while the session's `:proposal-id` names an existing
-//!   proposal and no namespace focus is entered: its layer packages
-//!   (`:proposal.<layer>`), their nested group boxes, and the
-//!   `:proposal.unassigned` leftovers, whose members are
-//!   [`crate::hierarchy::proposal_view`]'s own picks (an exact module first,
-//!   otherwise the namespace subtree; policy and proposal `:omit` subtracted;
-//!   foreign classes never included);
-//! - the **source diagram** otherwise: a class id, or every class under a
-//!   namespace id, with policy `:omit` and foreign classes excluded, in the
-//!   diagram's order.
-//!
-//! A name the shown tree does not have is a refusal, never an empty answer.
-
 use crate::document;
 use crate::hierarchy;
 use crate::policy;
 use edn::Value;
 use edn::record::{flag, get, name, seq};
 
-/// What the named element is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// One class, whose own source file is the whole target.
@@ -38,7 +13,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// The wire name (`"class"` or `"component"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Class => "class",
@@ -47,7 +21,6 @@ impl Kind {
     }
 }
 
-/// One member class of a target: its EDN id text and its IR `:file`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub id: String,

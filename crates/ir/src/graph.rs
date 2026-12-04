@@ -33,10 +33,6 @@ pub fn scan_project(
     scanner.scan(&canonical, opts, &files, &cwd)
 }
 
-/// `merge_scans(scans)`: classes dedup by id (a foreign stub yields to the
-/// real class; two real classes with one id are an error), a qualified stub
-/// stands for the deepest real class on its path, edges dedup structurally,
-/// and invokes add dependency edges to command owners.
 pub fn merge_scans(scans: &[Value]) -> Result<Value, String> {
     let mut classes: Vec<Value> = Vec::new();
     let mut by_id: HashMap<String, usize> = HashMap::new();

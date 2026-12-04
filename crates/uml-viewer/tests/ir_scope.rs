@@ -101,7 +101,6 @@ fn uncovered_and_prefix_sibling_roots_warn_while_covered_whole_tree_and_override
         );
     }
 
-    // Sibling prefix (`crates-extra`) is not covered by `crates`.
     let sib = Project::new("prefix");
     sib.write(
         "policy.edn",

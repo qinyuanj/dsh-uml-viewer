@@ -55,7 +55,6 @@ pub(super) fn cover(root: &Path, files: &[PathBuf]) -> bool {
         eprintln!("No go.mod; skipping Go coverage.");
         return false;
     }
-    // Evaluate every module before combining results, even after a failure.
     let results: Vec<bool> = modules.iter().map(|module| cover_module(module)).collect();
     results.into_iter().all(|ok| ok)
 }

@@ -591,8 +591,6 @@ pub fn run_coverage_with_lua_shards(
                 }
             }
         }
-        // Lua runs last and raises instead of returning false; the stamp below
-        // still records every language, exactly as the original's `finally`.
         if languages.contains(&Language::Lua) {
             match crate::runners::lua::cover(&root, files, lua_shards) {
                 Ok(records) => {

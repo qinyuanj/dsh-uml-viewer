@@ -233,10 +233,8 @@ end
         assert_eq!(
             summary,
             vec![
-                // 1 + if + and + elseif + or + for + while + repeat + nested if = 9
                 ("M.branchy", "pkg", 9, 3, 21),
                 ("alpha", "pkg", 1, 23, 25),
-                // 1 + and + or = 3
                 ("beta", "pkg", 3, 23, 27),
                 ("M:method", "pkg", 1, 36, 38),
             ]

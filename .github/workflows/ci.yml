@@ -8,8 +8,6 @@ on:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
   schedule:
-    # A nightly full matrix catches toolchain and upstream drift that
-    # presubmit path routing would otherwise skip.
     - cron: '17 19 * * *'
 
 permissions:
@@ -19,16 +17,11 @@ env:
   CARGO_BUILD_JOBS: 4
 
 concurrency:
-  # A pull request and rapid main pushes keep only their newest run. Release
-  # tags and the nightly run never cancel each other, so the event name is part
-  # of the group.
   group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 jobs:
   changes:
-    # Tier 0: classifies the diff using the live Cargo/pnpm dependency graph,
-    # so a documentation-only change skips all heavy lanes.
     name: route
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -61,8 +54,6 @@ jobs:
         run: python -I scripts/ci-changes.py
 
   windows-fast:
-    # Tier 1: formatting, lint (including toolchain-contract feature targets),
-    # and the fast Python guard suites.
     needs: changes
     if: needs.changes.outputs.fast == 'true'
     runs-on: windows-latest
@@ -115,9 +106,6 @@ jobs:
         run: pnpm validate:manifest
 
   windows-hermetic:
-    # Tier 2 (Hermetic Rust): consolidated release build + full hermetic
-    # workspace test suite via cargo-nextest + doctests, with zero external
-    # Go/Java/Clojure/Lua toolchain installation.
     needs: changes
     if: needs.changes.outputs.rust_hermetic == 'true'
     runs-on: windows-latest
@@ -257,9 +245,6 @@ jobs:
           retention-days: 7
 
   windows-mutate:
-    # Tier 2 (Self-Hosting Quality Refresh): runs CRAP, differential mutation,
-    # and gated IR over the hermetic suite. External 7-language contract tests
-    # live in toolchain-crapper / toolchain-mutator and never inflate llvm-cov.
     needs: changes
     if: needs.changes.outputs.mutate_refresh == 'true'
     runs-on: windows-latest
@@ -316,9 +301,6 @@ jobs:
         run: python -I scripts/ci-refresh.py target/debug/uml-viewer.exe ir
 
   toolchain-crapper:
-    # Tier 3 (Large Toolchain Contract - Coverage): runs once on direct touch
-    # in Presubmit and always on non-docs main push / nightly. Uses nextest
-    # test-groups instead of --test-threads=1 and never mutates fixtures/ in-tree.
     needs: changes
     if: needs.changes.outputs.toolchain_crapper == 'true'
     runs-on: windows-latest
@@ -387,9 +369,6 @@ jobs:
         run: cargo nextest run -p uml-viewer --features toolchain-contract --test toolchain_contract --locked
 
   toolchain-mutator:
-    # Tier 3 (Large Toolchain Contract - Mutation): runs once on direct touch
-    # in Presubmit and always on non-docs main push / nightly. Uses nextest
-    # test-groups instead of --test-threads=1.
     needs: changes
     if: needs.changes.outputs.toolchain_mutator == 'true'
     runs-on: windows-latest
@@ -474,8 +453,6 @@ jobs:
         run: node scripts/release-drift.mjs
 
   ci-gate:
-    # Single deterministic summary gate for GitHub branch protection (ADR 0020).
-    # Succeeds when every triggered lane succeeded and skipped lanes were routed out.
     name: ci-gate
     needs:
       - changes
@@ -510,8 +487,6 @@ jobs:
           PY
 
   post-submit-alert:
-    # Stop-the-bleeding alert for main push / nightly regressions (ADR 0020):
-    # opens or updates a single tracked regression issue with triage labels.
     name: post-submit regression alert
     needs:
       - ci-gate

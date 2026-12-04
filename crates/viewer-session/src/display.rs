@@ -15,7 +15,6 @@ pub struct DisplayBoundary {
 }
 
 impl DisplayBoundary {
-    /// Relative display paths resolve against the project `root`.
     pub fn new(root: &Path) -> DisplayBoundary {
         DisplayBoundary {
             root: root.to_path_buf(),
@@ -61,16 +60,6 @@ impl DisplayBoundary {
     }
 }
 
-/// The filesystem path a display request names, in the one spelling a session
-/// persists. A relative path joins the project root with `Path::join`, not a
-/// formatted `/`: `std::fs` accepts `/` on Windows, so a formatted join is
-/// stored as the view's path and only surfaces when a restore resolves the
-/// same diagram under its native spelling. The result is canonicalized here,
-/// once, so two spellings of one file (`./x.edn`, a `..` segment, a symlinked
-/// or short-named root) cannot save two session states. A rooted or
-/// drive/UNC-prefixed request names its own location by the Windows path
-/// rules (`C:\x`, `\\srv\sh\x`, `\x` from the drive root) and is kept as
-/// given: joining it would drop the base and silently resolve it relative.
 fn display_path(base: &Path, path: &str) -> PathBuf {
     let given = Path::new(path);
     let named = match given.components().next() {

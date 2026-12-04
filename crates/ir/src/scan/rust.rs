@@ -86,8 +86,6 @@ fn mask_nested_comment(source: &[u8], out: &mut Vec<u8>, i: usize) -> usize {
     finish
 }
 
-/// The raw string at `i` (`r"…"`, `br#"…"#`, `cr##"…"##`): one past the
-/// quote and `#`s that close it, or past the end when nothing does.
 fn raw_string(source: &[u8], i: usize) -> Option<usize> {
     if at(source, i - 1).is_some_and(is_rust_ident) {
         return None;

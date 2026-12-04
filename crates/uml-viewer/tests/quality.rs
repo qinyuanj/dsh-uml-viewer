@@ -156,7 +156,6 @@ fn usage_config_scope_and_wrapper_errors() {
     let project = Project::new();
     project.write("src/lib.rs", "pub fn a() {}\n");
 
-    // Invalid manifest JSON
     project.config("{bad");
     let output = project.quality(&["crap"]);
     assert_eq!(output.status.code(), Some(1));
@@ -165,7 +164,6 @@ fn usage_config_scope_and_wrapper_errors() {
         false
     );
 
-    // Refused script wrapper (.bat/.cmd/.ps1)
     let wrapper = r#"{"argv":["tool.cmd"],"forwardArgs":"none","scope":"whole-tree","validResultExitCodes":[0]}"#;
     project.config(&operations(wrapper, wrapper, None));
     let output = project.quality(&["crap"]);
@@ -179,7 +177,6 @@ fn usage_config_scope_and_wrapper_errors() {
             .contains(".ps1/.bat/.cmd")
     );
 
-    // Declared scope cannot be overridden by refresh args; mutation requires targets
     project.config(r#"{"version":1,"standardTools":{"sourceRoots":["src"]}}"#);
     let output = project.quality(&["crap", "--source-root", "other"]);
     assert_eq!(output.status.code(), Some(1));

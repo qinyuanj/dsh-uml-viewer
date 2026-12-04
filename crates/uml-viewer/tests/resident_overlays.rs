@@ -61,7 +61,6 @@ fn card_open_scroll_close_source_and_language_localization() {
             .contains("inspector")
     );
 
-    // Double-clicking a drillable namespace drills in; double-clicking a leaf opens its card.
     let drill = r.ask(4, json!({"action": "drill-in", "id": ":core"}), "frame");
     let pt = centre_of(&drill, ":core.order");
     r.ask(5, json!({"action": "open-card", "at": pt}), "frame");
@@ -77,7 +76,6 @@ fn card_open_scroll_close_source_and_language_localization() {
     let scrolled = r.ask(8, json!({"action": "card", "viewHeight": 120}), "card")["card"].clone();
     assert_eq!(json!(48.0), scrolled["scroll"]);
 
-    // Open source on module and member declaration line.
     let member = r.ask(
         9,
         json!({"action": "open-source", "id": ":core.order", "member": "place"}),
@@ -94,7 +92,6 @@ fn card_open_scroll_close_source_and_language_localization() {
     );
     assert!(member.get("rows").is_none());
 
-    // Language switch changes frame no-data marker.
     let zh = r.ask(10, json!({"action": "language", "language": "zh"}), "frame");
     assert_eq!(
         json!("无数据"),
@@ -131,7 +128,6 @@ fn source_parent_traversal_and_windows_junction_escapes_are_refused() {
     let outside = temp_dir("outside");
     std::fs::write(outside.join("secret.rs"), "pub fn secret() {}\n").unwrap();
 
-    // Parent traversal refusal.
     let ir = std::fs::read_to_string(dir.join("diagram.edn"))
         .unwrap()
         .replace("src/order.rs", "../outside/secret.rs");
@@ -145,7 +141,6 @@ fn source_parent_traversal_and_windows_junction_escapes_are_refused() {
     );
     r.finish();
 
-    // Junction outside project refusal.
     let link = dir.join("linked");
     let status = Command::new("cmd.exe")
         .args(["/d", "/c", "mklink", "/J"])

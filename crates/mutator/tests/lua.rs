@@ -144,7 +144,6 @@ fn lua_index_selection_merge_crlf_and_scheduling() {
         ]
     );
 
-    // CRLF stats merge produces LF-only summed output.
     let dir = module.0.join("crlf");
     std::fs::create_dir_all(&dir).unwrap();
     let p1 = dir.join("s1.out");
@@ -155,7 +154,6 @@ fn lua_index_selection_merge_crlf_and_scheduling() {
     quality_core::runners::lua::merge_stats(&[p1, p2], &out).unwrap();
     assert_eq!(std::fs::read(&out).unwrap(), b"4:src/calc.lua\n1 1 2 5 \n");
 
-    // Survivors-first ordering, queue sharing, and busted task plan.
     let named = |name: &str, line: usize| sites::Site {
         file: "src/calc.lua".into(),
         namespace: "calc".into(),

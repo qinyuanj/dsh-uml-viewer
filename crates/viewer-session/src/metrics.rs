@@ -6,8 +6,6 @@ fn canonical(path: &Path) -> PathBuf {
     crate::display::canonical(path)
 }
 
-/// The directory holding `.metrics`, walking up from the diagram path;
-/// without one the current directory is the root (Lua `metrics.root`).
 pub fn root(path: &Path) -> PathBuf {
     let mut dir = canonical(path);
     if !dir.is_dir() {
@@ -26,13 +24,6 @@ pub fn root(path: &Path) -> PathBuf {
     }
 }
 
-/// Snapshots of `.metrics/crap.edn`, `.metrics/dry.edn` and
-/// `.metrics/mutate/**/*.edn`, sorted by path, plus the stamp Value (the
-/// EDN-encoded `[path mtime size]` vector).
-///
-/// The discovery is [`scene::snapshots::load_snapshots`], the one the `scene`
-/// CLI export reads: sharing it keeps `scene --frame` and the panel on the same
-/// records and therefore the same geometry (#163).
 pub fn snapshot(base: &Path) -> (Vec<Snapshot>, Value) {
     let files = scene::snapshots::load_snapshots(base);
     let stamp: Vec<Value> = files

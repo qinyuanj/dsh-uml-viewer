@@ -6,15 +6,12 @@ use crate::source::Ident;
 use crate::strings::{self, Lang};
 use crate::theme::Role;
 
-/// Default card window, in points.
 pub const HEIGHT: f64 = 700.0;
 pub const PAD: f64 = 16.0;
 pub const SWATCH_W: f64 = 10.0;
 pub const SWATCH_GAP: f64 = 4.0;
 pub const SCROLL_STEP: f64 = 48.0;
 
-/// A relationship row: the other class, the relationship kind and its
-/// direction; the phrase is laid out in the card's language.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rel {
     pub id: Value,
@@ -90,7 +87,6 @@ fn assemble(n: scene::Neighbourhood) -> Model {
     }
 }
 
-/// The card of class `id` in the current view.
 pub fn for_state(state: &ViewState, id: &Value) -> Option<Model> {
     let mut n = scene::class_card(state, id)?;
     if let Some(shown) = scene::hit::class_by_id(&state.scene, id).filter(|c| flag(c, "drill?")) {
@@ -99,7 +95,6 @@ pub fn for_state(state: &ViewState, id: &Value) -> Option<Model> {
     Some(assemble(n))
 }
 
-/// What a source jump from this card opens: the module, or one member.
 pub fn member_ident(model: &Model, member: Option<&str>) -> Ident {
     Ident {
         lang: model
@@ -112,7 +107,6 @@ pub fn member_ident(model: &Model, member: Option<&str>) -> Ident {
     }
 }
 
-/// Formatted metric cells of one stats row.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Cells {
     pub crap_s: Option<String>,
@@ -129,7 +123,6 @@ pub struct Cells {
     pub mut_note: Option<String>,
 }
 
-/// One content-space row (y and h in points).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub kind: &'static str,
@@ -139,7 +132,6 @@ pub struct Row {
     pub module: bool,
     pub op_name: Option<String>,
     pub private: bool,
-    /// The related class of a `rel` row.
     pub id: Option<Value>,
     pub cells: Cells,
 }
@@ -269,8 +261,6 @@ fn row(kind: &'static str, text: impl Into<String>, y: f64, h: f64) -> Row {
     }
 }
 
-/// The card rows in content space (20-point title, 18-point body rows),
-/// worded in `lang`.
 pub fn rows(model: &Model, lang: Lang) -> Vec<Row> {
     let text = lang.text();
     let c = &model.class;
@@ -452,14 +442,10 @@ pub fn max_scroll(rows: &[Row], view_h: f64) -> f64 {
     (content_h(rows) - view_h).max(0.0)
 }
 
-/// Clamped scroll offset after `delta` notches.
 pub fn scroll(rows: &[Row], view_h: f64, offset: f64, delta: f64) -> f64 {
     (offset + delta * SCROLL_STEP).clamp(0.0, max_scroll(rows, view_h))
 }
 
-/// A wheel over the panel's class card: `delta` notches on the open card (or
-/// the selected class's), clamped by its rows and the viewport height the
-/// panel reported. Row heights do not depend on the language, only their text.
 pub fn scroll_card(state: &ViewState, delta: f64, view_h: f64) -> ViewState {
     let id = state
         .detail_id
@@ -474,7 +460,6 @@ pub fn scroll_card(state: &ViewState, delta: f64, view_h: f64) -> ViewState {
     next
 }
 
-/// A metric column in content space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
     pub id: &'static str,
@@ -492,8 +477,6 @@ const COLUMN_WIDTHS: [(&str, f64); 6] = [
     ("uncovered", 78.0),
 ];
 
-/// Right-anchored columns; `width` defaults to 624 and never goes below 560
-/// (narrower windows scroll horizontally).
 pub fn column_layout(width: Option<f64>) -> Vec<Column> {
     let mut x = width.unwrap_or(624.0).max(560.0);
     let mut out = Vec::new();
@@ -528,7 +511,6 @@ pub fn group_layout(width: Option<f64>) -> [Column; 2] {
     ]
 }
 
-/// A painted cell: right-aligned unless `center`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cell {
     pub id: &'static str,
@@ -549,7 +531,6 @@ pub struct Bar {
     pub color: Role,
 }
 
-/// One painted card row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub kind: &'static str,
@@ -604,7 +585,6 @@ pub fn cell_color(c: &Cells, id: &str) -> Role {
     }
 }
 
-/// Averaged CRAP / mutation grade; a missing metric enters as grade 1.
 pub fn swatch(c: &Cells) -> Role {
     Role::QualityStroke(rating(c).grade)
 }
@@ -629,8 +609,6 @@ fn tip(id: &str, lang: Lang) -> Option<&'static str> {
         .map(|(_, t)| *t)
 }
 
-/// The paint plan for `rows` at a content width (points), with the column
-/// header and tips in `lang`.
 pub fn view(rows: &[Row], width: Option<f64>, lang: Lang) -> Vec<Item> {
     let cols = column_layout(width);
     let groups = group_layout(width);

@@ -80,9 +80,6 @@ fn claim(directory: &Path) -> io::Result<fs::File> {
 
 fn discard(directory: &Path) -> io::Result<()> {
     roots().remove(directory);
-    // The directory leaves the registry before the removal, so a transient
-    // refusal has nowhere left to wait: wait here, where the caller can
-    // still see the failure, instead of leaking an untracked copy.
     remove_patiently(directory)
 }
 
@@ -290,7 +287,6 @@ pub fn fixture() -> PathBuf {
         .expect("a writable temporary directory for a fixture")
 }
 
-/// An unpredictable suffix: a per-process random seed plus the clock.
 fn nonce() -> u64 {
     use std::{
         collections::hash_map::RandomState,
@@ -478,12 +474,6 @@ where
     }
 }
 
-/// Whether the error is another process's open handle, not a verdict.
-///
-/// ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33) both mean the
-/// holder has to close first. ERROR_ACCESS_DENIED (5) is the same wait from
-/// the other side: Windows refuses the removal of a directory that is another
-/// process's current directory. The numbers are Windows' own.
 fn a_handle_held_it(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33))
 }

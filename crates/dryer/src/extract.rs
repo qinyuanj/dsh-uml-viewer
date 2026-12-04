@@ -90,8 +90,6 @@ fn rust_in_tests(source: &str, node: Node) -> bool {
     false
 }
 
-/// Only the immediate `block` parent is skipped, and only `mod tests`; a
-/// `#[test]` or `cfg(test)` function is still a candidate here, unlike crap.
 fn rust_nodes<'t>(source: &str, root: Node<'t>) -> Vec<Node<'t>> {
     preorder(root)
         .into_iter()
@@ -104,8 +102,6 @@ fn rust_nodes<'t>(source: &str, root: Node<'t>) -> Vec<Node<'t>> {
         .collect()
 }
 
-/// Methods with their own body. A method is not descended into, so a local
-/// class inside it never contributes its own method.
 fn java_nodes(root: Node) -> Vec<Node> {
     let mut found = Vec::new();
     fn visit<'t>(node: Node<'t>, found: &mut Vec<Node<'t>>) {
@@ -167,8 +163,6 @@ fn typescript_nodes(root: Node) -> Vec<Node> {
     found
 }
 
-/// Function declarations and function expressions assigned to a name; a
-/// returned or argument-position function is not an entry.
 fn lua_nodes(root: Node) -> Vec<Node> {
     preorder(root)
         .into_iter()

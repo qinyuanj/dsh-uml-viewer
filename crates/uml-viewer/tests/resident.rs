@@ -217,7 +217,6 @@ fn resident_waiting_missing_save_restore_hot_reload_and_error_recovery() {
     let diagram = dir.join("diagram.edn");
     std::fs::remove_file(&diagram).unwrap();
 
-    // Waiting open -> missing status -> display clears status -> save/restore -> hot-reload.
     let mut r = Resident::start(&dir);
     r.expect("ready");
     r.ask(
@@ -238,12 +237,10 @@ fn resident_waiting_missing_save_restore_hot_reload_and_error_recovery() {
     let saved = r.ask(5, json!({"action": "save"}), "state");
     assert!(saved["status"].is_null());
 
-    // Malformed JSON and unknown action return error without killing the session.
     r.send_raw("{not json");
     r.expect("error");
     r.ask(6, json!({"action": "unknown-op"}), "error");
 
-    // Hot-reload on diagram edit emits an unprompted frame.
     let edited = std::fs::read_to_string(&diagram)
         .unwrap()
         .replace("\"Shop\"", "\"Shop2\"");
@@ -254,7 +251,6 @@ fn resident_waiting_missing_save_restore_hot_reload_and_error_recovery() {
     let saved = r.ask(7, json!({"action": "save"}), "state");
     r.finish();
 
-    // Reopen with saved state restores focus and loadedDiagram fingerprint.
     let mut r2 = Resident::start(&dir);
     r2.expect("ready");
     let restored = r2.ask(
@@ -281,7 +277,6 @@ fn resident_missing_file_status_and_oversized_line_cap() {
     let st = r.ask(2, json!({"action": "save"}), "state");
     assert_eq!(json!("missing-file"), st["status"]["code"]);
 
-    // Oversized line stops the session with an error event.
     let huge = format!(
         "{{\"version\":1,\"seq\":3,\"action\":\"search\",\"query\":\"{}\"}}",
         "a".repeat(16 * 1024 * 1024 + 64)

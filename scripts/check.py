@@ -9,7 +9,8 @@ import sys
 
 REPO = Path(__file__).resolve().parents[1]
 FAST_SUITES = ['test_process_boundary.py', 'test_line_endings.py',
-              'test_ci_changes.py', 'test_ci_refresh.py']
+              'test_ci_changes.py', 'test_ci_refresh.py',
+              'test_generated_artifacts.py']
 
 
 def load_graph_solver():

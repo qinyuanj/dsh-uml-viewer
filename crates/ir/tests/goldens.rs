@@ -111,7 +111,6 @@ fn lua_typescript_python_and_rust_fixtures_match_goldens_and_are_stable() {
         );
     }
 
-    // Determinism + Lua crapper namespace parity.
     let s1 = Scratch::new("stable-1");
     let s2 = Scratch::new("stable-2");
     assert_eq!(
@@ -124,7 +123,6 @@ fn lua_typescript_python_and_rust_fixtures_match_goldens_and_are_stable() {
     );
     assert_eq!(std::fs::read(&s1.0).unwrap(), std::fs::read(&s2.0).unwrap());
 
-    // Rust golden + cfg platform modules.
     let rust_out = Scratch::new("rust");
     assert_eq!(
         generate("rust-fixture", &rust_out.0),

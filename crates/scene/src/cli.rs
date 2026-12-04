@@ -262,10 +262,6 @@ fn parse_args(args: &[OsString]) -> Result<Options, String> {
 /// Load quality snapshots from `<root>/.metrics`: the CRAP snapshot, the
 /// duplicate-structure snapshot, and every mutation snapshot at any depth under
 /// `.metrics/mutate`, sorted by path.
-///
-/// The traversal is [`crate::snapshots::load_snapshots`], which the resident
-/// reads too, so the terminal and the panel cannot disagree about the same
-/// project (#163).
 pub fn load_snapshots(root: &Path) -> Vec<Snapshot> {
     crate::snapshots::load_snapshots(root)
 }

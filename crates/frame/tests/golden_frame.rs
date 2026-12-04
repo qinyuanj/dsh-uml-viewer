@@ -355,7 +355,6 @@ fn layer_band_world_commands_lead_world_under_boxes_with_full_lod_and_muted_role
         assert!((label["bounds"]["h"].as_f64().unwrap() - 11.0).abs() < 1e-6);
     }
 
-    // Selection dimming & block-level zoom do not dim layer-band commands and keep them at full LOD.
     let zoomed_sel = frame_json(&[
         "--lang",
         "zh",
@@ -375,7 +374,6 @@ fn layer_band_world_commands_lead_world_under_boxes_with_full_lod_and_muted_role
             && w["dimmed"] == false
     }));
 
-    // Single-level drilled view ([:core], level 0 only) emits zero ownerless layer-band commands.
     let core = frame_json(&["--lang", "zh", "--focus", "[:core]"]);
     assert!(
         !core["world"]
@@ -386,7 +384,6 @@ fn layer_band_world_commands_lead_world_under_boxes_with_full_lod_and_muted_role
         "single-level view must omit decorative layer-band rules and labels"
     );
 
-    // Multi-layer proposal emits ownerless layer-band commands before its packages/classes.
     let proposal = frame_json(&[
         "--lang",
         "zh",

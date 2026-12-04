@@ -4,10 +4,8 @@ use crate::overlay;
 use edn::Value;
 use edn::record::{flag, get, local_name, seq};
 
-/// One relationship of the carded class, seen from that class.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Relation {
-    /// The class at the other end.
     pub other: Value,
     /// The other class's `:name`, when its record is known.
     pub other_name: Option<Value>,
@@ -17,14 +15,12 @@ pub struct Relation {
     pub outgoing: bool,
 }
 
-/// The neighbourhood a class card is built from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Neighbourhood {
     pub class: Value,
     pub relations: Vec<Relation>,
     /// The record of the class's `:package`, when the scene has it.
     pub package: Option<Value>,
-    /// The diagram `:title`.
     pub title: Option<Value>,
     /// The document-level duplicate-structure summary (`:candidates`,
     /// `:attributed`, `:unattributed`, `:clusters`), `None` when no dry
@@ -38,7 +34,6 @@ fn named<'a>(scene: &'a Value, key: &str, id: &Value) -> Option<&'a Value> {
         .find(|c| get(c, "id") == Some(id))
 }
 
-/// The package box that holds class `id` in `scene`.
 fn package_of(scene: &Value, id: &Value) -> Option<Value> {
     named(scene, "classes", id)
         .and_then(|c| get(c, "package"))

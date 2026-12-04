@@ -8,19 +8,14 @@ use frame::{detail, source};
 
 use crate::Session;
 
-/// Whole source file, in bytes; the read stops one byte past it.
 pub const SOURCE_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
-/// Rows in one source (a trailing newline counts its empty last row).
 pub const SOURCE_MAX_ROWS: usize = 200_000;
 /// One serialized `source` event line, newline excluded (safely under
 /// `ACTION_LINE_MAX_BYTES` / `RESIDENT_LINE_MAX_BYTES` = 16 MiB).
 pub const SOURCE_MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
-/// `file` and `title`, in UTF-8 bytes.
 pub const SOURCE_MAX_PATH_BYTES: usize = 4096;
-/// `lang`, in UTF-8 bytes.
 pub const SOURCE_MAX_LANG_BYTES: usize = 64;
 
-/// Typed source payload sent in the `source` resident event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourcePayload {
     pub file: String,
@@ -85,8 +80,6 @@ impl std::io::Write for BoundedVec {
     }
 }
 
-/// Serialize a `source` resident event in a single pass into a bounded byte
-/// buffer without constructing intermediate `serde_json::Value` trees.
 pub fn serialize_source_event(
     version: i64,
     seq: &Json,
@@ -189,12 +182,6 @@ fn item_json(item: &detail::Item) -> Json {
     })
 }
 
-/// The open class card as the native paint plan: rows with their cells, bars,
-/// swatches and roles in content space, plus the scroll model. `width` is the
-/// card's content width in points (the native default is 624, floor 560) and
-/// `viewHeight` the card viewport the scroll clamps against. The rows are
-/// worded in `language` (#44). With no class card open — none was opened, or
-/// its class is not in the shown diagram — the answer is `null` (#47).
 pub fn card_json(
     session: &Session,
     width: Option<f64>,
@@ -230,10 +217,6 @@ pub fn card_json(
     })
 }
 
-/// Open a source window on the class's module (`member` None) or on one
-/// member's declaration line. The file is read from the session project by
-/// `frame::source`, which owns the per-language declaration patterns. A
-/// source that cannot be opened says so in `language`.
 pub fn source_payload(
     session: &Session,
     id: &Value,
@@ -339,7 +322,6 @@ mod source_bound_tests {
 
         assert!(check_body(&"\n".repeat(SOURCE_MAX_ROWS - 1)).is_ok());
         assert!(check_body(&"\n".repeat(SOURCE_MAX_ROWS)).is_err());
-        // Minified 50,000-char single line is accepted (client handles soft line truncation).
         assert!(check_body(&"x".repeat(50_000)).is_ok());
 
         let payload = SourcePayload {

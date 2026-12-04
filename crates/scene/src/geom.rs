@@ -176,11 +176,6 @@ fn corners(ps: &[[f64; 2]]) -> ([f64; 2], [f64; 2]) {
     (lo, hi)
 }
 
-/// The box `lo..hi` lies strictly on one side of `r`. A segment inside such
-/// a box gets no interval from the slab test in `clip_segment`: subtraction
-/// and division round monotonically, so its entry parameter stays ≥ 1 or its
-/// exit parameter ≤ 0. Skipping the rect therefore leaves the pieces
-/// bit-for-bit unchanged.
 fn apart(lo: [f64; 2], hi: [f64; 2], r: Rect) -> bool {
     hi[0] < r.x || lo[0] > r.right() || hi[1] < r.y || lo[1] > r.bottom()
 }

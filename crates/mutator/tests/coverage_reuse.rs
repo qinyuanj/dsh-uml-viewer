@@ -445,7 +445,6 @@ fn reuse_coverage_matches_stamped_path_and_bypasses_stale_stamp() {
         !stamped_stderr.contains("No coverage data") && !reused_stderr.contains("No coverage data")
     );
 
-    // Stale stamp is bypassed by --reuse-coverage.
     fixture.stale_crapper_coverage();
     fixture.clear_snapshots();
     let (_, stale_stderr) = child::run(

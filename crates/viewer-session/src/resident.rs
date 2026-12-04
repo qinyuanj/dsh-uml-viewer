@@ -16,13 +16,9 @@ pub const SCHEMA: &str = "dsh-uml-viewer/resident";
 pub const VERSION: i64 = 1;
 
 /// The host caps every event record it reads at this many bytes
-/// (`RESIDENT_LINE_MAX_BYTES` in `packages/contracts`). One inbound action line
-/// gets the same bound, so a line that never ends stops at the cap instead of
-/// growing this process: the asymmetry was the review's finding, the host being
-/// trusted is not a reason to buffer without limit.
+/// (`RESIDENT_LINE_MAX_BYTES` in `packages/contracts`).
 pub const ACTION_LINE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
-/// The actions this version understands, in the order the doc lists them.
 pub const ACTIONS: &[&str] = &[
     "open",
     "viewport",
@@ -50,14 +46,12 @@ pub const ACTIONS: &[&str] = &[
 
 const USAGE: &str = "usage: uml-viewer resident [--project <dir>]";
 
-/// One outbound NDJSON line from the resident.
 #[derive(Debug)]
 pub enum OutLine {
     Json(Json),
     Raw(Vec<u8>),
 }
 
-/// The `resident` role.
 pub fn run(args: &[OsString]) -> ExitCode {
     let project = match parse(args) {
         Ok(project) => project,
@@ -155,7 +149,6 @@ fn parse(args: &[OsString]) -> Result<PathBuf, String> {
     }
 }
 
-/// The first line: who is speaking, and what it understands.
 pub fn ready() -> Json {
     json!({
         "event": "ready",
@@ -209,10 +202,6 @@ struct Pending {
     state: Json,
 }
 
-/// The protocol state: the session once opened, the client viewport and the
-/// language the panel last passed. The language belongs to the resident, not
-/// to the session: DSH has one language for every panel, and a saved view
-/// never records it.
 pub struct Resident {
     project: PathBuf,
     session: Option<Session>,
@@ -266,7 +255,6 @@ impl Resident {
         event("frame", seq, json!({"frame": frame}))
     }
 
-    /// A poll without input: a hot reload answers with an unprompted frame.
     pub fn tick(&mut self, at: Instant) -> Vec<OutLine> {
         let reloaded = self.session.as_mut().is_some_and(|s| s.tick(at));
         if reloaded {
@@ -276,7 +264,6 @@ impl Resident {
         }
     }
 
-    /// Handle one input line.
     pub fn line(&mut self, line: &str) -> Vec<OutLine> {
         if line.trim().is_empty() {
             return Vec::new();
@@ -817,7 +804,6 @@ mod fingerprint_tests {
         ));
         std::fs::create_dir_all(&directory).unwrap();
         let diagram = directory.join("diagram.edn");
-        // Wide multi-class chain that overflows a narrow sidebar at zoom 1.0.
         let wide_ir = r#"{:hierarchical true :title "Wide" :classes [
             {:id :c1 :name "EntryRootModuleWithLongName"}
             {:id :c2 :name "SecondModuleWithLongName"}
@@ -831,7 +817,6 @@ mod fingerprint_tests {
         ]}"#;
         std::fs::write(&diagram, wide_ir).unwrap();
 
-        // 1. Host opens waiting without viewport, then displays diagram, then client sends viewport.
         let mut resident = Resident::new(directory.clone());
         let opened = ask(&mut resident, json!({"action": "open", "waiting": true}));
         assert_eq!(json!("frame"), opened["event"]);
@@ -845,7 +830,6 @@ mod fingerprint_tests {
             displayed["frame"]["viewport"]["width"]
         );
 
-        // First real panel viewport re-settles initial camera against the real narrow sidebar!
         let first_vp = ask(
             &mut resident,
             json!({"action": "viewport", "viewport": {"width": 540, "height": 780}}),
@@ -859,14 +843,12 @@ mod fingerprint_tests {
             "initial camera zoom {zoom} must meet readable floor"
         );
 
-        // Subsequent viewport resizes return lightweight ack instead of rebuilding frame JSON.
         let second_vp = ask(
             &mut resident,
             json!({"action": "viewport", "viewport": {"width": 480, "height": 720}}),
         );
         assert_eq!(json!("ack"), second_vp["event"]);
 
-        // 2. Restored session preserves saved camera and returns ack on first viewport.
         ask(
             &mut resident,
             json!({"action": "camera", "x": 15, "y": 25, "zoom": 0.55}),
@@ -889,7 +871,6 @@ mod fingerprint_tests {
             saved_after["camera"]
         );
 
-        // 3. Explicit user camera move before first viewport is preserved and viewport returns ack.
         let mut moved = Resident::new(directory.clone());
         ask(&mut moved, json!({"action": "open", "waiting": true}));
         ask(

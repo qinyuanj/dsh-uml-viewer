@@ -1687,9 +1687,6 @@ pub fn mutate(
             .chain(single.iter())
             .all(|item| language_of(&item.file) == Some(Language::Lua))
     {
-        // Persistent Lua workers execute pruned mutants in a few milliseconds;
-        // spawning more slots than work amortizes wastes NTFS copy/teardown
-        // and Lua boot time.
         let total_lua_sites = queued_sites + single.iter().map(executed_count).sum::<usize>();
         let auto_cap = total_lua_sites.div_ceil(24).clamp(1, 6);
         pool_size = pool_size.min(auto_cap);
@@ -1705,8 +1702,6 @@ pub fn mutate(
             }
         }
     };
-    // Declared after `pool` so persistent Lua workers kill and drain their
-    // child jobs before `Workers`'s scratch root removes the worker directories.
     let lua_workers = pool.as_ref().map(crate::lua_worker::LuaWorkerPool::new);
     let mut baselines = Baselines::new();
     let mut changed_any = false;

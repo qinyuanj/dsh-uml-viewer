@@ -1,5 +1,3 @@
-//! The scene-core facade: `compile_view`, `ViewState`, hot reload, session restore and mail.
-
 use crate::compose;
 use crate::hierarchy as H;
 use crate::ir;
@@ -90,11 +88,8 @@ pub(crate) const WIDE_HEIGHT: f64 = 884.0;
 /// viewer's 1500×920 window less its inspector and chrome (1220×884).
 pub const WIDE_ASPECT: f64 = 1220.0 / WIDE_HEIGHT;
 
-/// Distinguishes source-tree views from proposal/open-layer views when applying `:wide`.
 enum ViewKind {
-    /// Source-tree views rotate `:direction :lr` when unleveled and always forward `:wide`.
     SourceTree,
-    /// Proposal and open-layer views stay `:tb` and only forward `:wide` when leveled.
     ProposalOrLayer,
 }
 
@@ -207,7 +202,6 @@ impl Default for ViewState {
     }
 }
 
-/// A new loaded state (`document.new`): compile immediately at revision 1.
 pub fn new_state(
     doc: Value,
     mtime: Option<Value>,
@@ -435,7 +429,6 @@ fn has_named(doc: &Value, pid: &Value) -> bool {
         .any(|p| get(p, "id") == Some(pid))
 }
 
-/// IO capabilities for display commands (resolve/canonical/load).
 pub trait MailBoundary {
     fn resolve(&self, path: &str, root: Option<&str>) -> String;
     fn canonical(&self, path: &str) -> String;

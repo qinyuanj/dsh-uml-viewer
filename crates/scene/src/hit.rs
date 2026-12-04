@@ -1,5 +1,3 @@
-//! Hit testing over a prepared scene (port of `love/uml/engine/hit.lua`).
-
 use crate::geom::{self, Rect};
 use edn::Value;
 use edn::record::{record, seq};
@@ -34,7 +32,6 @@ pub fn class_by_id<'a>(scene: &'a Value, id: &Value) -> Option<&'a Value> {
         .map(|v| v as _)
 }
 
-/// Collapsed dependency triangles above/below each class box.
 pub fn dep_indicators(scene: &Value) -> Value {
     let mut out: Vec<Value> = Vec::new();
     let es = seq(edn::record::get(scene, "edges"));

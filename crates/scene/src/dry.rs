@@ -1,34 +1,8 @@
-//! Duplicate structure from the dryer's pairwise snapshot (.metrics/dry.edn).
-//!
-//! The snapshot has one key, :candidates: pairs of source spans with a
-//! similarity score. It holds no classes, no clusters and no summary, so this
-//! module derives the three views the class record reads (#92):
-//!
-//! * by class -- how many of its functions take part in a pair, the weakest
-//!   score, and the classes on the other side. The count is over functions,
-//!   not pairs: most of this repository's pairs are one file duplicating
-//!   itself, so counting pairs would score that duplication twice;
-//! * by function -- the counterpart span and score of each participating
-//!   function, for the member rows;
-//! * globally -- candidates, attributed and unattributed pairs, and clusters.
-//!
-//! A **cluster** is a connected component of the pairs (a span is a node, a
-//! pair an edge) and its similarity is its weakest edge (GLOSSARY.md).
-//! A pair that joins no class on either side is counted, never dropped: the
-//! snapshot measuring code the diagram does not draw must stay visible.
-//!
-//! The index is a pure function of (classes, candidates) and is rebuilt on
-//! every overlay run -- opening a class card re-applies the overlay, so
-//! nothing may be cached across calls. The marker is additive: it never
-//! enters the CRAP or mutation rating, so it can never turn a class red, and
-//! dry stays an optional quality step.
-
 use crate::overlay::owner;
 use edn::Value;
 use edn::record::{flag, get, local_name, num, put, record, seq, text};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// One side of a candidate pair: a function's source span.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Span {
     pub file: String,
@@ -40,7 +14,6 @@ pub struct Span {
     pub name: Option<String>,
 }
 
-/// One duplicate pair, as :candidates reports it.
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub score: f64,
@@ -48,7 +21,6 @@ pub struct Candidate {
     pub right: Span,
 }
 
-/// The counterpart of a participating function: one member row's data.
 #[derive(Debug, Clone)]
 pub struct Hit {
     pub score: f64,
@@ -57,15 +29,12 @@ pub struct Hit {
     pub span: Span,
 }
 
-/// What one class knows about duplicate structure.
 #[derive(Debug, Clone, Default)]
 pub struct ClassDry {
-    /// The class's distinct function spans that take part in a pair.
     pub spans: BTreeSet<Span>,
     /// Pairs that touch the class, counted once even when both sides are its
     /// own functions (a file duplicating itself is one duplication).
     pub pairs: usize,
-    /// The lowest score among those pairs.
     pub weakest: Option<f64>,
     /// The counterpart classes by :id local name.
     pub others: BTreeMap<String, Value>,
@@ -80,8 +49,6 @@ pub struct Cluster {
     pub weakest: f64,
 }
 
-/// The duplicate-structure index, derived from a document's classes and a
-/// snapshot's candidates.
 pub struct Index {
     pub classes: BTreeMap<String, ClassDry>,
     /// (class id, function name) -> the pairs that function takes part in.
@@ -138,8 +105,6 @@ fn class_id(class: &Value) -> Option<Value> {
 /// Whether a class is a measurement object at all. The dryer scans the policy
 /// source roots, so a foreign package (an external oval such as `:eframe`), a
 /// class whose source is missing, and a non-class shape are never measured.
-/// They keep no state: writing `:none` on them would claim "measured, no
-/// overlap" for code the snapshot never looked at.
 pub fn measured(class: &Value) -> bool {
     !flag(class, "foreign")
         && !flag(class, "missing")
