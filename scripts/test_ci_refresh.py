@@ -243,7 +243,7 @@ class WorkflowContract(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[1] /
                     '.github/workflows/ci.yml').read_text(encoding='utf-8')
         job = workflow.split('  windows-mutate:', 1)[1].split('\n  windows-quality:', 1)[0]
-        checkout = job.index('- uses: actions/checkout@v4')
+        checkout = job.index('- uses: actions/checkout@')
         fetch = job.index('name: Fetch refresh base SHA')
         self.assertLess(checkout, fetch)
         self.assertIn('^[0-9a-f]{40}$', job)
@@ -253,7 +253,7 @@ class WorkflowContract(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[1] /
                     '.github/workflows/ci.yml').read_text(encoding='utf-8')
         job = workflow.split('  windows-mutate:', 1)[1].split('\n  windows-quality:', 1)[0]
-        checkout = job.index('- uses: actions/checkout@v4')
+        checkout = job.index('- uses: actions/checkout@')
         fetch = job.index('name: Fetch refresh base SHA')
         self.assertLess(checkout, fetch)
         self.assertIn('fetch-depth: 0', job[checkout:fetch])
