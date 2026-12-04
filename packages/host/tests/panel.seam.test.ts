@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
@@ -54,13 +54,30 @@ it('refuses read-only watch stream, handles stale proposal fallback, and passes 
   expect((await iter.next()).value).toMatchObject({ kind: 'refused', reason: expect.stringMatching(/read-only/) })
   expect(ro.spawnCount()).toBe(0)
 
-  const s = await setupHost({ resident: { contextError: 'proposal gone' } })
+  const s = await setupHost({ resident: { unknownProposals: [':p-old'] } })
+  const stored = path.join(s.home, 'dsh-uml-viewer', 'sessions', 'session-a.json')
+  await mkdir(path.dirname(stored), { recursive: true })
+  await writeFile(stored, JSON.stringify({
+    schema: 'dsh-uml-viewer/session-state', version: 1, diagram: null,
+    context: { kind: 'proposal', proposalId: ':p-old', name: 'Deleted proposal', edn: '{:context :proposal :proposal-id :p-old}' },
+    focus: [], proposalId: ':p-old', openLayer: null, declutter: null,
+    camera: { x: 0, y: 0, zoom: 1 }, selected: null, detail: null,
+  }))
   const panel = await s.open('session-a', { holderId: 'h1', language: 'en' })
+  await until(() => panel.events.some(e => e.kind === 'frame'))
   expect(await s.tool('uml_ir', {}, 'session-a')).toMatchObject({ validResult: true })
-  await s.act('session-a', { action: 'context', proposalId: ':p-old' })
-  await writeFile(path.join(s.projects['session-a']!, 'resident.json'),
-    JSON.stringify({ framePath: fileURLToPath(new URL('../../../crates/frame/tests/fixtures/frames/root.frame.json', import.meta.url)), contextError: 'missing' }))
+  expect(await s.tool('uml_display', {}, 'session-a')).toMatchObject({
+    status: 'ok', validResult: true,
+    reason: expect.stringMatching(/previous proposal no longer exists; showing source diagram/),
+  })
+  await until(() => panel.events.some(e => e.kind === 'frame' && !e.frame.waiting))
+  await until(() => panel.events.some(e => e.kind === 'context' && e.context.kind === 'real'))
   const sent = await s.actionsLog('session-a')
   expect(sent.find(a => a.action === 'open')).toMatchObject({ language: 'en' })
+  expect(sent.filter(a => a.action !== 'save' && a.action !== 'quit').map(a => a.action))
+    .toEqual(['open', 'reload', 'context', 'context'])
+  expect(JSON.parse(await readFile(stored, 'utf8'))).toMatchObject({
+    context: { kind: 'real', edn: '{:context :real}' }, proposalId: null,
+  })
   await panel.close()
 })

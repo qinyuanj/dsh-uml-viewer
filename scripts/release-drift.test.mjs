@@ -16,7 +16,6 @@ import {
   readRegistryPackage,
   readReleasingStatus,
   registryUrlFor,
-  releaseState,
   releasingDocPath,
 } from './release-drift.mjs'
 
@@ -111,12 +110,6 @@ function registryServer(documents) {
     server.listen(0, '127.0.0.1', () => resolve({ server, url: `http://127.0.0.1:${server.address().port}` }))
   })
 }
-
-test('the three states follow the repository version against the newest tag', () => {
-  assert.equal(releaseState({ repoVersion: '1.2.3', tag: { tag: 'v1.2.2', version: '1.2.2' } }), 'in-progress')
-  assert.equal(releaseState({ repoVersion: '1.2.2', tag: { tag: 'v1.2.2', version: '1.2.2' } }), 'tagged')
-  assert.equal(releaseState({ repoVersion: '1.2.1', tag: { tag: 'v1.2.2', version: '1.2.2' } }), 'behind')
-})
 
 test('(a) a repository version newer than the newest tag is a release in progress, not drift', () => {
   const observed = facts({ repoVersion: '1.2.3', tag: 'v1.2.2', latest: '1.2.2', versions: ['1.2.0', '1.2.2'] })

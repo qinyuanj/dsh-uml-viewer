@@ -1771,20 +1771,72 @@ mod tests {
 
     #[test]
     fn probe_env_distinguishes_lua_and_path_variables() {
-        let base = ProbeEnv {
-            path: Some(OsString::from("/bin")),
-            pathext: Some(OsString::from(".EXE")),
-            lua_path: None,
-            lua_cpath: None,
-            lua_path_5_4: None,
-            lua_cpath_5_4: None,
-        };
-        let mut diff_path = base.clone();
-        diff_path.path = Some(OsString::from("/other"));
-        let mut diff_lua = base.clone();
-        diff_lua.lua_path_5_4 = Some(OsString::from("custom/?.lua"));
-        assert_ne!(base, diff_path);
-        assert_ne!(base, diff_lua);
+        const NAMES: [&str; 6] = [
+            "PATH",
+            "PATHEXT",
+            "LUA_PATH",
+            "LUA_CPATH",
+            "LUA_PATH_5_4",
+            "LUA_CPATH_5_4",
+        ];
+        struct RestoreEnv(Vec<(&'static str, Option<OsString>)>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                // SAFETY: nextest isolates this test in its own process. Restore every
+                // original value even when an assertion above panicked.
+                unsafe {
+                    for (name, value) in self.0.drain(..) {
+                        match value {
+                            Some(value) => std::env::set_var(name, value),
+                            None => std::env::remove_var(name),
+                        }
+                    }
+                }
+            }
+        }
+
+        let restore = RestoreEnv(
+            NAMES
+                .into_iter()
+                .map(|name| (name, std::env::var_os(name)))
+                .collect(),
+        );
+        // SAFETY: the required nextest runner gives this test its own process.
+        unsafe {
+            for name in NAMES {
+                std::env::set_var(name, format!("probe-{name}"));
+            }
+        }
+        assert_eq!(
+            ProbeEnv::current(),
+            ProbeEnv {
+                path: Some(OsString::from("probe-PATH")),
+                pathext: Some(OsString::from("probe-PATHEXT")),
+                lua_path: Some(OsString::from("probe-LUA_PATH")),
+                lua_cpath: Some(OsString::from("probe-LUA_CPATH")),
+                lua_path_5_4: Some(OsString::from("probe-LUA_PATH_5_4")),
+                lua_cpath_5_4: Some(OsString::from("probe-LUA_CPATH_5_4")),
+            }
+        );
+
+        // SAFETY: the same process isolation covers the missing-variable case.
+        unsafe {
+            for name in NAMES {
+                std::env::remove_var(name);
+            }
+        }
+        assert_eq!(
+            ProbeEnv::current(),
+            ProbeEnv {
+                path: None,
+                pathext: None,
+                lua_path: None,
+                lua_cpath: None,
+                lua_path_5_4: None,
+                lua_cpath_5_4: None,
+            }
+        );
+        drop(restore);
     }
 
     #[test]

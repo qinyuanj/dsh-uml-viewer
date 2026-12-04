@@ -133,7 +133,7 @@ export async function readRegistryPackage(name, { fetchImpl = fetch, registry = 
 //                nothing is tagged or released yet, so this never fails.
 //   tagged       repository version == newest tag: the strict comparison runs.
 //   behind       the tag exists but the tree does not carry its version: drift.
-export function releaseState({ repoVersion, tag }) {
+function releaseState({ repoVersion, tag }) {
   const order = compareVersions(repoVersion, tag.version)
   if (order > 0) return 'in-progress'
   if (order < 0) return 'behind'

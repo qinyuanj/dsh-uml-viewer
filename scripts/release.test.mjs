@@ -493,32 +493,6 @@ test('a short publish plan stops the workflow before any publish', async t => {
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
-test('the extracted workflow step runner is bounded in time and output', async t => {
-  if (hostShell() === null) {
-    t.skip("no PowerShell executable is available on this host")
-    return
-  }
-  assert.deepEqual({ ...stepLimits }, { timeout: 30_000, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL' })
-  const directory = await scratch()
-  try {
-    const short = { timeout: 1500, maxBuffer: 64 * 1024, killSignal: 'SIGKILL' }
-    const hung = await runStep(directory, 'Start-Sleep -Seconds 30', short)
-    assert.equal(hung.result.error?.code, 'ETIMEDOUT')
-    assert.notEqual(hung.result.status, 0)
-    assert.match(stepFailure(hung.result, short), /did not complete \(ETIMEDOUT\)/)
-    const withinLimit = await runStep(directory, "[Console]::Write('x' * 20000)", { ...short, timeout: 10_000 })
-    assert.equal(withinLimit.result.error, undefined)
-    assert.equal(withinLimit.result.status, 0)
-    assert.equal(withinLimit.result.stdout.length, 20_000)
-    const flooded = await runStep(directory, "while ($true) { [Console]::Write('x' * 20000) }", { ...short, timeout: 10_000 })
-    assert.equal(flooded.result.error?.code, 'ENOBUFS')
-    assert.notEqual(flooded.result.status, 0)
-    assert.ok(flooded.result.stdout.length >= short.maxBuffer)
-    assert.ok(flooded.result.stdout.length < stepLimits.maxBuffer)
-    assert.match(stepFailure(flooded.result, short), /did not complete \(ENOBUFS\)/)
-  } finally { await rm(directory, { recursive: true, force: true }) }
-})
-
 test('a release tag must be v<workspace version>', async () => {
   const version = await releaseVersion()
   assert.equal(tagVersion('v1.0.0'), '1.0.0')

@@ -10,16 +10,6 @@ fn project() -> (scratch::Root, std::path::PathBuf) {
 }
 
 #[test]
-fn a_lua_collection_view_names_the_scratch_its_collection_publishes_into() {
-    let (_temporary, root) = project();
-    let view = View::lua_collection(&root).unwrap();
-    assert_eq!(
-        view.lua_coverage_scratch(),
-        view.directory.join("lua-coverage")
-    );
-}
-
-#[test]
 fn the_scratch_is_named_by_the_slot_declaration() {
     let (_temporary, root) = project();
     let scratch = crate::slot::Entry::LuaScratch;
@@ -29,6 +19,7 @@ fn the_scratch_is_named_by_the_slot_declaration() {
         View::lua_collection(&root).unwrap(),
     ] {
         let path = view.lua_coverage_scratch();
+        assert_eq!(path, view.directory.join("lua-coverage"));
         assert_eq!(path, view.directory.join(scratch.name()));
         assert_eq!(
             path.file_name().unwrap(),
