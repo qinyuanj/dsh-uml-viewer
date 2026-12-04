@@ -1,6 +1,6 @@
 # Release packaging and publishing
 
-Status (2026-12-03): `v2.1.0` is the latest verified **published** release.
+Status (2026-12-04): `v2.2.0` is the latest verified **published** release.
 
 The Status line above is machine-checked by `node scripts/release-drift.mjs` against npm `dist-tags.latest` and git `v*` tags. Keep its exact grammar:
 
