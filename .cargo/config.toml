@@ -1,0 +1,10 @@
+# Local Cargo defaults: use full local CPU parallelism and incremental
+# compilation while dropping debug symbols for fast dev/test links.
+# CI overrides parallelism via CARGO_BUILD_JOBS and cache settings.
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.test]
+debug = 0
+incremental = true

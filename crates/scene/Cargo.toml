@@ -1,0 +1,21 @@
+[package]
+name = "scene"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+autotests = false
+
+[dependencies]
+edn = { path = "../edn" }
+
+[dev-dependencies]
+ir = { path = "../ir" }
+
+[lints.rust]
+# cargo llvm-cov sets cfg(coverage) for the quality refresh.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

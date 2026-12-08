@@ -1,0 +1,33 @@
+{:hierarchical true,
+ :title "UML viewer",
+ :prefix "uml",
+ :lang :rust,
+ ;; ADR 0013: include each plugin TS package when created (no absent roots).
+ ;; :lang :typescript, :root "packages/<pkg>/src", :prefix "uml.<pkg>"
+ :sources
+ [{:lang :rust, :root "crates/edn/src", :prefix "uml.edn"}
+  {:lang :rust, :root "crates/platform/src", :prefix "uml.platform"}
+  {:lang :rust, :root "crates/ir/src", :prefix "uml.ir"}
+  {:lang :rust, :root "crates/scene/src", :prefix "uml.scene"}
+  {:lang :rust, :root "crates/quality-core/src", :prefix "uml.quality_core"}
+  {:lang :rust, :root "crates/crapper/src", :prefix "uml.crapper"}
+  {:lang :rust, :root "crates/mutator/src", :prefix "uml.mutator"}
+  {:lang :rust, :root "crates/dryer/src", :prefix "uml.dryer"}
+  {:lang :rust, :root "crates/quality-dispatch/src", :prefix "uml.quality_dispatch"}
+  {:lang :rust, :root "crates/frame/src", :prefix "uml.frame"}
+  {:lang :rust, :root "crates/viewer-session/src", :prefix "uml.viewer_session"}
+  {:lang :rust, :root "crates/uml-viewer/src", :prefix "uml.main"}
+  {:lang :typescript, :root "packages/contracts/src", :prefix "uml.contracts"}
+  {:lang :typescript, :root "packages/host/src", :prefix "uml.host"}
+  {:lang :typescript, :root "packages/client/src", :prefix "uml.client"}],
+ :proposals [{:id :p-1791033119418, :name "test", :layers []}],
+ :levels
+ [[edn platform quality_core dryer contracts]
+  [ir scene crapper mutator]
+  [quality_dispatch]
+  [frame]
+  [viewer_session]
+  [main host client]],
+ :out "examples/uml-viewer.edn",
+ :order [main host client viewer_session frame quality_dispatch dryer crapper mutator scene ir quality_core edn platform contracts],
+ :foreign [libc log tree_sitter tree_sitter_rust]}

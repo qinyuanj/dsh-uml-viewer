@@ -1,0 +1,30 @@
+.uml-viewer/
+.scratch/
+.scratch-*/
+# Browser-acceptance lane (#22): per-run scratch homes, traces and captures.
+/run-*
+target/
+node_modules/
+lib/
+*.tsbuildinfo
+coverage/
+.cpcache/
+uml-viewer-log.txt
+node_modules/
+npm-cache/
+
+# teaching workspace (/teach)
+MISSION.md
+NOTES.md
+RESOURCES.md
+assets/
+learning-records/
+lessons/
+reference/
+__pycache__/
+# BEGIN UML-VIEWER
+.uml-viewer/
+uml-viewer-log.txt
+# END UML-VIEWER
+# Claude Code agent worktrees
+.claude/worktrees/

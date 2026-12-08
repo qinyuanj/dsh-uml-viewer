@@ -1,0 +1,147 @@
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+use crate::{copies::View, scratch::Root};
+use std::{collections::BTreeMap, fs, process::Command, time::Duration};
+
+const POLLUTED: &[&str] = &[
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "CARGO_LLVM_COV",
+    "CARGO_LLVM_COV_TARGET_DIR",
+    "CARGO_LLVM_COV_FUTURE_SETTING",
+    "LLVM_PROFILE_FILE",
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_TARGET_DIR",
+];
+
+#[test]
+fn isolated_commands_scrub_outer_coverage_environment() {
+    let profiles = Root::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "child_env_tests::polluted_driver", "--nocapture"]);
+    command.env("MUTATOR_ENV_TEST_DRIVER", "1");
+    command.env("MUTATOR_ENV_KEEP", "keep-me");
+    for name in POLLUTED {
+        let value: std::ffi::OsString = if *name == "LLVM_PROFILE_FILE" {
+            profiles.path().join("outer-%p.profraw").into_os_string()
+        } else {
+            "outer-contamination".into()
+        };
+        command.env(name, value);
+    }
+    command.env("cargo_llvm_cov_mixed_case", "outer-contamination");
+    let output = command.output().unwrap();
+    assert!(
+        !std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("outer-contamination")
+            .exists(),
+        "the driver wrote its LLVM profile into the source tree"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "polluted driver failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "the polluted driver did not run:\n{stdout}"
+    );
+}
+
+#[test]
+fn polluted_driver() {
+    if std::env::var_os("MUTATOR_ENV_TEST_DRIVER").is_none() {
+        return;
+    }
+    let fixture = Root::new(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let project = fixture.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let project = fs::canonicalize(project).unwrap();
+    let source = project.join("source.txt");
+    fs::write(&source, "baseline").unwrap();
+    let slot = fixture.path().join("slot");
+    fs::create_dir(&slot).unwrap();
+    let view = View::reused(&slot);
+    let argv = vec!["cmd.exe".into(), "/d".into(), "/c".into(), "set".into()];
+    for mutation in [None, Some((source.as_path(), "mutant"))] {
+        let result = view
+            .run_argv(
+                &project,
+                &project,
+                &argv,
+                mutation,
+                Some(Duration::from_secs(15)),
+            )
+            .unwrap_or_else(|error| panic!("production isolation unavailable or failed: {error}"));
+        assert_eq!(result.code, 0, "{}", result.output);
+        assert_environment(&view, &result.output, false);
+    }
+    let coverage = "(echo own-report)>coverage.txt&&set RUSTFLAGS=own-flags&&set LLVM_PROFILE_FILE=own-%p.profraw&&set";
+    let result = view
+        .run(
+            &project,
+            &project,
+            coverage,
+            None,
+            Some(Duration::from_secs(15)),
+        )
+        .unwrap_or_else(|error| panic!("production isolation unavailable or failed: {error}"));
+    assert_eq!(result.code, 0, "{}", result.output);
+    assert_environment(&view, &result.output, true);
+    let report = crate::copies::report_path(&view, std::path::Path::new("coverage.txt"));
+    assert_eq!(fs::read_to_string(report).unwrap().trim(), "own-report");
+    assert!(!project.join("coverage.txt").exists());
+    assert_eq!(fs::read_to_string(source).unwrap(), "baseline");
+    assert_eq!(
+        std::env::var("RUSTC_WRAPPER").unwrap(),
+        "outer-contamination"
+    );
+    assert_eq!(
+        std::env::var("CARGO_TARGET_DIR").unwrap(),
+        "outer-contamination"
+    );
+}
+
+fn assert_environment(view: &View, output: &str, own_coverage: bool) {
+    let vars: BTreeMap<String, String> = output
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(key, value)| (key.to_ascii_uppercase(), value.to_owned()))
+        .collect();
+    for name in POLLUTED {
+        if *name == "CARGO_TARGET_DIR"
+            || (own_coverage && ["RUSTFLAGS", "LLVM_PROFILE_FILE"].contains(name))
+        {
+            continue;
+        }
+        assert!(
+            !vars.contains_key(*name),
+            "inherited {name} reached child: {output}"
+        );
+    }
+    assert!(
+        !vars.keys().any(|key| key.starts_with("CARGO_LLVM_COV")),
+        "{output}"
+    );
+    assert_eq!(
+        vars.get("MUTATOR_ENV_KEEP").map(String::as_str),
+        Some("keep-me")
+    );
+    let target = view
+        .directory
+        .join("beside")
+        .join("project")
+        .join("target/mutator-build");
+    assert_eq!(
+        vars.get("CARGO_TARGET_DIR"),
+        Some(&target.to_string_lossy().into_owned())
+    );
+    if own_coverage {
+        assert_eq!(vars.get("RUSTFLAGS").map(String::as_str), Some("own-flags"));
+        assert_eq!(
+            vars.get("LLVM_PROFILE_FILE").map(String::as_str),
+            Some("own-%p.profraw")
+        );
+    }
+}

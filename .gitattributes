@@ -1,0 +1,10 @@
+# Goldens, EDN and Rust sources are compared byte for byte (and rustfmt
+# writes LF): check them out LF whatever core.autocrlf says
+# (scripts/test_line_endings.py).
+*.edn text eol=lf
+*.rs text eol=lf
+fixtures/** text eol=lf
+fixtures/mutate/sites/gjc/src/demo/crlf.clj -text
+docs/companion-rules.md text eol=lf
+
+*.ttf binary

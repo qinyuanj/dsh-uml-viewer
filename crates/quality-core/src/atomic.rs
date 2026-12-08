@@ -1,0 +1,60 @@
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const REPLACE_DELAYS_MS: &[u64] = &[50, 100, 200, 400, 800, 1000, 1000];
+
+fn staged_path(path: &Path) -> PathBuf {
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.subsec_nanos())
+        .unwrap_or(0);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(
+        ".{name}.{}{nanos:08x}{}.tmp",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn replace(staged: &Path, destination: &Path) -> io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        match fs::rename(staged, destination) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if attempt < REPLACE_DELAYS_MS.len()
+                    && matches!(error.raw_os_error(), Some(5 | 32)) =>
+            {
+                std::thread::sleep(Duration::from_millis(REPLACE_DELAYS_MS[attempt]));
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+pub fn write_bytes(path: &Path, payload: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let staged = staged_path(path);
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)?;
+        file.write_all(payload)?;
+        file.sync_all()?;
+        drop(file);
+        replace(&staged, path)
+    })();
+    let _ = fs::remove_file(&staged);
+    result
+}

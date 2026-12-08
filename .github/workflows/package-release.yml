@@ -1,0 +1,165 @@
+name: package-release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-release-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  changes:
+    name: route
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.route.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Classify the changed files
+        id: route
+        env:
+          UML_CI_EVENT: ${{ github.event_name }}
+          UML_CI_REF: ${{ github.ref }}
+          UML_CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          UML_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          UML_CI_FULL_PR: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: python3 -I scripts/ci-changes.py
+
+  assemble:
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    name: assemble (win32-x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Rust toolchain pinned by rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Cargo and npm release version consistency
+        run: pnpm version:check
+      - name: Package contract, stale-payload gate and release guards
+        run: pnpm test:package
+      # GitHub's default pwsh shell exits with the LAST command's code only,
+      # so each native command keeps its own step.
+      - name: Build the plugin
+        run: pnpm build
+      - name: Build the native release binary
+        run: cargo build --release --locked -p uml-viewer
+      - name: Assemble the main and the current-platform archives
+        run: node scripts/package.mjs --binary "$env:GITHUB_WORKSPACE/target/release/uml-viewer.exe" --out "$env:RUNNER_TEMP\packages"
+      - name: Stage the release archives
+        run: node scripts/release.mjs stage --package-dir "$env:RUNNER_TEMP\packages" --platform win32-x64 --upload-dir "$env:RUNNER_TEMP\upload" --main
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-win32-x64
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: error
+          retention-days: 7
+
+  inventory:
+    name: inventory and offline package dry run
+    needs: assemble
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/artifacts
+      - name: Cargo and npm release version consistency
+        run: node scripts/version.mjs --check
+      - name: Verify the release artifact inventory
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/release.mjs verify --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\release-inventory.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content -Raw "$env:RUNNER_TEMP\release-inventory.json"
+      - name: npm pack dry run
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\publish-order.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archives = @(Get-Content "$env:RUNNER_TEMP\publish-order.txt" | Where-Object { $_ })
+          if ($archives.Count -ne 2) { throw "Expected 2 planned archives, found $($archives.Count)" }
+          foreach ($archive in $archives) {
+            npm pack $archive --dry-run --ignore-scripts
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-inventory
+          path: ${{ runner.temp }}/release-inventory.json
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: publish ${{ github.ref_name }}
+    needs: inventory
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'qinyuanj/dsh-uml-viewer'
+    runs-on: windows-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/artifacts
+      - name: The tag matches the Cargo workspace version
+        run: node scripts/release.mjs check-tag "$env:GITHUB_REF_NAME"
+      - name: Verify the release artifact inventory
+        run: node scripts/release.mjs verify --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\release-inventory.json"
+      - name: Dry-run the platform packages, then the main package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\publish-order.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archives = @(Get-Content "$env:RUNNER_TEMP\publish-order.txt" | Where-Object { $_ })
+          if ($archives.Count -ne 2) { throw "Expected 2 planned archives, found $($archives.Count)" }
+          foreach ($archive in $archives) {
+            npm publish $archive --dry-run --access public --ignore-scripts --provenance=false
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Publish the platform packages, then the main package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\publish-order.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archives = @(Get-Content "$env:RUNNER_TEMP\publish-order.txt" | Where-Object { $_ })
+          if ($archives.Count -ne 2) { throw "Expected 2 planned archives, found $($archives.Count)" }
+          foreach ($archive in $archives) {
+            npm publish $archive --provenance --access public --ignore-scripts
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

@@ -1,0 +1,16 @@
+[package]
+name = "quality-dispatch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+quality-core = { path = "../quality-core" }
+crapper = { path = "../crapper" }
+mutator = { path = "../mutator" }
+dryer = { path = "../dryer" }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
