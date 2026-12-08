@@ -48,10 +48,12 @@
         "entry": "dsh-uml-viewer",
         "defaultEnabled": true,
         "platforms": [
-          "win32"
+          "win32",
+          "darwin"
         ],
         "targets": [
-          "win32-x64"
+          "win32-x64",
+          "darwin-arm64"
         ],
         "tools": [
           "uml_ir",
@@ -60,7 +62,7 @@
           "uml_dry",
           "uml_display"
         ],
-        "notes": "Host and Web client panel with IR, the three quality tools and display. One optional platform package, @dsh-uml-viewer/win32-x64, provides the executable; every other host refuses activation with a stated reason (native Windows x64 is the only supported host). The browser half is declared in package.json dsh.client and the ./client export (dsh-std 0.15 has no client facet key). Runtime compatibility is package.json engines.dsh."
+        "notes": "Host and Web client panel with IR, the three quality tools and display. Optional platform packages (@dsh-uml-viewer/win32-x64 and @dsh-uml-viewer/darwin-arm64) provide the native executable; every other host refuses activation with a stated reason. The browser half is declared in package.json dsh.client and the ./client export (dsh-std 0.15 has no client facet key). Runtime compatibility is package.json engines.dsh."
       }
     ]
   },

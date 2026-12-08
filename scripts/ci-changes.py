@@ -37,7 +37,30 @@ MUTATOR_CONTRACT_PATHS = (
     'crates/mutator/src/engine.rs',
     'crates/mutator/src/rust_suite.rs',
     'crates/quality-core/src/process.rs',
+    'crates/quality-core/src/process_unix.rs',
     'crates/quality-core/src/process_windows.rs',
+)
+MACOS_PR_TRIGGER_PATHS = (
+    'crates/platform/',
+    'crates/quality-core/src/process.rs',
+    'crates/quality-core/src/process_unix.rs',
+    'crates/quality-core/src/process_windows.rs',
+    'crates/quality-core/src/paths.rs',
+    'crates/quality-dispatch/src/redirect.rs',
+    'crates/mutator/src/scratch.rs',
+    'crates/mutator/src/copies.rs',
+    'crates/mutator/src/interrupts.rs',
+    'crates/ir/src/files.rs',
+    'crates/uml-viewer/tests/mutate_unix.rs',
+    'packages/host/src/binary.ts',
+    'packages/host/src/versions.ts',
+    'packages/host/src/quality.ts',
+    'dsh-plugin.json',
+    'package.json',
+    'scripts/package.mjs',
+    'scripts/archive.mjs',
+    'scripts/release.mjs',
+    'scripts/check.py',
 )
 CRAPPER_CONTRACT_PATHS = (
     'crates/quality-core/src/runner.rs',
@@ -69,6 +92,8 @@ OUTPUT_KEYS = (
     'fast',
     'typescript',
     'rust_hermetic',
+    'macos_rust',
+    'macos_typescript',
     'panel_e2e',
     'upgrade_e2e',
     'mutate_refresh',
@@ -297,6 +322,7 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_p
     direct_mutator_contract = False
     direct_crapper_contract = False
     direct_upgrade_e2e = False
+    direct_macos_trigger = False
 
     for path in normalized:
         node = classify_node(path)
@@ -325,6 +351,9 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_p
         if (_matches_any(path, UPGRADE_E2E_PATHS)
                 or node in ('config:pnpm_ws', 'asset:plugin_bundle', 'doc:package_bundle')):
             direct_upgrade_e2e = True
+        if (_matches_any(path, MACOS_PR_TRIGGER_PATHS)
+                or node in ('config:rust_ws', 'config:pnpm_ws')):
+            direct_macos_trigger = True
 
     lib_reached, test_reached = compute_closure(seeds, rdeps_edges, dev_rdeps_edges)
     test_reached.update(test_only_crates)
@@ -363,8 +392,11 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_p
             node.split(':', 1)[1] for node in (lib_reached | seeds) if node.startswith('pnpm:')
         )
 
+        typescript = bool((lib_reached | seeds) & ts_triggers) or ('Cargo.toml' in normalized)
         rust_hermetic = bool(affected_crates) or ('script:guard_and_refresh' in seeds)
         is_pr = (event == 'pull_request')
+        macos_rust = rust_hermetic and (not is_pr or direct_macos_trigger)
+        macos_typescript = typescript and (not is_pr or direct_macos_trigger)
         panel_e2e_needed = (
             ('target:panel_e2e' in lib_reached)
             or ('cargo:quality-dispatch' in seeds)
@@ -381,8 +413,10 @@ def analyze_changes(files, repository=REPO, event='pull_request', ref='', full_p
             'docs_only': docs_only,
             'full': False,
             'fast': not docs_only,
-            'typescript': bool((lib_reached | seeds) & ts_triggers) or ('Cargo.toml' in normalized),
+            'typescript': typescript,
             'rust_hermetic': rust_hermetic,
+            'macos_rust': macos_rust,
+            'macos_typescript': macos_typescript,
             'panel_e2e': panel_e2e,
             'upgrade_e2e': upgrade_e2e,
             'mutate_refresh': mutate_refresh,

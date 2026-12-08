@@ -1,9 +1,10 @@
 use crate::operators;
+#[cfg(windows)]
+use quality_core::process::cmd_quote;
 use quality_core::{
     grammar::{Grammar, Node},
     language::{Language, is_test_file, language_of},
     paths::{relative_posix, resolve},
-    process::cmd_quote,
     runner::{modules_with, nearest},
     serde_json::{self, Value},
 };
@@ -76,7 +77,7 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Option<Covera
     let custom = scripts.is_some_and(|scripts| scripts.contains_key("coverage"));
     let reports = crate::engine::command_path(package, directory);
     let report_text = crate::engine::command_path(package, &report);
-    let mut script = format!("rmdir /s /q \"{reports}\" 2>nul & mkdir \"{reports}\" 2>nul");
+    let mut install_spec: Option<String> = None;
     let command = if custom {
         vec!["npm".into(), "run".into(), "coverage".into()]
     } else {
@@ -102,11 +103,12 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Option<Covera
                     || "@vitest/coverage-v8".into(),
                     |version| format!("@vitest/coverage-v8@{version}"),
                 );
-                script.push_str(&format!(
-                    " & echo Installing {spec} so Vitest can write LCOV. The install happens in the copy; package.json and the lockfile are never changed in the project. 1>&2 & npm install --no-save --no-package-lock {spec} || (exit /b 0)"
-                ));
+                install_spec = Some(spec);
             }
+            #[cfg(windows)]
             let binary = package.join("node_modules/.bin/vitest.cmd");
+            #[cfg(unix)]
+            let binary = package.join("node_modules/.bin/vitest");
             let mut command = if binary.is_file() {
                 vec![binary.to_string_lossy().into_owned()]
             } else {
@@ -136,22 +138,60 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Option<Covera
             quality_core::runners::typescript::c8_command(&reports)
         }
     };
-    let rendered = command
-        .iter()
-        .map(|arg| cmd_quote(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
     let package_label = crate::engine::diagnostic_label(root, package);
-    let report_echo = cmd_quote(&report_text);
-    script.push_str(&format!(
-        " & {rendered} || (echo TypeScript coverage failed in {package_label}. TypeScript coverage will be N/A. 1>&2 & exit /b 0)"
-    ));
-    if !custom {
+    #[cfg(windows)]
+    let script = {
+        let mut script = format!("rmdir /s /q \"{reports}\" 2>nul & mkdir \"{reports}\" 2>nul");
+        if let Some(spec) = install_spec {
+            script.push_str(&format!(
+                " & echo Installing {spec} so Vitest can write LCOV. The install happens in the copy; package.json and the lockfile are never changed in the project. 1>&2 & npm install --no-save --no-package-lock {spec} || (exit /b 0)"
+            ));
+        }
+        let rendered = command
+            .iter()
+            .map(|arg| cmd_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let report_echo = cmd_quote(&report_text);
         script.push_str(&format!(
-            " & ( if not exist \"{report_text}\" (echo TypeScript coverage wrote no {report_echo}. TypeScript coverage will be N/A. 1>&2) )"
+            " & {rendered} || (echo TypeScript coverage failed in {package_label}. TypeScript coverage will be N/A. 1>&2 & exit /b 0)"
         ));
-    }
-    script.push_str(" & exit /b 0");
+        if !custom {
+            script.push_str(&format!(
+                " & ( if not exist \"{report_text}\" (echo TypeScript coverage wrote no {report_echo}. TypeScript coverage will be N/A. 1>&2) )"
+            ));
+        }
+        script.push_str(" & exit /b 0");
+        script
+    };
+    #[cfg(unix)]
+    let script = {
+        let q = quality_core::process::shlex_quote;
+        let reports_q = q(&reports);
+        let report_q = q(&report_text);
+        let mut script = format!("rm -rf {reports_q} && mkdir -p {reports_q}");
+        if let Some(spec) = install_spec {
+            let spec_q = q(&spec);
+            script.push_str(&format!(
+                "; echo \"Installing {spec} so Vitest can write LCOV. The install happens in the copy; package.json and the lockfile are never changed in the project.\" >&2; npm install --no-save --no-package-lock {spec_q} || true"
+            ));
+        }
+        let rendered = command
+            .iter()
+            .map(|arg| q(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        script.push_str(&format!(
+            "; {rendered} || echo \"TypeScript coverage failed in {package_label}. TypeScript coverage will be N/A.\" >&2"
+        ));
+        if !custom {
+            script.push_str(&format!(
+                "; if [ ! -f {report_q} ]; then echo \"TypeScript coverage wrote no {report_text}. TypeScript coverage will be N/A.\" >&2; fi"
+            ));
+        }
+        script.push_str("; exit 0");
+        script
+    };
     Some(Coverage {
         script,
         report: if custom {

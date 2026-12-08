@@ -23,7 +23,10 @@ impl Project {
         fs::write(path, text).unwrap();
     }
     fn run(&self, file: &str) -> ExitCode {
+        #[cfg(windows)]
         let command = "if exist \"%MUTATOR_VIEW%\\mutation\" (exit /b 1) else (exit /b 0)";
+        #[cfg(not(windows))]
+        let command = "if [ -e \"$MUTATOR_VIEW/mutation\" ]; then exit 1; else exit 0; fi";
         mutator::run_with_clock(
             &[
                 OsString::from("--root"),

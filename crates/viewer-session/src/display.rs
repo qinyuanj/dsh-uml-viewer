@@ -122,7 +122,10 @@ mod tests {
         let root = canonical(&dir);
         assert!(!root.to_string_lossy().starts_with(r"\\?\"));
         let boundary = DisplayBoundary::new(&root);
+        #[cfg(windows)]
         assert_eq!("C:/x.edn", boundary.resolve("C:/x.edn", None));
+        #[cfg(not(windows))]
+        assert_eq!("/x.edn", boundary.resolve("/x.edn", None));
         let loaded = boundary
             .load(&boundary.resolve("second.edn", None))
             .unwrap();
@@ -150,7 +153,10 @@ mod tests {
             plain,
             saved_with(&root.join("second.edn").to_string_lossy())
         );
+        #[cfg(windows)]
         assert!(!plain.as_str().unwrap().contains('/'));
+        #[cfg(not(windows))]
+        assert!(!plain.as_str().unwrap().contains('\\'));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -3,10 +3,11 @@ use super::{
     Exclusions, Slot, copy_failure, copy_tree, hidden_paths, is_cargo_test_command, runs_javascript,
 };
 use crate::scratch;
+#[cfg(windows)]
+use std::process::Command;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 fn scratch_project() -> (scratch::Root, PathBuf) {
@@ -17,13 +18,20 @@ fn scratch_project() -> (scratch::Root, PathBuf) {
 }
 
 fn junction(link: &Path, target: &Path) {
-    let status = Command::new("cmd")
-        .args(["/d", "/c", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .status()
-        .unwrap();
-    assert!(status.success());
+    #[cfg(windows)]
+    {
+        let status = Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
 }
 
 fn copy(project: &Path, command: &str) -> std::io::Result<PathBuf> {

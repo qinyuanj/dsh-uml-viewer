@@ -463,7 +463,10 @@ fn survived_verdicts_are_reused_until_a_test_input_changes() {
     let fixture = Fixture::new("survived-reuse");
     fixture.write("src/calc.py", "def add(a, b):\n    return a + b\n");
     fixture.write("tests/test_calc.py", "def test_add():\n    assert True\n");
+    #[cfg(windows)]
     const PASS: &str = "cmd /c exit 0";
+    #[cfg(not(windows))]
+    const PASS: &str = "true";
 
     let (code, stdout, stderr) = child::run_with_stdout(
         &fixture.root(),
@@ -508,7 +511,10 @@ fn survived_verdicts_are_reused_until_a_test_input_changes() {
 fn reuse_coverage_without_reports_is_an_error() {
     let fixture = Fixture::new("reuse-missing");
     fixture.write("src/calc.py", "def add(a, b):\n    return a + b\n");
+    #[cfg(windows)]
     const PASS: &str = "cmd /c exit 0";
+    #[cfg(not(windows))]
+    const PASS: &str = "true";
     let (code, stderr) = child::run(
         &fixture.root(),
         &[
@@ -530,13 +536,16 @@ fn reuse_coverage_without_reports_is_an_error() {
     );
 }
 
+#[cfg(windows)]
 struct ToolBin(PathBuf);
+#[cfg(windows)]
 impl Drop for ToolBin {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(windows)]
 const C8_NPM_CLI_JS: &str = r#"const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 if (process.argv[2] !== 'test') process.exit(1);
@@ -547,6 +556,7 @@ const result = spawnSync(cmd, { shell: true, stdio: 'inherit' });
 process.exit(result.status ?? 1);
 "#;
 
+#[cfg(windows)]
 const C8_NPX_CLI_JS: &str = r#"const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -592,6 +602,7 @@ fs.writeFileSync(
 );
 "#;
 
+#[cfg(windows)]
 fn install_c8_tool_bin() -> (ToolBin, std::ffi::OsString) {
     let bin = std::env::temp_dir().join(format!(
         "mutator-tool-bin-{}-{}",
@@ -632,6 +643,7 @@ fn install_c8_tool_bin() -> (ToolBin, std::ffi::OsString) {
     (ToolBin(bin), path)
 }
 
+#[cfg(windows)]
 #[test]
 fn typescript_c8_coverage_succeeds_in_copy_when_npm_is_resolved() {
     let fixture = Fixture::new("c8-windows-npm");

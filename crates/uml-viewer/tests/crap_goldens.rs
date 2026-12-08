@@ -24,8 +24,11 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
+#[cfg(windows)]
 const COPY_FRESH_LCOV: &str =
     r"mkdir coverage 2>NUL & copy /Y fixture.lcov coverage\lcov.info >NUL";
+#[cfg(not(windows))]
+const COPY_FRESH_LCOV: &str = r"mkdir -p coverage && cp -f fixture.lcov coverage/lcov.info";
 
 fn prepare(scenario: &Path, project: &Project) -> Vec<String> {
     let crap = repo().join("fixtures/crap");

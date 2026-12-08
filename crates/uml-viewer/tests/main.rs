@@ -14,6 +14,7 @@ mod dry_goldens;
 mod dry_languages;
 mod ir_scope;
 mod mutate;
+mod mutate_unix;
 mod mutate_windows;
 mod quality;
 mod quality_selection;

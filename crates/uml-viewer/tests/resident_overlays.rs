@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -142,14 +143,21 @@ fn source_parent_traversal_and_windows_junction_escapes_are_refused() {
     r.finish();
 
     let link = dir.join("linked");
-    let status = Command::new("cmd.exe")
-        .args(["/d", "/c", "mklink", "/J"])
-        .arg(&link)
-        .arg(&outside)
-        .stdout(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success(), "mklink /J failed");
+    #[cfg(windows)]
+    {
+        let status = Command::new("cmd.exe")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+    }
     let ir = std::fs::read_to_string(dir.join("diagram.edn"))
         .unwrap()
         .replace("../outside/secret.rs", "linked/secret.rs");
@@ -163,7 +171,10 @@ fn source_parent_traversal_and_windows_junction_escapes_are_refused() {
     );
     r2.finish();
 
+    #[cfg(windows)]
     std::fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&link).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&outside);
 }

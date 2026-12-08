@@ -7,6 +7,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { PanelAction, PanelEvent } from '@dsh-uml-viewer/contracts'
+import { SUPPORTED_TARGETS, currentTarget } from '../src/binary.js'
 import type { Agent, HostServices, SpawnSpec } from '../src/dsh.js'
 import * as plugin from '../src/index.js'
 import { cleanupVersions, pinVersion } from '../src/versions.js'
@@ -20,14 +21,18 @@ const residentUrl = pathToFileURL(RESIDENT_FIXTURE).href
 const payloadScript = (version: string) =>
   `require('node:fs').appendFileSync('resident-versions.log', JSON.stringify({ version: ${JSON.stringify(version)}, binary: __filename }) + '\\n')\nimport(${JSON.stringify(residentUrl)})\n`
 
+const HOST_TARGET = currentTarget()
+const HOST_DEP = `@dsh-uml-viewer/${HOST_TARGET}`
+const HOST_BIN = SUPPORTED_TARGETS[HOST_TARGET]!
+
 async function install(version: string, native = false): Promise<string> {
   const root = await makeTemp(`uml pkg ${version} `)
-  const dep = '@dsh-uml-viewer/win32-x64'
+  const dep = HOST_DEP
   await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'dsh-uml-viewer', version, optionalDependencies: { [dep]: version } }))
   const dir = path.join(root, 'node_modules', dep)
   await mkdir(path.join(dir, 'bin'), { recursive: true })
   await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: dep, version }))
-  const exe = path.join(dir, 'bin', 'uml-viewer.exe')
+  const exe = path.join(dir, 'bin', HOST_BIN)
   if (native) await copyFile(process.execPath, exe)
   else await writeFile(exe, payloadScript(version))
   return root
@@ -89,31 +94,31 @@ it('retains leased versions across upgrades, cleans up unleased versions, and va
   const before = await old.panel('session-old')
   const updated = await host(dshHome, await install('1.1.0'))
   expect(existsSync(path.join(home, '1.0.0'))).toBe(true)
-  expect(existsSync(path.join(home, '1.1.0', 'uml-viewer.exe'))).toBe(true)
+  expect(existsSync(path.join(home, '1.1.0', HOST_BIN))).toBe(true)
 
   await before.close()
   await old.dispose()
   expect(existsSync(path.join(home, '1.0.0'))).toBe(false)
   await updated.dispose()
 
-  const src = path.join(await makeTemp('uml pin '), 'uml-viewer.exe')
+  const src = path.join(await makeTemp('uml pin '), HOST_BIN)
   await writeFile(src, 'payload-a')
-  expect(() => pinVersion(home, '../escape', src, 'uml-viewer.exe')).toThrow(/Invalid uml-viewer version/)
-  const first = pinVersion(home, '2.0.0', src, 'uml-viewer.exe')
+  expect(() => pinVersion(home, '../escape', src, HOST_BIN)).toThrow(/Invalid uml-viewer version/)
+  const first = pinVersion(home, '2.0.0', src, HOST_BIN)
   const child = first.retain()
   first.release()
-  expect(existsSync(path.join(home, '2.0.0', 'uml-viewer.exe'))).toBe(true)
-  const badSrc = path.join(await makeTemp('uml pin bad '), 'uml-viewer.exe')
+  expect(existsSync(path.join(home, '2.0.0', HOST_BIN))).toBe(true)
+  const badSrc = path.join(await makeTemp('uml pin bad '), HOST_BIN)
   await writeFile(badSrc, 'payload-b')
-  expect(() => pinVersion(home, '2.0.0', badSrc, 'uml-viewer.exe')).toThrow(/already pinned with different bytes/)
+  expect(() => pinVersion(home, '2.0.0', badSrc, HOST_BIN)).toThrow(/already pinned with different bytes/)
   child()
-  const replaced = pinVersion(home, '2.0.0', badSrc, 'uml-viewer.exe')
+  const replaced = pinVersion(home, '2.0.0', badSrc, HOST_BIN)
   expect(createHash('sha256').update(await readFile(replaced.binary)).digest('hex'))
     .toBe(createHash('sha256').update('payload-b').digest('hex'))
   replaced.release()
 })
 
-it('updates while a Windows exe in the old version directory is mapped and retries trash cleanup after exit', async () => {
+it.skipIf(process.platform !== 'win32')('updates while a Windows exe in the old version directory is mapped and retries trash cleanup after exit', async () => {
   const dshHome = await makeTemp('uml win hold ')
   const home = path.join(dshHome, 'dsh-uml-viewer')
   const wrapper = path.join(await makeTemp('uml wrapper '), 'resident.cjs')

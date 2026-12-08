@@ -63,7 +63,10 @@ fn polluted_driver() {
     let slot = fixture.path().join("slot");
     fs::create_dir(&slot).unwrap();
     let view = View::reused(&slot);
+    #[cfg(windows)]
     let argv = vec!["cmd.exe".into(), "/d".into(), "/c".into(), "set".into()];
+    #[cfg(not(windows))]
+    let argv = vec!["/usr/bin/env".into()];
     for mutation in [None, Some((source.as_path(), "mutant"))] {
         let result = view
             .run_argv(
@@ -77,7 +80,10 @@ fn polluted_driver() {
         assert_eq!(result.code, 0, "{}", result.output);
         assert_environment(&view, &result.output, false);
     }
+    #[cfg(windows)]
     let coverage = "(echo own-report)>coverage.txt&&set RUSTFLAGS=own-flags&&set LLVM_PROFILE_FILE=own-%p.profraw&&set";
+    #[cfg(not(windows))]
+    let coverage = "echo own-report > coverage.txt && RUSTFLAGS=own-flags LLVM_PROFILE_FILE=own-%p.profraw env";
     let result = view
         .run(
             &project,

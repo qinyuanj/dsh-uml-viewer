@@ -97,8 +97,16 @@ class PresubmitAndPostsubmitRouting(unittest.TestCase):
                          lanes(['crates/mutator/src/metrics.rs']))
 
     def test_a_packaging_script_routes_fast_and_typescript_on_pr(self):
-        self.assertEqual({'fast', 'typescript'},
+        self.assertEqual({'fast', 'typescript', 'macos_typescript'},
                          lanes(['scripts/package.mjs']))
+
+    def test_platform_sensitive_paths_route_macos_lanes_on_pr(self):
+        self.assertEqual({'fast', 'rust_hermetic', 'macos_rust'},
+                         lanes(['crates/quality-core/src/process_unix.rs']))
+        self.assertEqual({'fast', 'rust_hermetic', 'macos_rust'},
+                         lanes(['crates/mutator/src/scratch.rs']))
+        self.assertEqual({'fast', 'typescript', 'macos_typescript'},
+                         lanes(['packages/host/src/binary.ts']))
 
     def test_real_snapshot_metrics_and_policy_route_rust_hermetic_on_pr(self):
         for path in ('.metrics/crap.edn', 'examples/uml-viewer.policy.edn'):
@@ -115,29 +123,32 @@ class PresubmitAndPostsubmitRouting(unittest.TestCase):
     def test_post_submit_main_push_routes_heavy_lanes_by_changed_paths(self):
         viewer_lanes = lanes(['crates/uml-viewer/src/main.rs'],
                              event='push', ref='refs/heads/main')
-        self.assertEqual({'fast', 'rust_hermetic', 'panel_e2e', 'mutate_refresh', 'release'},
+        self.assertEqual({'fast', 'rust_hermetic', 'macos_rust', 'panel_e2e',
+                          'mutate_refresh', 'release'},
                          viewer_lanes)
 
         ts_lanes = lanes(['packages/host/src/prompt.ts'],
                          event='push', ref='refs/heads/main')
-        self.assertEqual({'fast', 'typescript', 'panel_e2e', 'mutate_refresh', 'release'},
+        self.assertEqual({'fast', 'typescript', 'macos_typescript', 'panel_e2e',
+                          'mutate_refresh', 'release'},
                          ts_lanes)
 
         mutator_lanes = lanes(['crates/mutator/src/golang.rs'],
                               event='push', ref='refs/heads/main')
-        self.assertEqual({'fast', 'rust_hermetic', 'mutate_refresh',
+        self.assertEqual({'fast', 'rust_hermetic', 'macos_rust', 'mutate_refresh',
                           'toolchain_mutator', 'release'},
                          mutator_lanes)
 
         crapper_lanes = lanes(['crates/crapper/src/lib.rs'],
                               event='push', ref='refs/heads/main')
-        self.assertEqual({'fast', 'rust_hermetic', 'mutate_refresh',
+        self.assertEqual({'fast', 'rust_hermetic', 'macos_rust', 'mutate_refresh',
                           'toolchain_crapper', 'release'},
                          crapper_lanes)
 
         pkg_lanes = lanes(['scripts/package.mjs'],
                           event='push', ref='refs/heads/main')
-        self.assertEqual({'fast', 'typescript', 'panel_e2e', 'upgrade_e2e', 'release'},
+        self.assertEqual({'fast', 'typescript', 'macos_typescript', 'panel_e2e',
+                          'upgrade_e2e', 'release'},
                          pkg_lanes)
 
     def test_post_submit_main_docs_only_still_skips_windows_lanes(self):
@@ -275,6 +286,7 @@ class WorkflowContract(unittest.TestCase):
         gate = job_block(text, 'ci-gate')
         self.assertIn('if: always()', gate)
         for lane in ('changes', 'windows-fast', 'typescript', 'windows-hermetic',
+                     'macos-fast', 'macos-hermetic', 'macos-typescript',
                      'panel-e2e', 'windows-mutate', 'toolchain-crapper',
                      'toolchain-mutator'):
             self.assertIn(f'- {lane}', gate)

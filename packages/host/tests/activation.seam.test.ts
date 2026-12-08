@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, stat, utimes, writeFile } from 'node:fs/promi
 import path from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import {
-  ACTIVATION_LOG, ACTIVATION_LOG_LIMIT, activationBinary, binaryArgv, packageRoot, recordActivation,
+  ACTIVATION_LOG, ACTIVATION_LOG_LIMIT, SUPPORTED_TARGETS, activationBinary, binaryArgv, currentTarget, packageRoot, recordActivation,
 } from '../src/binary.js'
 import type { Config } from '../src/binary.js'
 import type { HostServices, SpawnSpec, ToolDefinition } from '../src/dsh.js'
@@ -13,16 +13,20 @@ import { makeTemp, registerCleanup, trackContext } from './harness.js'
 registerCleanup()
 afterEach(() => vi.unstubAllEnvs())
 
+const HOST_TARGET = currentTarget()
+const HOST_PKG = `@dsh-uml-viewer/${HOST_TARGET}`
+const HOST_BIN = SUPPORTED_TARGETS[HOST_TARGET]!
+
 async function setup(installed = true) {
   vi.stubEnv('UML_VIEWER_BIN', undefined)
   const root = await makeTemp('uml activation ')
-  const pkg = '@dsh-uml-viewer/win32-x64'
+  const pkg = HOST_PKG
   await writeFile(path.join(root, 'package.json'), JSON.stringify({ name: 'dsh-uml-viewer', version: '1.0.0', optionalDependencies: { [pkg]: '1.0.0' } }))
   if (installed) {
     const dep = path.join(root, 'node_modules', pkg)
     await mkdir(path.join(dep, 'bin'), { recursive: true })
     await writeFile(path.join(dep, 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0' }))
-    await writeFile(path.join(dep, 'bin', 'uml-viewer.exe'), 'packaged executable bytes')
+    await writeFile(path.join(dep, 'bin', HOST_BIN), 'packaged executable bytes')
   }
   const definitions = new Map<string, ToolDefinition>()
   const spawns: SpawnSpec[] = []
@@ -49,11 +53,14 @@ async function setup(installed = true) {
   return { root, home, definitions, spawns, load, call }
 }
 
-it('pins the win32-x64 packaged executable, reuses matching bytes, replaces unleased mismatches, and journals activations', async () => {
+it('pins the packaged executable, reuses matching bytes, replaces unleased mismatches, and journals activations', async () => {
   const { home, definitions, load, call, spawns } = await setup()
   await load()
-  const binary = path.join(home, 'dsh-uml-viewer', '1.0.0', 'uml-viewer.exe')
+  const binary = path.join(home, 'dsh-uml-viewer', '1.0.0', HOST_BIN)
   expect(await readFile(binary, 'utf8')).toBe('packaged executable bytes')
+  if (process.platform !== 'win32') {
+    expect((await stat(binary)).mode & 0o111).not.toBe(0)
+  }
   expect(definitions.size).toBe(5)
   expect(await call()).toMatchObject({ validResult: true })
   expect(spawns[0]!.argv[0]).toBe(binary)
@@ -75,13 +82,13 @@ it('prefers sibling profile package over nested registry copy and supports confi
   const pkgRoot = path.join(profileModules, 'dsh-uml-viewer')
   await mkdir(pkgRoot, { recursive: true })
   await writeFile(path.join(pkgRoot, 'package.json'), JSON.stringify({
-    name: 'dsh-uml-viewer', version: '1.0.0', optionalDependencies: { '@dsh-uml-viewer/win32-x64': '1.0.0' },
+    name: 'dsh-uml-viewer', version: '1.0.0', optionalDependencies: { [HOST_PKG]: '1.0.0' },
   }))
   for (const [parent, payload] of [[profileModules, 'explicit'], [path.join(pkgRoot, 'node_modules'), 'nested']] as const) {
-    const dir = path.join(parent, '@dsh-uml-viewer', 'win32-x64')
+    const dir = path.join(parent, '@dsh-uml-viewer', HOST_TARGET)
     await mkdir(path.join(dir, 'bin'), { recursive: true })
-    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: '@dsh-uml-viewer/win32-x64', version: '1.0.0' }))
-    await writeFile(path.join(dir, 'bin', 'uml-viewer.exe'), payload)
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: HOST_PKG, version: '1.0.0' }))
+    await writeFile(path.join(dir, 'bin', HOST_BIN), payload)
   }
   const pinned = activationBinary({ root: pkgRoot }, path.join(base, 'home'))
   expect(await readFile(pinned.argv[0]!, 'utf8')).toBe('explicit')
@@ -97,21 +104,21 @@ it('prefers sibling profile package over nested registry copy and supports confi
 
 it('refuses absent, mismatched, undeclared, or leased-corrupted packaged dependencies before exposing tools', async () => {
   const absent = await setup(false)
-  await expect(absent.load()).rejects.toThrow(/Cannot load packaged binary @dsh-uml-viewer\/win32-x64@1.0.0/)
+  await expect(absent.load()).rejects.toThrow(new RegExp(`Cannot load packaged binary @dsh-uml-viewer/${HOST_TARGET}@1\\.0\\.0`))
   expect(absent.definitions.size).toBe(0)
 
   const mismatch = await setup()
-  await writeFile(path.join(mismatch.root, 'node_modules', '@dsh-uml-viewer', 'win32-x64', 'package.json'),
-    JSON.stringify({ name: '@dsh-uml-viewer/win32-x64', version: '2.0.0' }))
+  await writeFile(path.join(mismatch.root, 'node_modules', '@dsh-uml-viewer', HOST_TARGET, 'package.json'),
+    JSON.stringify({ name: HOST_PKG, version: '2.0.0' }))
   await expect(mismatch.load()).rejects.toThrow(/installed version is 2.0.0/)
 
   const undeclared = await setup()
   await writeFile(path.join(undeclared.root, 'package.json'), JSON.stringify({ name: 'dsh-uml-viewer', version: '1.0.0' }))
-  await expect(undeclared.load()).rejects.toThrow(/missing the exact @dsh-uml-viewer\/win32-x64@1.0.0/)
+  await expect(undeclared.load()).rejects.toThrow(new RegExp(`missing the exact @dsh-uml-viewer/${HOST_TARGET}@1\\.0\\.0`))
 
   const leased = await setup()
   const pluginHome = path.join(leased.home, 'dsh-uml-viewer')
-  const bin = path.join(pluginHome, '1.0.0', 'uml-viewer.exe')
+  const bin = path.join(pluginHome, '1.0.0', HOST_BIN)
   await mkdir(path.dirname(bin), { recursive: true })
   await writeFile(bin, 'other bytes')
   await mkdir(path.join(pluginHome, 'leases', '1.0.0'), { recursive: true })
@@ -120,13 +127,13 @@ it('refuses absent, mismatched, undeclared, or leased-corrupted packaged depende
   expect(await readdir(path.join(pluginHome, 'leases', '1.0.0'))).toEqual(['other.lease'])
 })
 
-it('resolves checkout target/debug/uml-viewer.exe, stops packageRoot at node_modules, and caps activation log', async () => {
+it('resolves checkout target/debug binary, stops packageRoot at node_modules, and caps activation log', async () => {
   const root = await makeTemp('uml checkout ')
-  const exe = path.join(root, 'target', 'debug', 'uml-viewer.exe')
+  const exe = path.join(root, 'target', 'debug', HOST_BIN)
   await mkdir(path.dirname(exe), { recursive: true })
   await writeFile(exe, 'bin')
   expect(binaryArgv({}, root)).toEqual([exe])
-  expect(() => binaryArgv({ binary: 'uml-viewer.exe' })).toThrow(/absolute executable/)
+  expect(() => binaryArgv({ binary: HOST_BIN })).toThrow(/absolute executable/)
 
   const installed = path.join(root, 'node_modules', 'other', 'lib', 'host.js')
   await mkdir(path.dirname(installed), { recursive: true })

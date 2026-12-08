@@ -6,8 +6,18 @@ import { pinVersion, VERSION_PATTERN } from './versions.js'
 
 export const ACTIVATION_LOG = 'activations.jsonl'
 export const ACTIVATION_LOG_LIMIT = 64
-export const SUPPORTED_TARGET = 'win32-x64'
-const BINARY_NAME = 'uml-viewer.exe'
+export const SUPPORTED_TARGETS: Readonly<Record<string, string>> = {
+  'win32-x64': 'uml-viewer.exe',
+  'darwin-arm64': 'uml-viewer',
+}
+
+export function currentTarget(): string {
+  return `${process.platform}-${process.arch}`
+}
+
+function binaryNameFor(target: string): string {
+  return SUPPORTED_TARGETS[target] ?? (process.platform === 'win32' ? 'uml-viewer.exe' : 'uml-viewer')
+}
 
 export interface ActivationRecord {
   readonly version: string | null
@@ -60,14 +70,16 @@ export function packageRoot(moduleFile: string = fileURLToPath(import.meta.url))
 }
 
 export function activationBinary(config: Config, home: string | undefined): ActivatedBinary {
-  if (`${process.platform}-${process.arch}` !== SUPPORTED_TARGET) {
-    throw new Error(`Unsupported host ${process.platform}/${process.arch}; only native Windows x64 (${SUPPORTED_TARGET}) is supported.`)
+  const target = currentTarget()
+  const binaryName = SUPPORTED_TARGETS[target]
+  if (!binaryName) {
+    throw new Error(`Unsupported host ${process.platform}/${process.arch}; supported hosts are ${Object.keys(SUPPORTED_TARGETS).join(', ')}.`)
   }
   const root = config.root ?? packageRoot()
   if (config.binary !== undefined || process.env.UML_VIEWER_BIN !== undefined) return unpinned(binaryArgv(config, root), root)
   const manifest = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
   if (manifest.private === true && !manifest.optionalDependencies) return unpinned(binaryArgv(config, root), root)
-  const dependency = `@dsh-uml-viewer/${SUPPORTED_TARGET}`
+  const dependency = `@dsh-uml-viewer/${target}`
   if (manifest.optionalDependencies?.[dependency] !== manifest.version) {
     throw new Error(`Packaged dsh-uml-viewer is missing the exact ${dependency}@${manifest.version} optional dependency declaration`)
   }
@@ -82,13 +94,13 @@ export function activationBinary(config: Config, home: string | undefined): Acti
       ? direct : createRequire(path.join(root, 'package.json')).resolve(`${dependency}/package.json`)
     const installed = JSON.parse(readFileSync(dependencyManifest, 'utf8'))
     if (installed.version !== manifest.version) throw new Error(`installed version is ${installed.version}`)
-    source = path.join(path.dirname(dependencyManifest), 'bin', BINARY_NAME)
+    source = path.join(path.dirname(dependencyManifest), 'bin', binaryName)
     if (!statSync(source).isFile()) throw new Error('executable payload is not a file')
   } catch (error) {
     throw new Error(`Cannot load packaged binary ${dependency}@${manifest.version}: ${error instanceof Error ? error.message : String(error)}. Reinstall dsh-uml-viewer with optional dependencies enabled.`)
   }
   if (!home) throw new Error('Cannot pin packaged uml-viewer binary: configure home or provide dshHomePath / DSH_HOME')
-  const pinned = pinVersion(home, manifest.version, source, BINARY_NAME)
+  const pinned = pinVersion(home, manifest.version, source, binaryName)
   return { argv: [pinned.binary], version: manifest.version, source: 'pinned', root, retain: pinned.retain, release: pinned.release }
 }
 
@@ -102,9 +114,10 @@ export function binaryArgv(config: Config, root?: string): string[] {
     return argv
   }
   const directory = root ?? packageRoot()
+  const binaryName = binaryNameFor(currentTarget())
   for (const profile of ['debug', 'release']) {
-    const binary = path.join(directory, 'target', profile, BINARY_NAME)
+    const binary = path.join(directory, 'target', profile, binaryName)
     if (existsSync(binary)) return [binary]
   }
-  throw new Error('No uml-viewer binary: set UML_VIEWER_BIN to an absolute executable or build target/debug/uml-viewer.exe (target/release is also checked)')
+  throw new Error(`No uml-viewer binary: set UML_VIEWER_BIN to an absolute executable or build target/debug/${binaryName} (target/release is also checked)`)
 }

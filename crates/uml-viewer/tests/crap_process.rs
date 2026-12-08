@@ -1,10 +1,12 @@
 use super::crap::{Project, canonical};
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
@@ -13,7 +15,9 @@ unsafe extern "system" {
     fn CloseHandle(handle: *mut c_void) -> i32;
 }
 
+#[cfg(windows)]
 struct Descendant(*mut c_void);
+#[cfg(windows)]
 impl Descendant {
     fn open(pid: u32) -> Self {
         let handle = unsafe { OpenProcess(0x0010_0001, 0, pid) };
@@ -27,6 +31,7 @@ impl Descendant {
         self.0.is_null() || unsafe { WaitForSingleObject(self.0, 5_000) } == 0
     }
 }
+#[cfg(windows)]
 impl Drop for Descendant {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -36,6 +41,42 @@ impl Drop for Descendant {
                     WaitForSingleObject(self.0, 5_000);
                 }
                 CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+struct Descendant(i32);
+#[cfg(unix)]
+impl Descendant {
+    fn open(pid: u32) -> Self {
+        Self(pid as i32)
+    }
+
+    fn ended(&self) -> bool {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if unsafe { kill(self.0, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+}
+#[cfg(unix)]
+impl Drop for Descendant {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        unsafe {
+            if kill(self.0, 0) == 0 {
+                kill(self.0, 9);
             }
         }
     }
@@ -79,7 +120,10 @@ fn main() {
 fn launch(project: &Project, mode: &str) -> Cli {
     project.write("src/a.rs", "pub fn value() -> i32 { 42 }\n");
     let source = project.write("helper/process.rs", HELPER);
+    #[cfg(windows)]
     let executable = project.root.join("helper/coverage helper 中.exe");
+    #[cfg(not(windows))]
+    let executable = project.root.join("helper/coverage helper 中");
     let status = Command::new("rustc")
         .arg("--edition=2024")
         .arg(&source)
@@ -158,7 +202,10 @@ fn captured_git_returns_after_leader_exit_and_ends_pipe_holding_descendants() {
     let project = Project::new();
     project.write("src/a.rs", "pub fn value() -> i32 { 42 }\n");
     let source = project.write("helper/git.rs", HELPER);
+    #[cfg(windows)]
     let git = project.root.join("helper/git.exe");
+    #[cfg(not(windows))]
+    let git = project.root.join("helper/git");
     let status = Command::new("rustc")
         .arg("--edition=2024")
         .arg(&source)
@@ -205,6 +252,7 @@ fn captured_git_returns_after_leader_exit_and_ends_pipe_holding_descendants() {
     assert_eq!(project.names(), vec!["value"]);
 }
 
+#[cfg(windows)]
 #[test]
 fn abrupt_cli_termination_ends_coverage_descendants() {
     let project = Project::new();
@@ -224,6 +272,7 @@ fn abrupt_cli_termination_ends_coverage_descendants() {
     );
 }
 
+#[cfg(windows)]
 const NPM_CLI_JS: &str = r#"const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 if (process.argv[2] !== 'test') process.exit(1);
@@ -234,6 +283,7 @@ const result = spawnSync(cmd, { shell: true, stdio: 'inherit' });
 process.exit(result.status ?? 1);
 "#;
 
+#[cfg(windows)]
 const NPX_CLI_JS: &str = r#"const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -279,6 +329,7 @@ fs.writeFileSync(
 );
 "#;
 
+#[cfg(windows)]
 fn install_c8_tool_bin(bin: &Path) -> std::ffi::OsString {
     let node_src = std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set"))
         .map(|dir| dir.join("node.exe"))
@@ -315,6 +366,7 @@ fn install_c8_tool_bin(bin: &Path) -> std::ffi::OsString {
     .unwrap()
 }
 
+#[cfg(windows)]
 #[test]
 fn typescript_c8_invokes_npm_without_breaking_percent_dp0() {
     let project = Project::new();

@@ -34,13 +34,32 @@ fn roots(root: &Path, files: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 fn executable(package: &Path) -> String {
-    for venv in [".venv", "venv"] {
-        let candidate = package.join(venv).join("Scripts/python.exe");
-        if candidate.is_file() {
-            return candidate.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        for venv in [".venv", "venv"] {
+            let candidate = package.join(venv).join("Scripts/python.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+        "python".into()
+    }
+    #[cfg(unix)]
+    {
+        for venv in [".venv", "venv"] {
+            for bin in ["bin/python", "bin/python3"] {
+                let candidate = package.join(venv).join(bin);
+                if candidate.is_file() {
+                    return candidate.to_string_lossy().into_owned();
+                }
+            }
+        }
+        if crate::process::which("python3").is_some() {
+            "python3".into()
+        } else {
+            "python".into()
         }
     }
-    "python".into()
 }
 
 fn uses_pytest(package: &Path) -> bool {

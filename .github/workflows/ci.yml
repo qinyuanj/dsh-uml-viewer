@@ -31,6 +31,8 @@ jobs:
       fast: ${{ steps.route.outputs.fast }}
       typescript: ${{ steps.route.outputs.typescript }}
       rust_hermetic: ${{ steps.route.outputs.rust_hermetic }}
+      macos_rust: ${{ steps.route.outputs.macos_rust }}
+      macos_typescript: ${{ steps.route.outputs.macos_typescript }}
       panel_e2e: ${{ steps.route.outputs.panel_e2e }}
       upgrade_e2e: ${{ steps.route.outputs.upgrade_e2e }}
       mutate_refresh: ${{ steps.route.outputs.mutate_refresh }}
@@ -139,6 +141,87 @@ jobs:
       - name: scripts/check.py (source rules + release build + hermetic suite)
         if: github.event_name != 'pull_request' || needs.changes.outputs.full == 'true'
         run: python -I scripts/check.py
+
+  macos-fast:
+    needs: changes
+    if: needs.changes.outputs.macos_rust == 'true'
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain pinned by rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos-rust
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+      - name: cargo clippy -D warnings (all targets and features)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Fast repository guards
+        run: python3 -I scripts/check.py --fast
+
+  macos-hermetic:
+    needs: changes
+    if: needs.changes.outputs.macos_rust == 'true'
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain pinned by rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos-rust
+      - name: cargo-nextest for the hermetic workspace suite
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: cargo-nextest
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: scripts/check.py (PR fast hermetic suite without release build)
+        if: github.event_name == 'pull_request' && needs.changes.outputs.full != 'true'
+        run: python3 -I scripts/check.py --no-release
+      - name: scripts/check.py (source rules + release build + hermetic suite)
+        if: github.event_name != 'pull_request' || needs.changes.outputs.full == 'true'
+        run: python3 -I scripts/check.py
+
+  macos-typescript:
+    needs: changes
+    if: needs.changes.outputs.macos_typescript == 'true'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Cargo and npm release version consistency
+        run: pnpm version:check
+      - name: Package assembly contract
+        run: pnpm test:package
+      - name: Strict TypeScript type check
+        run: pnpm typecheck
+      - name: TypeScript unit and Cordis seam tests
+        run: pnpm test
+      - name: Build the host plugin
+        run: pnpm build
+      - name: Validate dsh-std manifest and resources
+        run: pnpm validate:manifest
 
   panel-e2e:
     needs: changes
@@ -459,6 +542,9 @@ jobs:
       - windows-fast
       - typescript
       - windows-hermetic
+      - macos-fast
+      - macos-hermetic
+      - macos-typescript
       - panel-e2e
       - windows-mutate
       - toolchain-crapper

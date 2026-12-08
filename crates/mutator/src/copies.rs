@@ -208,6 +208,7 @@ pub fn report_path(view: &View, relative: &Path) -> PathBuf {
 
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
+#[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 const HIDDEN: &[&str] = &[
@@ -239,6 +240,7 @@ const REDIRECTED: &[(&str, Entry, &str)] = &[
     ("USERPROFILE", Entry::Home, ""),
     ("TEMP", Entry::Temp, ""),
     ("TMP", Entry::Temp, ""),
+    ("TMPDIR", Entry::Temp, ""),
     ("APPDATA", Entry::AppData, "Roaming"),
     ("LOCALAPPDATA", Entry::AppData, "Local"),
 ];
@@ -346,17 +348,30 @@ impl Slot {
         } else {
             scratch::private_directory(&self.beside())?;
         }
+        #[cfg(unix)]
+        let synced_ctime = file_ctime(&self.directory.join("synced"));
         if project_reused {
             let force_restore = self
                 .build
                 .as_ref()
                 .and_then(|build| build.previous())
                 .map(|relative| project.join(relative));
+            #[cfg(windows)]
             sync_tree(root, &project, &exclusions, force_restore.as_deref())?;
+            #[cfg(unix)]
+            sync_tree(
+                root,
+                &project,
+                &exclusions,
+                force_restore.as_deref(),
+                synced_ctime,
+            )?;
         } else {
             scratch::private_directory(&project)?;
             copy_tree_with_mode(root, &project, &exclusions, true)?;
         }
+        #[cfg(unix)]
+        let _ = fs::write(self.directory.join("synced"), b"");
         for outside in outside(root) {
             self.place(&outside)?;
         }
@@ -685,6 +700,7 @@ enum EntryKind {
     Other,
 }
 
+#[cfg(windows)]
 fn entry_kind(entry: &fs::DirEntry) -> io::Result<EntryKind> {
     use std::os::windows::fs::MetadataExt;
     let file_type = entry.file_type()?;
@@ -704,11 +720,29 @@ fn entry_kind(entry: &fs::DirEntry) -> io::Result<EntryKind> {
     }
 }
 
+#[cfg(unix)]
+fn entry_kind(entry: &fs::DirEntry) -> io::Result<EntryKind> {
+    let file_type = entry.file_type()?;
+    if file_type.is_symlink() {
+        return Ok(EntryKind::Link);
+    }
+    let metadata = entry.metadata()?;
+    if metadata.is_dir() {
+        Ok(EntryKind::Dir)
+    } else if metadata.is_file() {
+        Ok(EntryKind::File(metadata))
+    } else {
+        Ok(EntryKind::Other)
+    }
+}
+
+#[cfg(windows)]
 fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+#[cfg(windows)]
 fn clear_file_attribute(path: &Path, flag: u32) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -721,6 +755,38 @@ fn clear_file_attribute(path: &Path, flag: u32) {
         let updated = current & !flag;
         unsafe { SetFileAttributesW(wide.as_ptr(), if updated == 0 { 0x80 } else { updated }) };
     }
+}
+
+#[cfg(unix)]
+fn clear_file_attribute(path: &Path, flag: u32) {
+    if flag != FILE_ATTRIBUTE_READONLY {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = fs::metadata(path) {
+        let mode = meta.permissions().mode();
+        if mode & 0o200 == 0 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200));
+        }
+    }
+}
+
+#[cfg(windows)]
+fn has_archive_attribute(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & FILE_ATTRIBUTE_ARCHIVE != 0
+}
+
+#[cfg(windows)]
+fn is_readonly_meta(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0
+}
+
+#[cfg(unix)]
+fn is_readonly_meta(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o200 == 0
 }
 
 fn copy_file(source: &Path, target: &Path, clear_archive: bool) -> io::Result<()> {
@@ -766,14 +832,44 @@ struct TaskQueue {
     error: Option<io::Error>,
 }
 
+#[cfg(unix)]
+fn file_ctime(path: &Path) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.ctime(), meta.ctime_nsec()))
+}
+
+#[cfg(unix)]
+fn files_equal(a: &Path, b: &Path) -> bool {
+    match (fs::read(a), fs::read(b)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+fn metadata_ctime(meta: &fs::Metadata) -> (i64, i64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ctime(), meta.ctime_nsec())
+}
+
 fn run_tree_tasks(
     initial: TreeTask,
     exclusions: &Exclusions,
     clear_archive: bool,
     force_restore: Option<&Path>,
+    #[cfg(unix)] synced_ctime: Option<(i64, i64)>,
 ) -> io::Result<()> {
     let mut seed = Vec::new();
-    process_tree_task(initial, exclusions, clear_archive, force_restore, &mut seed)?;
+    process_tree_task(
+        initial,
+        exclusions,
+        clear_archive,
+        force_restore,
+        #[cfg(unix)]
+        synced_ctime,
+        &mut seed,
+    )?;
     if seed.is_empty() {
         return Ok(());
     }
@@ -784,7 +880,15 @@ fn run_tree_tasks(
         let mut pending: VecDeque<TreeTask> = seed.into();
         while let Some(task) = pending.pop_front() {
             let mut next = Vec::new();
-            process_tree_task(task, exclusions, clear_archive, force_restore, &mut next)?;
+            process_tree_task(
+                task,
+                exclusions,
+                clear_archive,
+                force_restore,
+                #[cfg(unix)]
+                synced_ctime,
+                &mut next,
+            )?;
             pending.extend(next);
         }
         return Ok(());
@@ -828,6 +932,8 @@ fn run_tree_tasks(
                         exclusions,
                         clear_archive,
                         force_restore,
+                        #[cfg(unix)]
+                        synced_ctime,
                         &mut next,
                     );
                     let mut guard = queue
@@ -866,15 +972,22 @@ fn process_tree_task(
     exclusions: &Exclusions,
     clear_archive: bool,
     force_restore: Option<&Path>,
+    #[cfg(unix)] synced_ctime: Option<(i64, i64)>,
     next: &mut Vec<TreeTask>,
 ) -> io::Result<()> {
     match task {
         TreeTask::Copy(source, destination) => {
             copy_dir_entries(&source, &destination, exclusions, clear_archive, next)
         }
-        TreeTask::Sync(source, destination) => {
-            sync_dir_entries(&source, &destination, exclusions, force_restore, next)
-        }
+        TreeTask::Sync(source, destination) => sync_dir_entries(
+            &source,
+            &destination,
+            exclusions,
+            force_restore,
+            #[cfg(unix)]
+            synced_ctime,
+            next,
+        ),
     }
 }
 
@@ -927,9 +1040,9 @@ fn sync_dir_entries(
     destination: &Path,
     exclusions: &Exclusions,
     force_restore: Option<&Path>,
+    #[cfg(unix)] synced_ctime: Option<(i64, i64)>,
     next: &mut Vec<TreeTask>,
 ) -> io::Result<()> {
-    use std::os::windows::fs::MetadataExt;
     let mut existing: HashMap<OsString, (OsString, PathBuf, EntryKind)> = HashMap::new();
     for entry in fs::read_dir(destination)? {
         let entry = entry?;
@@ -985,16 +1098,22 @@ fn sync_dir_entries(
             },
             EntryKind::File(src_meta) => match matched {
                 Some((dst_path, EntryKind::File(dst_meta))) => {
+                    #[cfg(windows)]
+                    let unchanged_content = !has_archive_attribute(&dst_meta);
+                    #[cfg(unix)]
+                    let unchanged_content = synced_ctime
+                        .is_some_and(|cutoff| metadata_ctime(&dst_meta) < cutoff)
+                        || files_equal(&path, &dst_path);
                     let untouched = force_restore.is_none_or(|forced| forced != target)
                         && dst_meta.len() == src_meta.len()
-                        && (dst_meta.file_attributes() & FILE_ATTRIBUTE_ARCHIVE == 0)
                         && src_meta
                             .modified()
                             .ok()
                             .zip(dst_meta.modified().ok())
-                            .is_some_and(|(a, b)| a == b);
+                            .is_some_and(|(a, b)| a == b)
+                        && unchanged_content;
                     if !untouched {
-                        if dst_meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0 {
+                        if is_readonly_meta(&dst_meta) {
                             clear_file_attribute(&dst_path, FILE_ATTRIBUTE_READONLY);
                         }
                         copy_file(&path, &target, true)?;
@@ -1015,7 +1134,7 @@ fn sync_dir_entries(
     }
     for (_, (_, dst_path, dst_kind)) in existing {
         if let EntryKind::File(meta) = dst_kind
-            && meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0
+            && is_readonly_meta(&meta)
         {
             clear_file_attribute(&dst_path, FILE_ATTRIBUTE_READONLY);
         }
@@ -1035,6 +1154,8 @@ fn copy_tree_with_mode(
         exclusions,
         clear_archive,
         None,
+        #[cfg(unix)]
+        None,
     )
 }
 
@@ -1043,12 +1164,15 @@ fn sync_tree(
     destination: &Path,
     exclusions: &Exclusions,
     force_restore: Option<&Path>,
+    #[cfg(unix)] synced_ctime: Option<(i64, i64)>,
 ) -> io::Result<()> {
     run_tree_tasks(
         TreeTask::Sync(source.to_path_buf(), destination.to_path_buf()),
         exclusions,
         true,
         force_restore,
+        #[cfg(unix)]
+        synced_ctime,
     )
 }
 

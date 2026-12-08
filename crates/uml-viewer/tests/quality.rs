@@ -269,9 +269,11 @@ fn crapper_threshold_exit_2_is_valid_but_exit_3_is_invalid() {
     let configure = |coverage: &str| {
         project.write("src/lcov.txt", coverage);
         project.write("coverage/.keep", "");
-        project.config(
-            r#"{"version":1,"standardTools":{"sourceRoots":["src"],"crapperOptions":["--coverage-command","type src\\lcov.txt > coverage\\lcov.info","--threshold","1"]}}"#,
-        );
+        #[cfg(windows)]
+        let config = r#"{"version":1,"standardTools":{"sourceRoots":["src"],"crapperOptions":["--coverage-command","type src\\lcov.txt > coverage\\lcov.info","--threshold","1"]}}"#;
+        #[cfg(not(windows))]
+        let config = r#"{"version":1,"standardTools":{"sourceRoots":["src"],"crapperOptions":["--coverage-command","cat src/lcov.txt > coverage/lcov.info","--threshold","1"]}}"#;
+        project.config(config);
     };
     configure("SF:src/lib.rs\nDA:2,0\nDA:3,0\nLF:2\nLH:0\nend_of_record\n");
     let output = project.quality(&["crap"]);
