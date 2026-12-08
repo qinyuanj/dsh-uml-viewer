@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { parseQualityResult } from '@dsh-uml-viewer/contracts'
 import type { QualityOperation, QualityToolResult } from '@dsh-uml-viewer/contracts'
@@ -32,7 +33,11 @@ function stderrTail(stderr: string): string | null {
   return omitted > 0 ? `last ${shown.length} of ${lines.length} stderr lines:\n${text}` : text
 }
 
-const normRoot = (value: string) => path.resolve(value).replace(/[\\/]+$/, '').toLowerCase()
+const normRoot = (value: string) => {
+  let resolved: string
+  try { resolved = realpathSync(value) } catch { resolved = path.resolve(value) }
+  return resolved.replace(/[\\/]+$/, '').toLowerCase()
+}
 
 export async function runQuality(
   services: HostServices, config: Config, exec: ToolRunContext, operation: QualityOperation, args: string[],

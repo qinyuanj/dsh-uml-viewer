@@ -71,13 +71,31 @@ pub fn shown(path: &Path, root: &Path) -> String {
 }
 
 pub fn normcase(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\").to_lowercase()
+    #[cfg(windows)]
+    {
+        path.to_string_lossy().replace('/', "\\").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().replace('\\', "/").to_lowercase()
+    }
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
 }
 
 pub fn sorted_unique(mut files: Vec<PathBuf>) -> Vec<PathBuf> {

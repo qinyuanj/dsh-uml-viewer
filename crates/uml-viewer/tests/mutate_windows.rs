@@ -1,3 +1,4 @@
+#![cfg(windows)]
 #![allow(clippy::disallowed_methods)]
 
 use std::{

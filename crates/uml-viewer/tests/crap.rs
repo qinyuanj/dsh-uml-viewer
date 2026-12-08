@@ -79,7 +79,10 @@ fn scope_exclusions_and_windows_paths() {
     let result = p.crap(&["--no-coverage", "-s", "src", "--exclude", r"src\gen"]);
     assert_eq!(Some(0), result.status.code(), "{}", stderr(&result));
     assert_eq!(p.names(), ["root", "spaced"]);
-    let expected_wrote = format!("Wrote {}\\.metrics\\crap.edn\n", p.root.display());
+    let expected_wrote = format!(
+        "Wrote {}\n",
+        p.root.join(".metrics").join("crap.edn").display()
+    );
     assert!(
         stderr(&result).ends_with(&expected_wrote),
         "{}",

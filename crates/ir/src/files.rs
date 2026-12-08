@@ -38,12 +38,18 @@ fn absolute(root: &str, path: &str) -> String {
     format!("{root}/{path}")
 }
 
-/// A symlink or any other Windows reparse point (a junction, a mount point,
+/// A symlink or (on Windows) any other reparse point (a junction, a mount point,
 /// an app execution alias): each can lead the walk out of the tree.
+#[cfg(windows)]
 fn is_link(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.file_type().is_symlink()
+}
+
+#[cfg(not(windows))]
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
 }
 
 fn entries(path: &str) -> Result<Vec<(String, bool)>, String> {
@@ -185,7 +191,7 @@ impl Adapter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod windows_tests {
     use super::{absolute, portable};
 
@@ -208,5 +214,25 @@ mod windows_tests {
         assert_eq!(r"D:\out.edn", absolute("C:/p", r"D:\out.edn"));
         assert_eq!(r"\\server\s\o.edn", absolute("C:/p", r"\\server\s\o.edn"));
         assert_eq!("C:/p/out.edn", absolute("C:/p", "out.edn"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::{absolute, portable};
+
+    #[test]
+    fn verbatim_windows_paths_still_normalize_cleanly() {
+        assert_eq!("C:/Users/a b/src", portable(r"\\?\C:\Users\a b\src"));
+        assert_eq!(
+            "//server/share/proj/src",
+            portable(r"\\?\UNC\server\share\proj\src")
+        );
+    }
+
+    #[test]
+    fn posix_absolute_paths_are_kept_and_relative_ones_join_the_root() {
+        assert_eq!("/tmp/out.edn", absolute("/Users/a/p", "/tmp/out.edn"));
+        assert_eq!("/Users/a/p/out.edn", absolute("/Users/a/p", "out.edn"));
     }
 }

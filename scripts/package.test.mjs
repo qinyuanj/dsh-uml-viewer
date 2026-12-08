@@ -39,7 +39,9 @@ test('package build refuses absent native input without emitting archives', asyn
 
 if (process.env.UML_VIEWER_PACKAGE_REPORT) test('assembled archives contain only the release runtime payload', async () => {
   const report = JSON.parse(await readFile(process.env.UML_VIEWER_PACKAGE_REPORT, 'utf8'))
-  assert.equal(report.platform, 'win32-x64')
+  const expectedPlatform = `${process.platform}-${process.arch}`
+  const expectedBinary = process.platform === 'win32' ? 'bin/uml-viewer.exe' : 'bin/uml-viewer'
+  assert.equal(report.platform, expectedPlatform)
   for (const artifact of [report.main, report.binary]) {
     const listed = spawnSync('tar', ['-tzf', artifact.path], { encoding: 'utf8' })
     assert.equal(listed.status, 0, listed.stderr)
@@ -67,24 +69,24 @@ if (process.env.UML_VIEWER_PACKAGE_REPORT) test('assembled archives contain only
   const native = JSON.parse(extract(report.binary.path, 'package.json'))
   assert.equal(native.name, `@dsh-uml-viewer/${report.platform}`)
   assert.equal(native.version, main.version)
-  assert.deepEqual(native.os, ['win32'])
-  assert.deepEqual(native.cpu, ['x64'])
+  assert.deepEqual(native.os, [process.platform])
+  assert.deepEqual(native.cpu, [process.arch])
   const manifest = JSON.parse(extract(report.main.path, 'dsh-plugin.json'))
   assert.equal(manifest.facets.host.entry, 'lib/host.js')
   assert.deepEqual(manifest.contributes['x-components'][0].tools,
     ['uml_ir', 'uml_crap', 'uml_mutate', 'uml_dry', 'uml_display'])
   assert.deepEqual(manifest.permissions.map(permission => permission.scope).sort(),
     ['dsh-home', 'filesystem-read', 'filesystem-write', 'subprocess'])
-  assert.deepEqual(manifest.contributes['x-components'][0].platforms, ['win32'])
-  assert.deepEqual(manifest.contributes['x-components'][0].targets, ['win32-x64'])
+  assert.deepEqual(manifest.contributes['x-components'][0].platforms, ['win32', 'darwin'])
+  assert.deepEqual(manifest.contributes['x-components'][0].targets, ['win32-x64', 'darwin-arm64'])
   const patch = extract(report.main.path, 'cordis.patch.yml')
   assert.equal((patch.match(/- id:/g) ?? []).length, 1)
   assert.match(patch, /name: dsh-uml-viewer/)
-  assert.deepEqual(Object.keys(report.optionalDependencies), ['@dsh-uml-viewer/win32-x64'])
-  assert.match(report.binary.path, /dsh-uml-viewer-win32-x64-[^/\\]+\.tgz$/)
+  assert.deepEqual(Object.keys(report.optionalDependencies).sort(), ['@dsh-uml-viewer/darwin-arm64', '@dsh-uml-viewer/win32-x64'])
+  assert.match(report.binary.path, new RegExp(`dsh-uml-viewer-${expectedPlatform}-[^/\\\\]+\\.tgz$`))
   assert.ok(report.main.files.includes('fonts/SarasaMonoSC-Regular.ttf'))
   assert.ok(report.main.files.includes('fonts/LICENSE-Sarasa.txt'))
   assert.ok(report.main.files.includes('lib/client.js'))
   assert.ok(report.main.files.includes('lib/host.js'))
-  assert.deepEqual(report.binary.files, ['bin/uml-viewer.exe', 'package.json'])
+  assert.deepEqual(report.binary.files, [expectedBinary, 'package.json'])
 })

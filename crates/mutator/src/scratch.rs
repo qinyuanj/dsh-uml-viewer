@@ -205,6 +205,7 @@ fn name_pid(name: &str) -> Option<u32> {
         .ok()
 }
 
+#[cfg(windows)]
 fn running(pid: u32) -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -221,6 +222,19 @@ fn running(pid: u32) -> bool {
     running
 }
 
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc == 0 {
+        return true;
+    }
+    io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
 fn lock_file(owner: &fs::File) -> io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     #[repr(C)]
@@ -263,6 +277,17 @@ fn lock_file(owner: &fs::File) -> io::Result<()> {
         Err(io::Error::last_os_error())
     } else {
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn lock_file(owner: &fs::File) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let rc = unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -345,12 +370,15 @@ fn force_remove_inner(
         },
     };
     if file_type.is_symlink() || !file_type.is_dir() {
-        use std::os::windows::fs::FileTypeExt;
-        if file_type.is_symlink_dir() {
-            return match fs::remove_dir(path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                result => result,
-            };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            if file_type.is_symlink_dir() {
+                return match fs::remove_dir(path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    result => result,
+                };
+            }
         }
         return match fs::remove_file(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -474,8 +502,14 @@ where
     }
 }
 
+#[cfg(windows)]
 fn a_handle_held_it(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+#[cfg(unix)]
+fn a_handle_held_it(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::EBUSY)
 }
 
 #[cfg(test)]
@@ -511,6 +545,7 @@ mod tests {
         base
     }
 
+    #[cfg(windows)]
     fn directory_link(link: &Path, target: &Path) {
         let status = Command::new("cmd")
             .args(["/C", "mklink", "/J"])
@@ -527,6 +562,17 @@ mod tests {
             target.display()
         );
     }
+
+    #[cfg(unix)]
+    fn directory_link(link: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, link).expect("create directory symlink");
+    }
+
+    #[cfg(windows)]
+    const HELD_ERRNO: i32 = 32;
+
+    #[cfg(unix)]
+    const HELD_ERRNO: i32 = libc::EBUSY;
 
     #[test]
     fn force_remove_takes_a_directory_link_and_leaves_its_target() {
@@ -554,7 +600,7 @@ mod tests {
         let result = super::retry_while_held(Duration::from_secs(1), || {
             attempts.set(attempts.get() + 1);
             match attempts.get() {
-                1 | 2 => Err(io::Error::from_raw_os_error(32)),
+                1 | 2 => Err(io::Error::from_raw_os_error(HELD_ERRNO)),
                 _ => Ok(()),
             }
         });
@@ -569,13 +615,13 @@ mod tests {
         let started = Instant::now();
         let result = super::retry_while_held(Duration::from_millis(60), || {
             attempts.set(attempts.get() + 1);
-            Err(io::Error::from_raw_os_error(32))
+            Err(io::Error::from_raw_os_error(HELD_ERRNO))
         });
 
         let error = result.expect_err("a handle that never clears is an error");
         assert_eq!(
             error.raw_os_error(),
-            Some(32),
+            Some(HELD_ERRNO),
             "the original error survives"
         );
         assert!(
@@ -610,6 +656,7 @@ mod tests {
             .env(BASE, base)
             .env("TMP", tmpdir)
             .env("TEMP", tmpdir)
+            .env("TMPDIR", tmpdir)
             .stdout(Stdio::from(log.try_clone().expect("clone the child log")))
             .stderr(Stdio::from(log))
             .status()
@@ -656,7 +703,10 @@ mod tests {
 
         run_isolated("temporary_returns_the_junction_it_was_given", &link, &base);
 
+        #[cfg(windows)]
         let _ = fs::remove_dir(&link);
+        #[cfg(unix)]
+        let _ = fs::remove_file(&link);
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -700,6 +750,7 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    #[cfg(windows)]
     #[test]
     fn root_drop_waits_for_a_transient_file_handle() {
         use std::os::windows::fs::OpenOptionsExt;

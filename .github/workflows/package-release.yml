@@ -42,9 +42,21 @@ jobs:
   assemble:
     needs: changes
     if: needs.changes.outputs.release == 'true'
-    name: assemble (win32-x64)
-    runs-on: windows-latest
+    name: assemble (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: win32-x64
+            runner: windows-latest
+            binary: target/release/uml-viewer.exe
+            is_main: true
+          - platform: darwin-arm64
+            runner: macos-15
+            binary: target/release/uml-viewer
+            is_main: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -55,6 +67,8 @@ jobs:
       - name: Rust toolchain pinned by rust-toolchain.toml
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ${{ matrix.platform }}-rust
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Cargo and npm release version consistency
@@ -68,12 +82,16 @@ jobs:
       - name: Build the native release binary
         run: cargo build --release --locked -p uml-viewer
       - name: Assemble the main and the current-platform archives
-        run: node scripts/package.mjs --binary "$env:GITHUB_WORKSPACE/target/release/uml-viewer.exe" --out "$env:RUNNER_TEMP\packages"
-      - name: Stage the release archives
-        run: node scripts/release.mjs stage --package-dir "$env:RUNNER_TEMP\packages" --platform win32-x64 --upload-dir "$env:RUNNER_TEMP\upload" --main
+        run: node scripts/package.mjs --binary "${{ github.workspace }}/${{ matrix.binary }}" --out "${{ runner.temp }}/packages"
+      - name: Stage the main and platform release archives
+        if: matrix.is_main
+        run: node scripts/release.mjs stage --package-dir "${{ runner.temp }}/packages" --platform ${{ matrix.platform }} --upload-dir "${{ runner.temp }}/upload" --main
+      - name: Stage the platform release archive
+        if: ${{ !matrix.is_main }}
+        run: node scripts/release.mjs stage --package-dir "${{ runner.temp }}/packages" --platform ${{ matrix.platform }} --upload-dir "${{ runner.temp }}/upload"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: package-win32-x64
+          name: package-${{ matrix.platform }}
           path: ${{ runner.temp }}/upload
           if-no-files-found: error
           retention-days: 7
@@ -96,17 +114,17 @@ jobs:
       - name: Verify the release artifact inventory
         run: |
           $ErrorActionPreference = 'Stop'
-          node scripts/release.mjs verify --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\release-inventory.json"
+          node scripts/release.mjs verify --artifacts "$env:RUNNER_TEMP/artifacts" --out "$env:RUNNER_TEMP/release-inventory.json"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Content -Raw "$env:RUNNER_TEMP\release-inventory.json"
+          Get-Content -Raw "$env:RUNNER_TEMP/release-inventory.json"
       - name: npm pack dry run
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         run: |
           $ErrorActionPreference = 'Stop'
-          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\publish-order.txt"
+          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP/artifacts" --out "$env:RUNNER_TEMP/publish-order.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $archives = @(Get-Content "$env:RUNNER_TEMP\publish-order.txt" | Where-Object { $_ })
-          if ($archives.Count -ne 2) { throw "Expected 2 planned archives, found $($archives.Count)" }
+          $archives = @(Get-Content "$env:RUNNER_TEMP/publish-order.txt" | Where-Object { $_ })
+          if ($archives.Count -ne 3) { throw "Expected 3 planned archives, found $($archives.Count)" }
           foreach ($archive in $archives) {
             npm pack $archive --dry-run --ignore-scripts
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -140,14 +158,14 @@ jobs:
       - name: The tag matches the Cargo workspace version
         run: node scripts/release.mjs check-tag "$env:GITHUB_REF_NAME"
       - name: Verify the release artifact inventory
-        run: node scripts/release.mjs verify --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\release-inventory.json"
+        run: node scripts/release.mjs verify --artifacts "$env:RUNNER_TEMP/artifacts" --out "$env:RUNNER_TEMP/release-inventory.json"
       - name: Dry-run the platform packages, then the main package
         run: |
           $ErrorActionPreference = 'Stop'
-          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\publish-order.txt"
+          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP/artifacts" --out "$env:RUNNER_TEMP/publish-order.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $archives = @(Get-Content "$env:RUNNER_TEMP\publish-order.txt" | Where-Object { $_ })
-          if ($archives.Count -ne 2) { throw "Expected 2 planned archives, found $($archives.Count)" }
+          $archives = @(Get-Content "$env:RUNNER_TEMP/publish-order.txt" | Where-Object { $_ })
+          if ($archives.Count -ne 3) { throw "Expected 3 planned archives, found $($archives.Count)" }
           foreach ($archive in $archives) {
             npm publish $archive --dry-run --access public --ignore-scripts --provenance=false
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -155,10 +173,10 @@ jobs:
       - name: Publish the platform packages, then the main package
         run: |
           $ErrorActionPreference = 'Stop'
-          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP\artifacts" --out "$env:RUNNER_TEMP\publish-order.txt"
+          node scripts/release.mjs plan --artifacts "$env:RUNNER_TEMP/artifacts" --out "$env:RUNNER_TEMP/publish-order.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $archives = @(Get-Content "$env:RUNNER_TEMP\publish-order.txt" | Where-Object { $_ })
-          if ($archives.Count -ne 2) { throw "Expected 2 planned archives, found $($archives.Count)" }
+          $archives = @(Get-Content "$env:RUNNER_TEMP/publish-order.txt" | Where-Object { $_ })
+          if ($archives.Count -ne 3) { throw "Expected 3 planned archives, found $($archives.Count)" }
           foreach ($archive in $archives) {
             npm publish $archive --provenance --access public --ignore-scripts
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

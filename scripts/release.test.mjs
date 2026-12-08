@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { gunzipSync, gzipSync } from 'node:zlib'
@@ -32,7 +32,7 @@ const fixtureMainMembers = {
 
 const source = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 const dependencies = version => Object.fromEntries(platforms.map(entry => [`@dsh-uml-viewer/${entry.platform}`, version]))
-const binaryName = () => 'bin/uml-viewer.exe'
+const binaryName = os => (os === 'win32' ? 'bin/uml-viewer.exe' : 'bin/uml-viewer')
 
 function mainManifest(version, overrides = {}) {
   const { scripts, devDependencies, private: developmentOnly, packageManager, ...runtime } = source
@@ -252,6 +252,11 @@ async function runStep(directory, script, limits = stepLimits, { failCall = 0 } 
     '}',
   ].join('\n') + '\n')
   await writeFile(path.join(bin, 'npm.cmd'), `@echo off\r\n"${process.execPath}" "${stubJs}" %*\r\n`)
+  if (process.platform !== 'win32') {
+    const posixStub = path.join(bin, 'npm')
+    await writeFile(posixStub, `#!/bin/sh\nexec "${process.execPath}" "${stubJs}" "$@"\n`)
+    await chmod(posixStub, 0o755)
+  }
   const scriptFile = path.join(directory, 'step.ps1')
   await writeFile(scriptFile, script + '\n')
   const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptFile], {
@@ -270,22 +275,25 @@ async function runStep(directory, script, limits = stepLimits, { failCall = 0 } 
   return { result, calls }
 }
 
-test('the one delivered platform is assembled on a Windows x64 runner', async () => {
-  assert.deepEqual(platforms.map(entry => entry.platform), ['win32-x64'])
+test('the delivered platforms are assembled on Windows x64 and macOS arm64 runners', async () => {
+  assert.deepEqual(platforms.map(entry => entry.platform), ['win32-x64', 'darwin-arm64'])
   assert.equal(mainPlatform, 'win32-x64')
   for (const entry of platforms) {
     assert.equal(entry.platform, `${entry.os}-${entry.cpu}`)
-    assert.ok(entry.runner.startsWith('windows-'), entry.runner)
+    assert.ok(entry.runner.startsWith(entry.os === 'win32' ? 'windows-' : 'macos-'), entry.runner)
     assert.equal(entry.main, entry.platform === mainPlatform)
   }
 })
 
-test('the workflow assembles win32-x64 on a Windows runner with --main', async () => {
+test('the workflow assembles win32-x64 and darwin-arm64 with --main only once', async () => {
   const text = await workflow()
   const assemble = jobBlock(text, 'assemble')
-  assert.match(assemble, /runs-on:\s*windows-latest/)
-  assert.match(assemble, /--platform win32-x64/)
-  assert.match(assemble, /uml-viewer\.exe/)
+  assert.match(assemble, /platform:\s*win32-x64/)
+  assert.match(assemble, /runner:\s*windows-latest/)
+  assert.match(assemble, /target\/release\/uml-viewer\.exe/)
+  assert.match(assemble, /platform:\s*darwin-arm64/)
+  assert.match(assemble, /runner:\s*macos-15/)
+  assert.match(assemble, /binary:\s*target\/release\/uml-viewer\b/)
   assert.equal((text.match(/--main/g) ?? []).length, 1)
 })
 
@@ -344,7 +352,7 @@ test('the publish job guards the tag, verifies, dry-runs, then publishes platfor
     assert.notEqual(position, -1, `publish job is missing ${order[index]}`)
     if (index > 0) assert.ok(position > positions[index - 1], `${order[index]} must follow ${order[index - 1]}`)
   }
-  assert.match(publish, /\$archives\.Count -ne 2/)
+  assert.match(publish, /\$archives\.Count -ne 3/)
   assert.match(publish, /foreach \(\$archive in \$archives\)/)
   assert.doesNotMatch(publish, /--force|retry/i)
 })
@@ -357,7 +365,7 @@ async function tagPublishScript() {
   ].join('\n')
 }
 
-test('the tag job dry-runs both archives before really publishing the same two', async t => {
+test('the tag job dry-runs all archives before really publishing the same set', async t => {
   if (hostShell() === null) {
     t.skip("no PowerShell executable is available on this host")
     return
@@ -368,12 +376,12 @@ test('the tag job dry-runs both archives before really publishing the same two',
     await inventoryFixture(directory)
     const { result, calls } = await runStep(directory, await tagPublishScript())
     assert.equal(result.status, 0, stepFailure(result, stepLimits))
-    assert.equal(calls.length, 4)
+    assert.equal(calls.length, 6)
     assert.ok(calls.every(call => call.command === 'publish'))
-    for (const call of calls.slice(0, 2)) {
+    for (const call of calls.slice(0, 3)) {
       assert.deepEqual(call.args.slice(1), ['--dry-run', '--access', 'public', '--ignore-scripts', '--provenance=false'])
     }
-    for (const call of calls.slice(2)) {
+    for (const call of calls.slice(3)) {
       assert.deepEqual(call.args.slice(1), ['--provenance', '--access', 'public', '--ignore-scripts'])
     }
     const archives = path.join(directory, 'artifacts')
@@ -411,12 +419,12 @@ test('a real publish conflict stops the remaining publishes', async t => {
   try {
     const version = await releaseVersion()
     await inventoryFixture(directory)
-    const { result, calls } = await runStep(directory, await tagPublishScript(), stepLimits, { failCall: 3 })
+    const { result, calls } = await runStep(directory, await tagPublishScript(), stepLimits, { failCall: 4 })
     assert.notEqual(result.status, 0, 'a real publish conflict must fail the tag job')
-    assert.match(result.stderr, /injected failure on call 3/)
-    assert.equal(calls.length, 3)
-    assert.ok(calls.slice(0, 2).every(call => call.args.includes('--dry-run')))
-    const real = calls.slice(2)
+    assert.match(result.stderr, /injected failure on call 4/)
+    assert.equal(calls.length, 4)
+    assert.ok(calls.slice(0, 3).every(call => call.args.includes('--dry-run')))
+    const real = calls.slice(3)
     assert.equal(real.length, 1)
     for (const call of real) {
       assert.deepEqual(call.args.slice(1), ['--provenance', '--access', 'public', '--ignore-scripts'])
@@ -425,7 +433,7 @@ test('a real publish conflict stops the remaining publishes', async t => {
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
-test('the pull-request step packs both staged archives in plan order without publishing', async t => {
+test('the pull-request step packs all staged archives in plan order without publishing', async t => {
   if (hostShell() === null) {
     t.skip("no PowerShell executable is available on this host")
     return
@@ -437,7 +445,7 @@ test('the pull-request step packs both staged archives in plan order without pub
     const script = stepScript(await workflow(), 'npm pack dry run')
     const { result, calls } = await runStep(directory, script)
     assert.equal(result.status, 0, stepFailure(result, stepLimits))
-    assert.equal(calls.length, 2)
+    assert.equal(calls.length, 3)
     for (const call of calls) {
       assert.equal(call.command, 'pack')
       assert.deepEqual(call.args.slice(1), ['--dry-run', '--ignore-scripts'])
@@ -465,7 +473,7 @@ test('a pull-request pack failure stops before the remaining archives', async t 
     assert.match(result.stderr, /injected failure on call 2/)
     assert.equal(calls.length, 2)
     assert.ok(calls.every(call => call.command === 'pack'))
-    assert.match(calls.at(-1).args[0], new RegExp(`dsh-uml-viewer-${version}\\.tgz$`))
+    assert.match(calls.at(-1).args[0], new RegExp(`dsh-uml-viewer-darwin-arm64-${version}\\.tgz$`))
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -553,7 +561,7 @@ test('a plausible large payload stays inside the default archive limits', async 
       main: { members: { 'lib/payload.bin': Buffer.alloc(8 * 1024 * 1024, 7) } },
     })
     const release = await verifyInventory({ artifactsDir })
-    assert.equal(release.artifacts.length, 2)
+    assert.equal(release.artifacts.length, platforms.length + 1)
     assert.ok(release.artifacts.at(-1).files.includes('lib/payload.bin'))
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
@@ -567,7 +575,7 @@ test('the staged inventory of the delivered platform and one main archive verifi
     const release = await verifyInventory({ artifactsDir })
     assert.deepEqual(release.artifacts.map(artifact => artifact.platform), [...platforms.map(entry => entry.platform), null])
     assert.deepEqual(release.publishOrder, release.artifacts)
-    assert.equal(release.reproducibleMain.runners, 1)
+    assert.equal(release.reproducibleMain.runners, platforms.length)
     assert.deepEqual(release.reproducibleMain.files, expectedMain)
     assert.deepEqual(release.mainHashes.map(item => item.platform), platforms.map(entry => entry.platform))
     for (const item of release.mainHashes) assert.match(item.sha256, /^[0-9a-f]{64}$/)
@@ -588,11 +596,11 @@ test('the staged inventory of the delivered platform and one main archive verifi
 
 for (const [name, options, message] of [
   ['a platform archive that is not staged at all', { dropArchive: true }, /platform archive is missing/],
-  ['no runner reporting an assemble report', { omit: 'win32-x64' }, /assemble reports, found 0/],
+  ['a missing platform assemble report', { omit: 'win32-x64' }, /assemble reports, found 1/],
   ['a platform archive that bundles an extra file', { extraPlatformFile: 'win32-x64' }, /platform archive inventory/],
   ['a platform archive whose bytes do not match the report', { tampered: 'win32-x64' }, /recorded sha256 does not match the staged bytes/],
   ['a platform archive named for another version', { stalePlatform: 'win32-x64' }, /platform archive dsh-uml-viewer-win32-x64-0\.9\.0\.tgz is not/],
-  ['a stray third archive', { extraArchive: 'dsh-uml-viewer-src-1.0.0.tgz' }, /Expected exactly 2 release archives, found 3/],
+  ['a stray fourth archive', { extraArchive: 'dsh-uml-viewer-src-1.0.0.tgz' }, /Expected exactly 3 release archives, found 4/],
   ['optional dependencies that drift from the workspace version', { optionalShift: '0.9.0' }, /optional dependencies must pin exactly/],
   ['a report from another release version', { version: '9.9.9' }, /platform package version 9\.9\.9 != workspace version/],
   ['a plaintext main file named .tgz', { mainBytes: Buffer.from('controlled main archive\n') }, /not gzip data/],
@@ -671,6 +679,22 @@ for (const [name, options, message] of [
   ['a platform archive with an empty binary entry', {
     platform: { 'win32-x64': { members: { 'bin/uml-viewer.exe': '' } } },
   }, /platform archive bin\/uml-viewer\.exe is empty/],
+  ['a darwin platform archive whose binary lacks executable mode bits', version => ({
+    platformBytes: {
+      'darwin-arm64': hostileTar([
+        {
+          name: 'package/package.json',
+          bytes: Buffer.from(JSON.stringify(platformManifest(version, platforms.find(p => p.platform === 'darwin-arm64')), null, 2) + '\n'),
+          mode: 0o644,
+        },
+        {
+          name: 'package/bin/uml-viewer',
+          bytes: Buffer.from('fixture binary payload for darwin-arm64\n'),
+          mode: 0o644,
+        },
+      ]),
+    },
+  }), /bin\/uml-viewer is not executable/],
 ]) {
   test(`the release inventory refuses ${name}`, async () => {
     const directory = await scratch()
@@ -700,15 +724,16 @@ test('stage and verify run end to end through the command line, as CI calls them
     assert.equal(verified.status, 0, verified.stderr)
     const inventory = JSON.parse(await readFile(out, 'utf8'))
     assert.equal(inventory.version, version)
-    assert.equal(inventory.artifacts.length, 2)
+    assert.equal(inventory.artifacts.length, platforms.length + 1)
     assert.match(inventory.reproducibleMain.sha256, /^[0-9a-f]{64}$/)
 
     const orderFile = path.join(directory, 'publish-order.txt')
     const planned = spawnSync(process.execPath, ['scripts/release.mjs', 'plan', '--artifacts', artifactsDir, '--out', orderFile], { cwd: root, encoding: 'utf8' })
     assert.equal(planned.status, 0, planned.stderr)
     const lines = (await readFile(orderFile, 'utf8')).trim().split(/\r?\n/)
-    assert.equal(lines.length, 2)
+    assert.equal(lines.length, platforms.length + 1)
     assert.match(lines[0], /dsh-uml-viewer-win32-x64-/)
+    assert.match(lines[1], /dsh-uml-viewer-darwin-arm64-/)
     assert.match(lines.at(-1), /[\\/]dsh-uml-viewer-\d+\.\d+\.\d+\.tgz$/)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })

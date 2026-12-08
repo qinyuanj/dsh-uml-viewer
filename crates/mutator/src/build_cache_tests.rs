@@ -14,7 +14,10 @@ fn project() -> (scratch::Root, PathBuf) {
 }
 
 fn cargo_target_dir(view: &View, project: &Path) -> String {
+    #[cfg(windows)]
     let argv = vec!["cmd.exe".into(), "/d".into(), "/c".into(), "set".into()];
+    #[cfg(not(windows))]
+    let argv = vec!["/usr/bin/env".into()];
     let result = view
         .run_argv(project, project, &argv, None, Some(Duration::from_secs(30)))
         .unwrap();

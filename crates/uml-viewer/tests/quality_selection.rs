@@ -8,6 +8,7 @@ use crate::crap::Project;
 struct Tool {
     role: &'static str,
     flags: &'static [&'static str],
+    #[cfg_attr(not(windows), allow(dead_code))]
     windows_flags: Option<&'static [&'static str]>,
     languages: &'static [&'static str],
     report: fn(&Path, &str) -> BTreeSet<String>,
@@ -18,7 +19,14 @@ struct Tool {
 
 impl Tool {
     fn flags(&self) -> &'static [&'static str] {
-        self.windows_flags.unwrap_or(self.flags)
+        #[cfg(windows)]
+        {
+            self.windows_flags.unwrap_or(self.flags)
+        }
+        #[cfg(not(windows))]
+        {
+            self.flags
+        }
     }
 }
 

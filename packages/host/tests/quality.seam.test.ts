@@ -30,16 +30,18 @@ it('serializes quality and IR calls within a session while allowing concurrent s
   const other = s.tool('uml_dry', {}, 'session-b')
 
   let otherLog: Awaited<ReturnType<typeof events>> = []
+  let firstLog: Awaited<ReturnType<typeof events>> = []
   const deadline = Date.now() + 5000
   while (Date.now() < deadline) {
     try {
       otherLog = await events(s.projects['session-b']!)
-      if (otherLog.some(e => e.event === 'start')) break
+      firstLog = await events(s.projects['session-a']!)
+      if (otherLog.some(e => e.event === 'start') && firstLog.some(e => e.event === 'start')) break
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   expect(otherLog.some(e => e.event === 'start')).toBe(true)
-  expect((await events(s.projects['session-a']!)).map(e => e.event)).toEqual(['start'])
+  expect(firstLog.map(e => e.event)).toEqual(['start'])
 
   const [a, b, ir, otherResult] = await Promise.all([first, second, irPending, other])
   expect([a.validResult, b.validResult, ir.validResult, otherResult.validResult]).toEqual([true, true, true, true])

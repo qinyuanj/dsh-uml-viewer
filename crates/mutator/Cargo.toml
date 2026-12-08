@@ -12,6 +12,9 @@ toolchain-contract = []
 [dependencies]
 quality-core = { path = "../quality-core" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"

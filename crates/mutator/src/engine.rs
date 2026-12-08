@@ -318,8 +318,11 @@ fn coverage(root: &Path, options: &Options, files: &[PathBuf]) -> Result<Coverag
             collect_native(root, files, Some(&stale), &mut coverage)?;
             return Ok(coverage);
         };
+        #[cfg(windows)]
         let removal =
             "del /f /q coverage\\lcov.info coverage\\luacov.stats.out luacov.stats.out 2>nul & ";
+        #[cfg(unix)]
+        let removal = "rm -f coverage/lcov.info coverage/luacov.stats.out luacov.stats.out; ";
         let job = (
             root.to_path_buf(),
             format!("{removal}{command}"),
@@ -428,10 +431,17 @@ fn rust_coverage(root: &Path, files: &[PathBuf], records: &mut Records) -> Resul
                 let parent = relative_from(&module, report.parent().unwrap())
                     .unwrap_or_else(|| report.parent().unwrap().to_path_buf());
                 let report = relative_from(&module, &report).unwrap_or_else(|| report.clone());
+                #[cfg(windows)]
                 let command = format!(
                     "mkdir \"{}\" 2>nul & cargo llvm-cov --lcov --output-path \"{}\"",
                     parent.display(),
                     report.display()
+                );
+                #[cfg(unix)]
+                let command = format!(
+                    "mkdir -p {} && cargo llvm-cov --lcov --output-path {}",
+                    quality_core::process::shlex_quote(&parent.display().to_string()),
+                    quality_core::process::shlex_quote(&report.display().to_string())
                 );
                 (module, command, relative)
             })
@@ -821,8 +831,14 @@ fn java_coverage(root: &Path, files: &[PathBuf], coverage: &mut Coverage) -> Res
         eprintln!("No pom.xml; skipping Java coverage.");
         return Ok(());
     }
+    #[cfg(windows)]
     let script = format!(
         "rmdir /s /q target\\site\\jacoco 2>nul & del /f /q target\\jacoco.exec 2>nul & {}",
+        quality_core::runner::JACOCO_MAVEN.join(" ")
+    );
+    #[cfg(unix)]
+    let script = format!(
+        "rm -rf target/site/jacoco target/jacoco.exec && {}",
         quality_core::runner::JACOCO_MAVEN.join(" ")
     );
     for module in modules {
@@ -860,9 +876,19 @@ fn clojure_coverage(root: &Path, coverage: &mut Coverage) -> Result<(), i32> {
         eprintln!("Cannot create a mutation view: {error}");
         1
     })?;
-    let script = "clj -M:cov --lcov || (echo clj -M:cov --lcov failed; retrying without --lcov. 1>&2 & clj -M:cov) || (echo Clojure coverage exited non-zero. Clojure coverage will be N/A. 1>&2) & exit /b 0";
-    let cleanup = "(for /d %D in (target\\coverage\\*) do @if not \"%~nxD\"==\"go\" if not \"%~nxD\"==\"java\" if not \"%~nxD\"==\"rust\" if not \"%~nxD\"==\"python\" if not \"%~nxD\"==\"typescript\" if not \"%~nxD\"==\"lua\" rmdir /s /q \"%D\") & (for %F in (target\\coverage\\*) do @if not \"%~nxF\"==\"crapper-stamp.json\" del /f /q \"%F\" 2>nul) & ";
-    view_step(&view, root, root, &format!("{cleanup}{script}"))?;
+    #[cfg(windows)]
+    let full_script = {
+        let script = "clj -M:cov --lcov || (echo clj -M:cov --lcov failed; retrying without --lcov. 1>&2 & clj -M:cov) || (echo Clojure coverage exited non-zero. Clojure coverage will be N/A. 1>&2) & exit /b 0";
+        let cleanup = "(for /d %D in (target\\coverage\\*) do @if not \"%~nxD\"==\"go\" if not \"%~nxD\"==\"java\" if not \"%~nxD\"==\"rust\" if not \"%~nxD\"==\"python\" if not \"%~nxD\"==\"typescript\" if not \"%~nxD\"==\"lua\" rmdir /s /q \"%D\") & (for %F in (target\\coverage\\*) do @if not \"%~nxF\"==\"crapper-stamp.json\" del /f /q \"%F\" 2>nul) & ";
+        format!("{cleanup}{script}")
+    };
+    #[cfg(unix)]
+    let full_script = {
+        let cleanup = "if [ -d target/coverage ]; then for p in target/coverage/*; do [ -e \"$p\" ] || continue; b=$(basename \"$p\"); case \"$b\" in go|java|rust|python|typescript|lua|crapper-stamp.json) ;; *) rm -rf \"$p\" ;; esac; done; fi; ";
+        let script = "clj -M:cov --lcov || (echo 'clj -M:cov --lcov failed; retrying without --lcov.' >&2; clj -M:cov) || echo 'Clojure coverage exited non-zero. Clojure coverage will be N/A.' >&2; exit 0";
+        format!("{cleanup}{script}")
+    };
+    view_step(&view, root, root, &full_script)?;
     merge_root_native(coverage, &view)?;
     Ok(())
 }

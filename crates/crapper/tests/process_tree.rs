@@ -1,6 +1,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use quality_core::process::{Program, output};
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::fs;
 use std::path::PathBuf;
@@ -21,7 +22,10 @@ fn directory() -> PathBuf {
 #[test]
 fn explicit_extensionless_executable_and_native_arguments_survive_launch() {
     let root = directory();
+    #[cfg(windows)]
     let target = root.join("tool").join("coverage helper 中.exe");
+    #[cfg(not(windows))]
+    let target = root.join("tool").join("coverage helper 中");
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     let source = root.join("argv.rs");
     fs::write(&source, r#"
@@ -78,6 +82,7 @@ fn main() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(windows)]
 #[test]
 fn batch_arguments_are_literal_through_percent_star() {
     let root = directory();
@@ -120,6 +125,7 @@ fn batch_arguments_are_literal_through_percent_star() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(windows)]
 #[test]
 fn explicit_extensionless_batch_path_uses_its_launcher() {
     let root = directory();
@@ -134,6 +140,7 @@ fn explicit_extensionless_batch_path_uses_its_launcher() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(windows)]
 #[test]
 fn installed_vitest_uses_its_native_node_entry_and_literal_argv() {
     if quality_core::process::which("node").is_none() {
@@ -176,6 +183,7 @@ fn installed_vitest_uses_its_native_node_entry_and_literal_argv() {
 /// quoting the switch (`"/c" "set"`) leaves a stray quote after it, so cmd runs
 /// `"set` and exits 1. Mutator's environment probe reaches cmd through this
 /// boundary, so quoting an argument that needs no quotes broke that probe.
+#[cfg(windows)]
 #[test]
 fn cmd_slash_c_switch_reaches_cmd_unquoted() {
     capture_with_watchdog("cmd_slash_c_switch_reaches_cmd_unquoted", |root| {
@@ -198,6 +206,7 @@ fn cmd_slash_c_switch_reaches_cmd_unquoted() {
     });
 }
 
+#[cfg(windows)]
 #[test]
 fn windows_capture_drains_large_stdout_and_stderr_before_waiting() {
     capture_with_watchdog(
@@ -209,6 +218,21 @@ fn windows_capture_drains_large_stdout_and_stderr_before_waiting() {
             assert!(output.status.success());
             assert_eq!(output.stdout, b"stdout-payload\r\n".repeat(8192));
             assert_eq!(output.stderr, b"stderr-payload\r\n".repeat(8192));
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_capture_drains_large_stdout_and_stderr_before_waiting() {
+    capture_with_watchdog(
+        "unix_capture_drains_large_stdout_and_stderr_before_waiting",
+        |root| {
+            let command = "i=0; while [ $i -lt 8192 ]; do printf 'stdout-payload\\n'; printf 'stderr-payload\\n' >&2; i=$((i+1)); done";
+            let output = output(&Program::Shell(command), root).unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"stdout-payload\n".repeat(8192));
+            assert_eq!(output.stderr, b"stderr-payload\n".repeat(8192));
         },
     );
 }
@@ -248,6 +272,7 @@ fn capture_with_watchdog(name: &str, check: impl FnOnce(&std::path::Path)) {
     assert!(status.unwrap().success(), "captured-output helper failed");
 }
 
+#[cfg(windows)]
 fn ended(pid: u32) -> bool {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -269,4 +294,23 @@ fn ended(pid: u32) -> bool {
         CloseHandle(handle);
         gone
     }
+}
+
+#[cfg(unix)]
+fn ended(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let pid = pid as i32;
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(5) {
+        if unsafe { kill(pid, 0) } != 0 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    unsafe {
+        kill(pid, 9);
+    }
+    false
 }

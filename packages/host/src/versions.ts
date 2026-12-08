@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  closeSync, copyFileSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync,
+  chmodSync, closeSync, copyFileSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync,
   statSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
@@ -45,6 +45,9 @@ function writeAtomic(file: string, text: string): void {
 }
 
 function isHeld(directory: string): boolean {
+  // On POSIX (including macOS), opening a running executable with 'r+' succeeds
+  // and does not indicate an active process; lease files track liveness instead.
+  if (process.platform !== 'win32') return false
   let names: string[]
   try { names = readdirSync(directory) } catch { return false }
   for (const name of names) {
@@ -153,6 +156,7 @@ function stage(home: string, source: string, name: string, expected: Digest): st
   try {
     const binary = path.join(staging, name)
     copyFileSync(source, binary)
+    if (process.platform !== 'win32') chmodSync(binary, 0o755)
     if (!sameDigest(binary, expected)) throw new Error('the copied executable does not match the installed payload')
     return staging
   } catch (error) { removeQuietly(staging); throw error }

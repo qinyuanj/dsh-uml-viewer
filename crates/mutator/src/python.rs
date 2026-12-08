@@ -38,13 +38,32 @@ pub fn site(node: Node, token: &str) -> Option<(String, &'static str)> {
 }
 
 pub fn interpreter(directory: &Path) -> PathBuf {
-    for name in [".venv", "venv"] {
-        let candidate = directory.join(name).join("Scripts/python.exe");
-        if candidate.is_file() {
-            return candidate;
+    #[cfg(windows)]
+    {
+        for name in [".venv", "venv"] {
+            let candidate = directory.join(name).join("Scripts/python.exe");
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        PathBuf::from("python")
+    }
+    #[cfg(unix)]
+    {
+        for name in [".venv", "venv"] {
+            for bin in ["bin/python", "bin/python3"] {
+                let candidate = directory.join(name).join(bin);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+        if quality_core::process::which("python3").is_some() {
+            PathBuf::from("python3")
+        } else {
+            PathBuf::from("python")
         }
     }
-    PathBuf::from("python")
 }
 
 fn read(path: &Path) -> String {
@@ -131,29 +150,62 @@ pub fn coverage(root: &Path, package: &Path, files: &[PathBuf]) -> Coverage {
     let report_text = crate::engine::command_path(package, &report);
     let data_text = crate::engine::command_path(package, &data);
     let package_label = crate::engine::diagnostic_label(root, package);
-    let py = quality_core::process::cmd_quote(&interpreter(package).display().to_string());
-    let source = coverage_sources(package, files);
-    let source = if source.is_empty() {
-        String::new()
-    } else {
-        format!(" --source={}", quality_core::process::cmd_quote(&source))
-    };
-    let run = format!("{py} -m coverage run --data-file=\"{data_text}\"{source}");
-    let tests = if uses_pytest(package) {
+    #[cfg(windows)]
+    let script = {
+        let py = quality_core::process::cmd_quote(&interpreter(package).display().to_string());
+        let source = coverage_sources(package, files);
+        let source = if source.is_empty() {
+            String::new()
+        } else {
+            format!(" --source={}", quality_core::process::cmd_quote(&source))
+        };
+        let run = format!("{py} -m coverage run --data-file=\"{data_text}\"{source}");
+        let tests = if uses_pytest(package) {
+            format!(
+                "{py} -c \"import pytest\" 2>nul & ( if not errorlevel 1 ({run} -m pytest) else (echo pytest is missing in {package_label}. Falling back to unittest. 1>&2 & {run} -m unittest discover -s .) )"
+            )
+        } else {
+            format!("{run} -m unittest discover -s .")
+        };
+        let report_echo = quality_core::process::cmd_quote(&report_text);
         format!(
-            "{py} -c \"import pytest\" 2>nul & ( if not errorlevel 1 ({run} -m pytest) else (echo pytest is missing in {package_label}. Falling back to unittest. 1>&2 & {run} -m unittest discover -s .) )"
+            "mkdir \"{directory_text}\" 2>nul & del /f /q \"{report_text}\" \"{data_text}\" 2>nul & \
+             {py} -c \"import coverage\" 2>nul || (echo coverage is missing in {package_label}; {py} cannot import it. Python coverage will be N/A. 1>&2 & exit /b 0) & \
+             {tests} & \
+             {py} -m coverage lcov --data-file=\"{data_text}\" -o \"{report_text}\" & \
+             ( if not exist \"{report_text}\" (echo Python coverage wrote no {report_echo}. Python coverage will be N/A. 1>&2) ) & exit /b 0"
         )
-    } else {
-        format!("{run} -m unittest discover -s .")
     };
-    let report_echo = quality_core::process::cmd_quote(&report_text);
-    let script = format!(
-        "mkdir \"{directory_text}\" 2>nul & del /f /q \"{report_text}\" \"{data_text}\" 2>nul & \
-         {py} -c \"import coverage\" 2>nul || (echo coverage is missing in {package_label}; {py} cannot import it. Python coverage will be N/A. 1>&2 & exit /b 0) & \
-         {tests} & \
-         {py} -m coverage lcov --data-file=\"{data_text}\" -o \"{report_text}\" & \
-         ( if not exist \"{report_text}\" (echo Python coverage wrote no {report_echo}. Python coverage will be N/A. 1>&2) ) & exit /b 0"
-    );
+    #[cfg(unix)]
+    let script = {
+        let q = quality_core::process::shlex_quote;
+        let py = q(&interpreter(package).display().to_string());
+        let dir_q = q(&directory_text);
+        let report_q = q(&report_text);
+        let data_q = q(&data_text);
+        let label_q = q(&package_label);
+        let source = coverage_sources(package, files);
+        let source = if source.is_empty() {
+            String::new()
+        } else {
+            format!(" --source={}", q(&source))
+        };
+        let run = format!("{py} -m coverage run --data-file={data_q}{source}");
+        let tests = if uses_pytest(package) {
+            format!(
+                "if {py} -c 'import pytest' 2>/dev/null; then {run} -m pytest; else echo \"pytest is missing in {package_label}. Falling back to unittest.\" >&2; {run} -m unittest discover -s .; fi"
+            )
+        } else {
+            format!("{run} -m unittest discover -s .")
+        };
+        format!(
+            "mkdir -p {dir_q} && rm -f {report_q} {data_q}; \
+             if ! {py} -c 'import coverage' 2>/dev/null; then echo \"coverage is missing in \" {label_q} \"; \" {py} \" cannot import it. Python coverage will be N/A.\" >&2; exit 0; fi; \
+             {tests}; \
+             {py} -m coverage lcov --data-file={data_q} -o {report_q}; \
+             if [ ! -f {report_q} ]; then echo \"Python coverage wrote no {report_text}. Python coverage will be N/A.\" >&2; fi; exit 0"
+        )
+    };
     Coverage {
         script,
         report: report

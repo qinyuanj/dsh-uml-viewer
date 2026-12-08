@@ -6,7 +6,8 @@ import { entryPrefix, readArchive } from './archive.mjs'
 import { releaseVersion, root } from './version.mjs'
 
 export const platforms = [
-  { platform: 'win32-x64', os: 'win32', cpu: 'x64', runner: 'windows-latest', binary: 'target/release/uml-viewer.exe', main: true },
+  { platform: 'win32-x64', os: 'win32', cpu: 'x64', runner: 'windows-latest', binary: 'target/release/uml-viewer.exe', archiveBinary: 'bin/uml-viewer.exe', main: true },
+  { platform: 'darwin-arm64', os: 'darwin', cpu: 'arm64', runner: 'macos-15', binary: 'target/release/uml-viewer', archiveBinary: 'bin/uml-viewer', main: false },
 ]
 export const mainPlatform = platforms.find(entry => entry.main).platform
 
@@ -110,10 +111,13 @@ async function verifyPlatformArchive(item, { entry, version, limits }) {
   if (JSON.stringify(manifest.cpu) !== JSON.stringify([entry.cpu])) {
     throw new Error(`${file}: platform package cpu ${JSON.stringify(manifest.cpu)} is not ${JSON.stringify([entry.cpu])} for ${entry.platform}`)
   }
-  const binary = 'bin/uml-viewer.exe'
+  const binary = entry.archiveBinary
   const payload = files.get(binary)
   if (!payload) throw new Error(`${file}: platform archive has no ${binary}`)
   if (payload.size === 0) throw new Error(`${file}: platform archive ${binary} is empty`)
+  if (entry.os !== 'win32' && (payload.mode & 0o111) === 0) {
+    throw new Error(`${file}: platform archive ${binary} is not executable (mode ${(payload.mode ?? 0).toString(8)})`)
+  }
   verifyReportedInventory(archive, item.record.inventory?.platform)
   return archive.names
 }
@@ -244,7 +248,7 @@ export async function verifyInventory({ artifactsDir, version, limits }) {
     if (await digest(platformFile) !== record.artifacts.platform.sha256) {
       throw new Error(`${platformFile}: recorded sha256 does not match the staged bytes`)
     }
-    const expectedPlatformFiles = ['bin/uml-viewer.exe', 'package.json']
+    const expectedPlatformFiles = [entry.archiveBinary, 'package.json'].sort()
     const platformInventory = [...record.inventory?.platform ?? []].sort()
     if (JSON.stringify(platformInventory) !== JSON.stringify(expectedPlatformFiles)) {
       throw new Error(`${file}: platform archive inventory ${platformInventory.join(', ')} != ${expectedPlatformFiles.join(', ')}`)

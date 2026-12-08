@@ -724,23 +724,26 @@ mod bounded_token_tests {
     #[test]
     fn locates_windows_drive_or_rooted_paths_and_opens_member_once() {
         let reads = std::cell::Cell::new(0usize);
-        let win_abs = r"C:\repo\src\lib.rs";
+        #[cfg(windows)]
+        let (abs, root, rel_expected) = (r"C:\repo\src\lib.rs", r"C:\repo\", "C:\\repo/src/rel.rs");
+        #[cfg(not(windows))]
+        let (abs, root, rel_expected) = ("/repo/src/lib.rs", "/repo/", "/repo/src/rel.rs");
         let files = Files {
-            root: Some(r"C:\repo\".into()),
+            root: Some(root.into()),
             read: &|_| {
                 reads.set(reads.get() + 1);
                 Some("pub fn target_fn() {}\n".into())
             },
-            is_file: &|p| p == win_abs || p == "C:\\repo/src/rel.rs",
+            is_file: &|p| p == abs || p == rel_expected,
         };
         let abs_ident = Ident {
             lang: Some("rust".into()),
-            file: Some(win_abs.into()),
+            file: Some(abs.into()),
             ns: None,
             name: Some("target_fn".into()),
         };
         let opened = member_source(&abs_ident, &files).unwrap();
-        assert_eq!(opened.file, win_abs);
+        assert_eq!(opened.file, abs);
         assert_eq!(opened.line, Some(1));
         assert_eq!(reads.get(), 1);
 

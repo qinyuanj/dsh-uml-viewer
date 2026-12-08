@@ -30,6 +30,10 @@ function packument(latest, versions) {
   }
 }
 
+function lockstep(latest, versions) {
+  return Object.fromEntries(packageNames.map(name => [name, packument(latest, versions)]))
+}
+
 function registryDouble(documents) {
   return async url => {
     const name = decodeURIComponent(url.slice(url.lastIndexOf('/') + 1))
@@ -181,10 +185,7 @@ test('the registry double answers both lockstep packages', async () => {
 test('the collected facts read the manifest, the newest tag, both packages and the Status header', async () => {
   const directory = await scratchRepo('1.2.2')
   try {
-    const fetchImpl = registryDouble({
-      [main]: packument('1.2.2', ['1.2.0', '1.2.2']),
-      [platform]: packument('1.2.2', ['1.2.0', '1.2.2']),
-    })
+    const fetchImpl = registryDouble(lockstep('1.2.2', ['1.2.0', '1.2.2']))
     const observed = await collectFacts({ directory, fetchImpl, registry: 'https://registry.test' })
     assert.equal(observed.repoVersion, '1.2.2')
     assert.deepEqual(observed.tag, { tag: 'v1.2.2', version: '1.2.2' })
@@ -248,10 +249,7 @@ test('the check gives up after the grace window and reports the last difference'
 })
 
 test('the command exits non-zero and prints every value when the registry lags', async () => {
-  const { server, url } = await registryServer({
-    [main]: packument('1.2.2', ['1.2.0', '1.2.2']),
-    [platform]: packument('1.2.2', ['1.2.0', '1.2.2']),
-  })
+  const { server, url } = await registryServer(lockstep('1.2.2', ['1.2.0', '1.2.2']))
   const doc = await scratchDoc('1.2.3')
   try {
     const result = await runCommand(['scripts/release-drift.mjs', '--registry', url, '--grace-ms', '0', '--tag', 'v1.2.3', '--repo-version', '1.2.3', '--releasing-doc', doc.file])
@@ -268,10 +266,7 @@ test('the command exits non-zero and prints every value when the registry lags',
 })
 
 test('(a) the command exits zero with the in-progress message in the pre-tag window', async () => {
-  const { server, url } = await registryServer({
-    [main]: packument('1.2.2', ['1.2.0', '1.2.2']),
-    [platform]: packument('1.2.2', ['1.2.0', '1.2.2']),
-  })
+  const { server, url } = await registryServer(lockstep('1.2.2', ['1.2.0', '1.2.2']))
   const doc = await scratchDoc('1.2.2')
   try {
     const result = await runCommand(['scripts/release-drift.mjs', '--registry', url, '--grace-ms', '0', '--tag', 'v1.2.2', '--repo-version', '1.2.3', '--releasing-doc', doc.file])
@@ -285,10 +280,7 @@ test('(a) the command exits zero with the in-progress message in the pre-tag win
 })
 
 test('the command exits zero when the four facts agree', async () => {
-  const { server, url } = await registryServer({
-    [main]: packument('1.2.3', ['1.2.0', '1.2.3']),
-    [platform]: packument('1.2.3', ['1.2.0', '1.2.3']),
-  })
+  const { server, url } = await registryServer(lockstep('1.2.3', ['1.2.0', '1.2.3']))
   const doc = await scratchDoc('1.2.3')
   try {
     const result = await runCommand(['scripts/release-drift.mjs', '--registry', url, '--grace-ms', '0', '--tag', 'v1.2.3', '--repo-version', '1.2.3', '--releasing-doc', doc.file])
@@ -333,10 +325,7 @@ test('facts without a Status header cannot claim agreement', () => {
 })
 
 test('the command fails offline when the Status header names the wrong version', async () => {
-  const { server, url } = await registryServer({
-    [main]: packument('1.2.2', ['1.2.0', '1.2.2']),
-    [platform]: packument('1.2.2', ['1.2.0', '1.2.2']),
-  })
+  const { server, url } = await registryServer(lockstep('1.2.2', ['1.2.0', '1.2.2']))
   const doc = await scratchDoc('1.2.1')
   try {
     const result = await runCommand(['scripts/release-drift.mjs', '--registry', url, '--grace-ms', '0', '--tag', 'v1.2.2', '--repo-version', '1.2.2', '--releasing-doc', doc.file])

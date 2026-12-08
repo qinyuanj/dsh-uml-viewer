@@ -8,6 +8,7 @@ ALLOW = re.compile(r'allow\(\s*clippy::disallowed_methods\s*\)')
 TEST_ONLY = re.compile(r'cfg_attr\(\s*test\s*,\s*allow\(\s*clippy::disallowed_methods\s*\)\s*\)')
 ADAPTERS = {
     'crates/quality-core/src/process.rs': 'the quality tools\' one process boundary',
+    'crates/quality-core/src/process_unix.rs': 'the Unix process-group backend for quality-core::process',
 }
 FIX = ('launch through crates/quality-core/src/process.rs, or add the file to ADAPTERS '
        'in scripts/test_process_boundary.py with the reason it is a boundary')

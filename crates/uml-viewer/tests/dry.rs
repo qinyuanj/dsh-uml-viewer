@@ -34,7 +34,10 @@ fn help_and_empty_scans_match_contract() {
         fs::read(project.root.join(".metrics/dry.edn")).unwrap(),
         output.stdout
     );
-    let expected_stderr = format!("Wrote {}\\.metrics\\dry.edn\n", project.root.display());
+    let expected_stderr = format!(
+        "Wrote {}\n",
+        project.root.join(".metrics").join("dry.edn").display()
+    );
     assert_eq!(String::from_utf8(output.stderr).unwrap(), expected_stderr);
 }
 
